@@ -1,0 +1,17 @@
+# private planning + agent instructions
+docs/plans/
+docs/scratchpad/
+docs/adr/
+CONTEXT.md
+CLAUDE.md
+AGENTS.md
+
+# typescript / bun
+node_modules/
+*.tsbuildinfo
+.bun/
+
+# local state
+*.db
+*.sqlite3
+.env
