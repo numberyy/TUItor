@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Placement } from "./common";
+import { Manifest } from "./manifest";
 import { Scene } from "./scene";
 
 // Canvas mount vocabulary (doc 6 §2, ADR-0007). The Canvas is the single door for putting
@@ -25,10 +26,18 @@ export const MountArtifact = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("scene"), scene: Scene }),
   z.object({
     kind: z.literal("generated_component"),
-    // Identity only; the source/manifest review path is v0.3. Present so the trust check has
-    // something to name when it refuses in a tainted session.
+    // Identity the trust check names when it refuses in a tainted session.
     name: z.string(),
     version: z.string(),
+    // The component's module text — what PluginHost dynamic-imports after the daemon clears the
+    // mount (v0.3 prereqs §2). Carried on the artifact so the same value the static accident scan
+    // and the bless-time source-diff review saw is the one that mounts; the manifest below is data
+    // parsed without executing it (ADR-0007). Optional so the schema stays additive over the v0.1
+    // identity-only shape.
+    source: z.string().optional(),
+    // The component's manifest (plans/09) — the Floor's source text, declared events, props
+    // schema, and capability requests the rung gate reads, all parseable without running `source`.
+    manifest: Manifest.optional(),
   }),
 ]);
 export type MountArtifact = z.infer<typeof MountArtifact>;
@@ -59,12 +68,55 @@ export const MountState = z.object({
 });
 export type MountState = z.infer<typeof MountState>;
 
+// How much detail `snapshot` returns (v0.3 prereqs §3/§7). The default `semantic` echo is the
+// cheap mounted-artifact tree; `cells` additionally asks for the live char-cell grid, which costs
+// a daemon→renderer round-trip (the new `requestCells` renderer-caller route) because the live
+// CliRenderer has no frame-capture the way the test renderer's captureCharFrame does. The param is
+// optional on the request; absent means `semantic`, so the snapshot stays additive.
+export const SnapshotDetail = z.enum(["semantic", "cells"]);
+export type SnapshotDetail = z.infer<typeof SnapshotDetail>;
+
+export const SnapshotParams = z.object({
+  detail: SnapshotDetail.optional(),
+});
+export type SnapshotParams = z.infer<typeof SnapshotParams>;
+
+// One char cell of the serialized live grid: the glyph and its colors as strings (the renderer's
+// own color representation, carried as data). The grid round-trips as plain JSON, no renderer types.
+export const Cell = z.object({
+  char: z.string(),
+  fg: z.string(),
+  bg: z.string(),
+});
+export type Cell = z.infer<typeof Cell>;
+
+// The serialized live cell grid `detail: "cells"` returns — row-major, each row an array of cells.
+export const CellsDetail = z.object({
+  rows: z.array(z.array(Cell)),
+});
+export type CellsDetail = z.infer<typeof CellsDetail>;
+
+// requestCells params (v0.3 prereqs §3/§7): the renderer-caller route that carries the live cell
+// grid INTO the daemon. The live CliRenderer has no daemon-side frame buffer (the daemon never sits
+// in the render loop — architecture invariant), so the round-trip is inverted: the renderer, which
+// owns the geometry, serializes its `currentRenderBuffer` (chars + per-cell fg/bg, the same grid the
+// test renderer's captureCharFrame reads) and pushes it here; the daemon stores it as the session's
+// latest cells, and `snapshot(detail: "cells")` serves it back. The cells originate from a renderer
+// round-trip into the daemon's store — the honest hand-rolled live-buffer serialization the roadmap
+// names, not a fictitious daemon-side capture.
+export const RequestCellsParams = z.object({
+  cells: CellsDetail,
+});
+export type RequestCellsParams = z.infer<typeof RequestCellsParams>;
+
 // The semantic echo `snapshot` returns by default (doc 6 §2): the mounted artifact tree +
 // state as data, hundreds of tokens, so the agent glancing at the Canvas is near-free.
-// `detail: "cells"` (the captureCharFrame grid) is reserved for v0.3.
+// `detail: "cells"` adds `cellsDetail` — the captureCharFrame-style live grid (v0.3 §3); absent
+// on a `semantic` snapshot, so the response stays additive over the v0.1 shape.
 export const CanvasSnapshot = z.object({
   version: z.literal(CANVAS_VERSION),
   session: z.string(),
   mounts: z.array(MountState),
+  cellsDetail: CellsDetail.optional(),
 });
 export type CanvasSnapshot = z.infer<typeof CanvasSnapshot>;

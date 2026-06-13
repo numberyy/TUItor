@@ -70,12 +70,13 @@ test("a second pinned Artifact replaces the first (one status bar at a time)", a
   }
 });
 
-test("overlay and focus placements are render-deferred — mounting one refuses plainly", async () => {
+test("overlay is render-deferred — mounting one refuses plainly (focus now takes over, v0.3)", async () => {
   const { renderer } = await setupRenderer(40, 12);
   try {
     const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
     expect(() => shell.mount(markdownPrefab, { text: "x" }, "overlay")).toThrow("render-deferred");
-    expect(() => shell.mount(markdownPrefab, { text: "x" }, "focus")).toThrow("render-deferred");
+    // `focus` is the v0.3 full-terminal takeover (shell-focus.test.ts) — it no longer throws.
+    expect(() => shell.mount(markdownPrefab, { text: "x" }, "focus")).not.toThrow();
   } finally {
     renderer.destroy();
   }

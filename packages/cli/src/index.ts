@@ -1,15 +1,18 @@
 import {
   type DispatchResponse,
+  type LibraryOverview,
+  LibraryOverview as LibraryOverviewSchema,
   type OffloadingMetrics,
   OffloadingMetrics as OffloadingMetricsSchema,
   PROTOCOL_VERSION,
 } from "@tuitor/schemas";
 import { runLogin, runLoginFromCodex, runLogout, runWhoami } from "./auth";
+import { runBless } from "./bless";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
 import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
-import { formatStats } from "./stats";
+import { formatLibrary, formatStats } from "./stats";
 
 // The tuitor CLI: a Dispatch client over the socket. v0.1's commands:
 //   tuitor learn "<topic>"  — create-or-reopen the Track, run the Syllabus propose→ratify flow,
@@ -171,12 +174,41 @@ export async function runStats(
   process.stdout.write(`${formatStats(metrics)}\n`);
 }
 
+// `tuitor library`: the component-library reuse metric (M4; v0.3 prereqs §5 — the library does not ship
+// without the metric). One Dispatch read of the per-component counters, formatted as the reuse view. The
+// agent is never involved; this reads the library's own counters.
+export async function runLibrary(
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  const now = Date.now();
+  const res = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "library",
+    caller: "renderer",
+    method: "libraryOverview",
+    params: {},
+    context: { nowMs: now },
+  });
+  disconnect(conn);
+  if (res.result.outcome !== "ok") {
+    process.stderr.write(
+      `library unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
+    );
+    process.exit(1);
+  }
+  const overview: LibraryOverview = LibraryOverviewSchema.parse(res.result.value);
+  process.stdout.write(`${formatLibrary(overview, now)}\n`);
+}
+
 const HELP = `tuitor — agent-driven terminal learning (v0.2-dev, pre-release)
 
 usage:
   tuitor learn "<topic>"   create or reopen a Track and begin a lesson
   tuitor                   resume your last Track (warm within ~4h, else a cold recap)
   tuitor stats             show your offloading-health numbers
+  tuitor library           show the component library's reuse metric (uses, crashes, reuse/day)
+  tuitor bless <id>        review a Generated Component's source and bless it into the library
   tuitor login             sign in to Codex (ChatGPT) for the agent loop (browser approval)
   tuitor login --from-codex import the Codex CLI's own login (~/.codex/auth.json)
   tuitor logout            remove the stored Codex credential
@@ -199,6 +231,15 @@ if (import.meta.main) {
     await ping();
   } else if (cmd === "stats") {
     await runStats();
+  } else if (cmd === "library") {
+    await runLibrary();
+  } else if (cmd === "bless") {
+    const id = process.argv[3];
+    if (!id) {
+      process.stderr.write("usage: tuitor bless <component-id>\n");
+      process.exit(2);
+    }
+    await runBless(id);
   } else if (cmd === "login") {
     if (process.argv[3] === "--from-codex") {
       await runLoginFromCodex();

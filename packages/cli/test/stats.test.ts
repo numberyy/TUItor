@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { METRICS_MIN_ATTEMPTS, METRICS_VERSION, type OffloadingMetrics } from "@tuitor/schemas";
-import { formatStats } from "../src/stats";
+import {
+  type LibraryOverview,
+  METRICS_MIN_ATTEMPTS,
+  METRICS_VERSION,
+  type OffloadingMetrics,
+} from "@tuitor/schemas";
+import { formatLibrary, formatStats } from "../src/stats";
 
 // `tuitor stats` output (v0.2): plain numbers, no judgement copy, with the honest "not enough data
 // yet" floor instead of a misleading rate over a thin sample.
@@ -57,5 +62,57 @@ describe("formatStats", () => {
     for (const word of ["bad", "good", "warning", "concern", "great", "poor"]) {
       expect(out.toLowerCase()).not.toContain(word);
     }
+  });
+});
+
+// M4 — the reuse metric the library MUST surface before it ships (v0.3 prereqs §5). `tuitor library`
+// renders the per-component counters; this proves the metric is shown, not just stored.
+describe("formatLibrary", () => {
+  function overview(components: LibraryOverview["components"]): LibraryOverview {
+    return { components };
+  }
+
+  test("an empty library reads honestly as empty", () => {
+    expect(formatLibrary(overview([]), 1000)).toContain("empty");
+  });
+
+  test("shows id, rung, and the reuse metric (usage + crash counts) per component", () => {
+    const out = formatLibrary(
+      overview([
+        {
+          id: "viz@1.0.0",
+          name: "viz",
+          version: "1.0.0",
+          rung: "blessed",
+          usageCount: 5,
+          crashCount: 1,
+          blessedMs: 0,
+        },
+      ]),
+      86_400_000, // one day after bless
+    );
+    expect(out).toContain("viz@1.0.0 [blessed]");
+    expect(out).toContain("used 5");
+    expect(out).toContain("crashed 1");
+    // The reuse metric is computed and shown (5 uses over ~1 day).
+    expect(out).toContain("reuse/day 5.00");
+  });
+
+  test("a component with no bless stamp shows reuse n/a (the metric counts from bless)", () => {
+    const out = formatLibrary(
+      overview([
+        {
+          id: "draft@1.0.0",
+          name: "draft",
+          version: "1.0.0",
+          rung: "quarantined",
+          usageCount: 0,
+          crashCount: 0,
+        },
+      ]),
+      1000,
+    );
+    expect(out).toContain("draft@1.0.0 [quarantined]");
+    expect(out).toContain("reuse/day n/a");
   });
 });

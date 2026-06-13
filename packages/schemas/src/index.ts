@@ -5,6 +5,7 @@ export * from "./dispatch";
 export * from "./event";
 export * from "./grade";
 export * from "./item";
+export * from "./library";
 export * from "./manifest";
 export * from "./metrics";
 export * from "./ndjson";

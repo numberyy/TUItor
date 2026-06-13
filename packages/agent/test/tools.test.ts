@@ -1,0 +1,104 @@
+import { describe, expect, test } from "bun:test";
+import { MANIFEST_VERSION, type Manifest } from "@tuitor/schemas";
+import { callTool, TUTORING_TOOLS, zodToTypebox } from "../src/index";
+
+// The T3 component tools (v0.3 prereqs §3/§6): generate_component, search_components, get_component —
+// thin shims over Dispatch. Each names a Dispatch move and validates the model's args before emitting
+// one (callTool). These prove the shim mapping + the reuse-before-generate ORDERING (search_components
+// advertised before generate_component) + provider-portable schemas. There is deliberately NO
+// approve_component tool (C1): approving a component for a tainted session is the human review-to-
+// unlock, never an agent move (ADR-0014/0019/0020) — the test below pins that absence.
+
+function tool(method: string) {
+  const t = TUTORING_TOOLS.find((x) => x.method === method);
+  if (!t) throw new Error(`tool ${method} missing from TUTORING_TOOLS`);
+  return t;
+}
+
+function manifest(): Manifest {
+  return {
+    manifestVersion: MANIFEST_VERSION,
+    name: "counter",
+    version: "1.0.0",
+    description: "A button that counts clicks.",
+    propsSchema: { type: "object", properties: {}, required: [] },
+    events: [{ name: "clicked", payloadSchema: { type: "object" } }],
+    capabilities: ["none"],
+    provenance: { sessionId: "s1", tainted: false },
+  };
+}
+
+describe("T3 component tools — Dispatch shims", () => {
+  test("searchComponents maps to its Dispatch move", () => {
+    expect(callTool(tool("searchComponents"), { query: "bar chart" })).toEqual({
+      kind: "dispatch",
+      call: { method: "searchComponents", params: { query: "bar chart" } },
+    });
+  });
+
+  test("getComponent maps to its Dispatch move", () => {
+    expect(callTool(tool("getComponent"), { id: "viz@1.0.0" })).toEqual({
+      kind: "dispatch",
+      call: { method: "getComponent", params: { id: "viz@1.0.0" } },
+    });
+  });
+
+  test("generateComponent maps source + manifest to its Dispatch move", () => {
+    const m = manifest();
+    const move = callTool(tool("generateComponent"), {
+      source: "export default () => null;",
+      manifest: m,
+    });
+    expect(move).toEqual({
+      kind: "dispatch",
+      call: {
+        method: "generateComponent",
+        params: { source: "export default () => null;", manifest: m },
+      },
+    });
+  });
+
+  // C1: the agent must NEVER have approveComponent. Approving a quarantined component for a tainted
+  // session is the renderer's human review-to-unlock; an agent tool would let a tainted session
+  // self-approve its own fresh component and mount unreviewed code under the trust ladder. (Dispatch
+  // also refuses an agent-caller approveComponent envelope — this pins the tool list itself.)
+  test("there is NO approveComponent tool (review-to-unlock is a human act, C1/ADR-0019)", () => {
+    const methods = TUTORING_TOOLS.map((t) => t.method);
+    expect(methods).not.toContain("approveComponent");
+  });
+
+  test("generateComponent refuses a malformed manifest at the runtime checkpoint (no move emitted)", () => {
+    expect(() =>
+      callTool(tool("generateComponent"), {
+        source: "x",
+        manifest: { manifestVersion: 1, name: "x" },
+      }),
+    ).toThrow();
+  });
+
+  test("reuse-before-generate ordering: searchComponents is advertised BEFORE generateComponent", () => {
+    const methods = TUTORING_TOOLS.map((t) => t.method);
+    expect(methods.indexOf("searchComponents")).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf("searchComponents")).toBeLessThan(methods.indexOf("generateComponent"));
+  });
+
+  test("there is NO bless or promote tool (climbing the ladder is a human act, ADR-0014)", () => {
+    const methods = TUTORING_TOOLS.map((t) => t.method);
+    expect(methods).not.toContain("blessComponent");
+    expect(methods).not.toContain("promoteToBlessed");
+    expect(methods).not.toContain("componentSource");
+  });
+
+  // The OpenAI-compat guard, extended explicitly to the new tools (the typebox.test.ts loop already
+  // covers every tool, but pin the new ones so a future Zod-tuple in the Manifest can't slip past).
+  function hasArrayItems(node: unknown): boolean {
+    if (!node || typeof node !== "object") return false;
+    if (Array.isArray((node as { items?: unknown }).items)) return true;
+    return Object.values(node as Record<string, unknown>).some(hasArrayItems);
+  }
+  for (const method of ["searchComponents", "getComponent", "generateComponent"]) {
+    test(`${method} schema is provider-portable (no positional-tuple items array)`, () => {
+      expect(hasArrayItems(zodToTypebox(tool(method).params))).toBe(false);
+    });
+  }
+});

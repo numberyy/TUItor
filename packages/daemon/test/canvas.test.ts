@@ -140,10 +140,10 @@ describe("Mount / patch / unmount / snapshot lifecycle", () => {
 });
 
 describe("Mount Refusal paths (each named)", () => {
-  test("focus placement is schema-valid but mounting it Refuses, naming v0.3", () => {
+  test("focus placement now mounts (v0.3 full-terminal takeover; the Canvas records the placement)", () => {
     const { db, d } = mk();
     openSession(db, "s", false);
-    const r = refusal(
+    const m = ok(
       d.handle(
         req(
           "mount",
@@ -153,9 +153,11 @@ describe("Mount Refusal paths (each named)", () => {
           "s",
         ),
       ),
-    );
-    expect(r.refused).toBe("mount");
-    expect(r.reason).toContain("v0.3");
+    ) as MountState;
+    expect(m.placement).toBe("focus");
+    // The Canvas stays policy/state — it records `focus`; the renderer's Shell.mountFocus owns geometry.
+    const snap = ok(d.handle(req("snapshot", {}, 11, "c1", "s"))) as CanvasSnapshot;
+    expect(snap.mounts[0]?.placement).toBe("focus");
   });
 
   test("a fresh Generated Component is Refused in a tainted session (taint at Dispatch)", () => {

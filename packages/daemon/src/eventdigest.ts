@@ -57,6 +57,11 @@ export const WAKE_POLICY: WakePolicy = {
     // position from the next Digest, never woken per step. Position is a wake-economy fact, not
     // a teaching one — the authoritative move is the `advanceStep` route, this is just its echo.
     step_advanced: "coalesce",
+    // A Generated Component crash wakes IMMEDIATELY (v0.3; M5): a floored pane is a broken lesson
+    // surface, and the traceback is the agent's only path to repair (the repair budget) or to ladder
+    // down to T2. Unlike the coalescing mechanical bursts, the agent must ACT on this one — so it
+    // never waits in a window. flushing any pending burst first keeps wake order intact.
+    component_crash: "immediate",
   },
 };
 
@@ -76,6 +81,8 @@ function summarize(e: Event): string {
       return `answer revealed on ${e.item}`;
     case "step_advanced":
       return `walkthrough ${e.handle} stepped ${e.from} → ${e.to}`;
+    case "component_crash":
+      return `component ${e.name}@${e.version} crashed at ${e.phase} (handle ${e.handle}); floored. traceback: ${e.traceback}`;
   }
 }
 
@@ -169,7 +176,15 @@ export class EventDigest {
       // immediate event's own observation rides this wake, so reset the stream after composing it.
       const burst = this.flushBurst(records);
       if (burst) out.push(burst);
-      const reason = event.kind === "learner_message" ? "learner_message" : "mechanical_burst";
+      // The wake reason names what woke the agent: a learner message, a component crash (M5 — the
+      // traceback rides the summary), or an immediate mechanical kind (a coalescing kind a session
+      // overrode to immediate).
+      const reason =
+        event.kind === "learner_message"
+          ? "learner_message"
+          : event.kind === "component_crash"
+            ? "component_crash"
+            : "mechanical_burst";
       out.push(this.compose(reason, [summarize(event)], records));
       this.stream = freshStream();
       return out;

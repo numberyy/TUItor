@@ -5,8 +5,21 @@ export {
   spawnAgent,
 } from "./agent-supervisor";
 export { Canvas } from "./canvas";
+export {
+  type AdmissionDriver,
+  type AdmissionRender,
+  type AdmissionResult,
+  boundaryFor,
+  exampleProps,
+  runAdmissionGates,
+} from "./component-admission";
+export {
+  type ComponentHit,
+  ComponentLibrary,
+  CRASH_DEMOTE_THRESHOLD,
+} from "./component-library";
 export { Conductor } from "./conductor";
-export { openDb } from "./db";
+export { loadVec, openDb } from "./db";
 export { type CanvasSink, type DigestSink, Dispatch, type DispatchOptions } from "./dispatch";
 export { EventDigest, WAKE_POLICY, WAKE_POLICY_VERSION, type WakePolicy } from "./eventdigest";
 export {

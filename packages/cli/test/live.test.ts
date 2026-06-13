@@ -201,6 +201,26 @@ test("a scripted-agent live session: seed wakes the agent, the quiz push renders
     const f1 = await waitForFrame(setup, QUIZ_PROPS.prompt);
     expect(f1).toContain(QUIZ_PROPS.prompt);
 
+    // The cells round-trip end-to-end through the REAL socket (v0.3 prereqs §3/§7): the live renderer
+    // serializes its painted frame and pushes it via requestCells; an agent-role snapshot(detail:"cells")
+    // then reads the real screen back. Proves the renderer→socket→daemon→snapshot path, not just the unit
+    // round-trip.
+    await live.pushCells();
+    const cellsSnap = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "cells-snap",
+      caller: "agent",
+      method: "snapshot",
+      params: { detail: "cells" },
+      context: { nowMs: clock(), session: SESSION },
+    });
+    expect(cellsSnap.result.outcome).toBe("ok");
+    const snapValue = cellsSnap.result.outcome === "ok" ? cellsSnap.result.value : null;
+    const grid = (snapValue as { cellsDetail?: { rows: { char: string }[][] } }).cellsDetail;
+    expect(grid).toBeDefined();
+    const screen = (grid?.rows ?? []).map((row) => row.map((c) => c.char).join("")).join("\n");
+    expect(screen).toContain(QUIZ_PROPS.prompt);
+
     // F-FOCUS: when the quiz mounts the live driver focuses it (the freshest interactive artifact), so
     // the footer input no longer holds focus — a keyboard learner can answer the quiz directly.
     expect(live.shell.input?.focused).toBe(false);

@@ -3,12 +3,14 @@ import {
   applyScenePatch,
   CANVAS_VERSION,
   type CanvasSnapshot,
+  type CellsDetail,
   type MountArtifact,
   type MountState,
   type Placement,
   type Refusal,
   type Scene,
   type ScenePatch,
+  type SnapshotDetail,
 } from "@tuitor/schemas";
 import type { Result } from "./registrar";
 
@@ -58,6 +60,11 @@ export class Canvas {
   // handle in one session never names a mount in another (a snapshot is per-session, like
   // every other piece of session state).
   private readonly bySession = new Map<string, Map<string, Mount>>();
+  // The latest live cell grid the renderer pushed for each session (v0.3 prereqs §3/§7). In-memory
+  // like the mount state — the daemon never sits in the render loop, so it cannot capture the live
+  // CliRenderer's buffer itself; the renderer serializes its `currentRenderBuffer` and pushes it via
+  // requestCells. `snapshot(detail: "cells")` serves the stored grid; absent until the renderer pushes.
+  private readonly cellsBySession = new Map<string, CellsDetail>();
 
   private table(session: string): Map<string, Mount> {
     let t = this.bySession.get(session);
@@ -68,25 +75,18 @@ export class Canvas {
     return t;
   }
 
-  // Mount an Artifact at a placement under a caller-supplied handle. `focus` is schema-valid
-  // but render-deferred (doc 6 §2 decision 2; roadmap 01) — mounting it returns a Refusal
-  // naming v0.3, never a crash; the other three placements mount. A handle identifies exactly
-  // one live mount: remounting an in-use handle is Refused (unmount first) rather than
-  // silently clobbering state a patch may still be addressing — decided here (the docs are
-  // silent), noted, and tested.
+  // Mount an Artifact at a placement under a caller-supplied handle. All four placements now mount:
+  // `focus` is the v0.3 full-terminal takeover the renderer's Shell.mountFocus implements (prereqs
+  // §7 removes the v0.1/v0.2 Refusal here). The Canvas stays policy/state — it records the placement
+  // and trusts the renderer to own the geometry. A handle identifies exactly one live mount:
+  // remounting an in-use handle is Refused (unmount first) rather than silently clobbering state a
+  // patch may still be addressing — decided here (the docs are silent), noted, and tested.
   mount(
     session: string,
     handle: string,
     artifact: MountArtifact,
     placement: Placement,
   ): Result<MountState> {
-    if (placement === "focus") {
-      return refuse(
-        "mount",
-        "the `focus` placement is schema-complete but render-deferred (v0.3)",
-        [{ method: "mount", description: "placement flow|pinned|overlay render in v0.1" }],
-      );
-    }
     const table = this.table(session);
     if (table.has(handle)) {
       return refuse("mount", `handle ${handle} is already mounted; unmount it first`, [
@@ -204,12 +204,30 @@ export class Canvas {
     return ok({ unmounted: handle });
   }
 
-  // The semantic echo (doc 6 §2 decision 3): the mounted artifact tree + state as data, never
-  // char cells (cell detail is v0.3). Empty session => an empty mount list, not a Refusal.
-  snapshot(session: string): Result<CanvasSnapshot> {
+  // The semantic echo (doc 6 §2 decision 3): the mounted artifact tree + state as data. `detail` is
+  // the v0.3 widening (prereqs §3/§7): the default `semantic` echo stays the cheap mounted-artifact
+  // tree, while `cells` additionally returns the live char-cell grid the renderer last pushed via
+  // requestCells (absent if it never pushed — the daemon never captures the live buffer itself, so a
+  // cells snapshot before any push honestly carries no cellsDetail). Empty session => an empty mount
+  // list, not a Refusal.
+  snapshot(session: string, detail: SnapshotDetail = "semantic"): Result<CanvasSnapshot> {
     const table = this.bySession.get(session);
     const mounts = table ? [...table.values()].map(stateOf) : [];
-    return ok({ version: CANVAS_VERSION, session, mounts });
+    const cells = detail === "cells" ? this.cellsBySession.get(session) : undefined;
+    return ok({
+      version: CANVAS_VERSION,
+      session,
+      mounts,
+      ...(cells ? { cellsDetail: cells } : {}),
+    });
+  }
+
+  // Store the live cell grid the renderer pushed for this session (v0.3 prereqs §3/§7): the renderer,
+  // which owns the geometry, serializes its currentRenderBuffer and round-trips it in via requestCells;
+  // the next cells snapshot serves it. Replaces the prior grid (only the latest matters — a snapshot
+  // reads the current screen). In-memory like the mount state.
+  setCells(session: string, cells: CellsDetail): void {
+    this.cellsBySession.set(session, cells);
   }
 }
 

@@ -1,9 +1,20 @@
 import type { Renderable } from "@opentui/core";
-import type { CanvasOp } from "@tuitor/schemas";
+import type { CanvasOp, Manifest } from "@tuitor/schemas";
+import { admitComponent } from "./admission";
 import type { DispatchClient } from "./client";
+import type { ComponentCrash, GeneratedComponentModule } from "./plugin-host";
 import { resolveArtifact } from "./registry";
 import { SceneRenderable } from "./scene";
 import type { Shell } from "./shell";
+
+// How the live driver loads, supervises, and admits a Generated Component (M2/M5). Injected so a test
+// stands a fixture module + a recording report in for the real `import()` + emitEvent. `load` is the
+// PluginHost dynamic-import seam; `admit` defaults on (the renderer runs the bless gates and the driver
+// submits the verdict via recordAdmission) but a test can turn it off to isolate the mount/crash path.
+export type ComponentDeps = {
+  load: (source: string) => Promise<GeneratedComponentModule>;
+  admit?: boolean;
+};
 
 // The live Canvas driver (live-session loop design §3) — the socket-fed sibling of playback.ts.
 // Where the playback driver walks a recorded Journal on a timer, this driver applies a stream of
@@ -56,6 +67,13 @@ export class LiveDriver {
     private readonly shell: Shell,
     private readonly client: DispatchClient,
     private readonly activity: ActivitySource,
+    // The Generated Component seam (M2/M5). Absent → a generated_component op floors (the v0.1 behaviour:
+    // the registry has no def for it, so resolveArtifact mounts a Floor), so a Shell with no component
+    // support never crashes on a T3 op. Present → the live T3 path: load + supervise + admit + record.
+    private readonly componentDeps?: ComponentDeps,
+    // The client wall clock for the component_crash event's atMs (ADR-0010 client clock seam). Defaults
+    // to a zero clock so a test without one still produces a deterministic event.
+    private readonly clock: () => number = () => 0,
   ) {}
 
   // Apply one CanvasOp to the Shell. Pure dispatch on op type — each op mirrors the daemon route it
@@ -104,6 +122,25 @@ export class LiveDriver {
       this.shell.focus(renderable.id);
       return;
     }
+    // A Generated Component (M5; v0.3 prereqs §2): the daemon already cleared the mount at Dispatch (the
+    // rung/taint gate), so load + supervise it through the PluginHost rather than flooring it. Needs the
+    // source/manifest on the op (the daemon carries them) AND the injected component seam; absent either,
+    // it falls through to the Floor (a Shell with no component support, or a malformed op, degrades, never
+    // crashes). The mount is async (dynamic import); kick it off and let the op stream continue.
+    if (
+      op.artifact.kind === "generated_component" &&
+      op.artifact.source !== undefined &&
+      op.artifact.manifest !== undefined &&
+      this.componentDeps
+    ) {
+      void this.applyComponentMount(op, {
+        name: op.artifact.name,
+        version: op.artifact.version,
+        source: op.artifact.source,
+        manifest: op.artifact.manifest,
+      });
+      return;
+    }
     // A prefab (or anything not a scene): resolve through the registry, validating props, and mount
     // through Shell.mount. On a miss (unknown name / bad props / a generated_component the v0.1
     // registry has no def for) `mountOn` mounts a Floor instead — a visible plain card, never a
@@ -117,6 +154,105 @@ export class LiveDriver {
     if (resolved.interactive) {
       this.activeInteractive = renderable;
       this.shell.focus(renderable.id);
+    }
+  }
+
+  // Load + supervise + admit a Generated Component (M2/M5). The PluginHost owns the load and crash
+  // supervision; the Shell places its stable root box and tracks it for teardown. The injected `report`
+  // turns a crash into a component_crash EVENT (emitEvent) so the traceback reaches the agent's next
+  // Digest, plus a recordComponentCrash so the library demotes a repeatedly-crashing blessed component.
+  // On a clean mount: recordComponentMount (the reuse counter), then run the admission gates and submit
+  // the verdict via recordAdmission (so `tuitor bless` can later verify it with no renderer, M2).
+  private async applyComponentMount(
+    op: Extract<CanvasOp, { type: "mount" }>,
+    component: { name: string; version: string; source: string; manifest: Manifest },
+  ): Promise<void> {
+    const deps = this.componentDeps;
+    if (!deps) return;
+    const id = `${component.name}@${component.version}`;
+    const report = (crash: ComponentCrash): void => {
+      // The crash reaches the agent's next Digest as an immediate-wake component_crash event (M5), and
+      // the library's crash counter so a repeatedly-crashing blessed component demotes (recordComponentCrash).
+      // Fire-and-forget on the happy path, but a transport failure on EITHER call gates the repair/demotion
+      // path, so surface it loudly to stderr rather than swallowing it (CLAUDE.md: never swallow errors).
+      this.client
+        .call({
+          method: "emitEvent",
+          params: {
+            event: {
+              kind: "component_crash",
+              atMs: this.clock(),
+              handle: crash.handle,
+              name: crash.name,
+              version: crash.version,
+              phase: crash.phase,
+              traceback: crash.traceback,
+            },
+          },
+        })
+        .catch((e) =>
+          process.stderr.write(`component_crash emitEvent failed for ${id}: ${String(e)}\n`),
+        );
+      this.client
+        .call({ method: "recordComponentCrash", params: { id } })
+        .catch((e) =>
+          process.stderr.write(`recordComponentCrash failed for ${id}: ${String(e)}\n`),
+        );
+    };
+    const { renderable, host } = await this.shell.mountGeneratedComponent(
+      {
+        name: component.name,
+        version: component.version,
+        source: component.source,
+        manifest: component.manifest,
+      },
+      op.placement,
+      {
+        handle: op.handle,
+        report,
+        load: deps.load,
+        // A declared event the component emitted. v0.3 has no event kind for a generic component
+        // emission, so it is dropped here (the PluginHost already filtered undeclared ones and counts
+        // them as accident telemetry); a future event kind gives these a wake-economy home. Kept as an
+        // explicit no-op rather than silently unwired, so the seam is honest about not forwarding yet.
+        sink: () => {},
+      },
+    );
+    this.mounted.set(op.handle, renderable);
+    // A crash at load/mount already floored the pane (report fired); a clean mount records the reuse and
+    // runs admission. A Generated Component is interactive by nature — focus it so a keyboard learner
+    // can drive it (F-FOCUS), unless it floored.
+    if (host.isFloored()) return;
+    this.activeInteractive = renderable;
+    this.shell.focus(renderable.id);
+    this.client
+      .call({ method: "recordComponentMount", params: { id } })
+      .catch((e) => process.stderr.write(`recordComponentMount failed for ${id}: ${String(e)}\n`));
+    if (deps.admit !== false) void this.runAdmission(id, component);
+  }
+
+  // Run the bless admission gates against a freshly-mounted Generated Component in the live renderer and
+  // submit the verdict to the daemon (M2). The render-dependent gates run here (the renderer owns the
+  // render loop); recordAdmission stores the verdict + thumbnail so `tuitor bless` verifies it without a
+  // renderer. Never throws — a gate-runner failure leaves no stored verdict, so bless honestly Refuses
+  // ("no admission on record") rather than silently passing; the failure is surfaced to stderr (not
+  // swallowed) so it is diagnosable, while the session keeps running (the mount already succeeded).
+  private async runAdmission(
+    id: string,
+    component: { name: string; version: string; source: string; manifest: Manifest },
+  ): Promise<void> {
+    const deps = this.componentDeps;
+    if (!deps) return;
+    try {
+      const { result, snapshot } = await admitComponent(this.shell.renderer, component, deps.load);
+      await this.client.call({
+        method: "recordAdmission",
+        params: { id, result, ...(snapshot ? { snapshot } : {}) },
+      });
+    } catch (e) {
+      process.stderr.write(
+        `admission for ${id} failed (bless will Refuse until re-run): ${String(e)}\n`,
+      );
     }
   }
 
@@ -167,8 +303,10 @@ export function driveLive(
   client: DispatchClient,
   source: CanvasSource,
   activity: ActivitySource,
+  componentDeps?: ComponentDeps,
+  clock: () => number = () => 0,
 ): LiveDriverHandle {
-  const driver = new LiveDriver(shell, client, activity);
+  const driver = new LiveDriver(shell, client, activity, componentDeps, clock);
   let stopped = false;
   let resolveDone: () => void = () => {};
   let rejectDone: (e: unknown) => void = () => {};

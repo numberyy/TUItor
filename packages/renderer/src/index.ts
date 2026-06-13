@@ -1,3 +1,5 @@
+export { type Admission, admitComponent } from "./admission";
+export { serializeCells } from "./cells";
 export {
   type CallResult,
   callIdSource,
@@ -27,6 +29,17 @@ export {
   type PlaybackHandler,
   type PlaybackTimer,
 } from "./playback";
+export {
+  COMPONENT_REPAIR_BUDGET,
+  type ComponentCrash,
+  type ComponentEvent,
+  type ComponentFactory,
+  type ComponentHost,
+  floorCard,
+  type GeneratedComponentModule,
+  PluginHost,
+  type PluginHostOptions,
+} from "./plugin-host";
 export { type PrefabDef, type PrefabMount, prefabManifest } from "./prefab";
 export { type EditorProps, editorPrefab } from "./prefabs/editor";
 export { type ExitTicketProps, exitTicketPrefab } from "./prefabs/exitticket";

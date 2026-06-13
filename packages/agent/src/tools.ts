@@ -4,6 +4,7 @@ import {
   GraderType,
   HintLadder,
   ItemBody,
+  Manifest,
   MountArtifact,
   Placement,
   SetWakePolicyParams,
@@ -115,6 +116,37 @@ export const TUTORING_TOOLS: TutoringTool[] = [
     params: z.object({ handle: z.string(), artifact: MountArtifact, placement: Placement }),
     toMove: (a) => move("mount", { ...a }),
   }),
+  // --- T3 component tools (v0.3 prereqs §3/§6). The reuse-before-generate ladder, expressed as tool
+  // ORDERING + descriptions (ADR-0005 posture): search_components comes FIRST so the model reaches for
+  // a blessed library hit before authoring new code. The schemas are PROVIDER-PORTABLE (no Zod tuples —
+  // the OpenAI-compat guard in typebox.test.ts iterates every tool). There is deliberately NO bless or
+  // promote tool: climbing the trust ladder is always a human act (ADR-0014), driven only by the CLI.
+  tool({
+    method: "searchComponents",
+    description:
+      "ALWAYS call this BEFORE generating a component: search the blessed library for a reusable widget by description. Reuse a hit instead of authoring new code when one fits.",
+    params: z.object({ query: z.string(), limit: z.number().int().positive().optional() }),
+    toMove: (a) => move("searchComponents", { ...a }),
+  }),
+  tool({
+    method: "getComponent",
+    description:
+      "Fetch a blessed library component's manifest + thumbnail by id (name@version) to decide whether to reuse it. Returns no source — reuse it by mounting its id.",
+    params: z.object({ id: z.string() }),
+    toMove: (a) => move("getComponent", { ...a }),
+  }),
+  tool({
+    method: "generateComponent",
+    description:
+      "Author a new Generated Component (only after searchComponents found no reusable hit). Provide the module source and its manifest; it is stored quarantined (render-only this session; a human blesses it into the library). The manifest is data — name, version, description (the Floor's text), propsSchema, declared events, capabilities.",
+    params: z.object({ source: z.string(), manifest: Manifest }),
+    toMove: (a) => move("generateComponent", { ...a }),
+  }),
+  // There is deliberately NO approveComponent tool here (C1): approving a quarantined component for a
+  // tainted session is the renderer's review-to-unlock — a HUMAN act, after the user reads the source
+  // (ADR-0019/0020). Giving the agent that move would let it self-approve its own fresh component in a
+  // tainted session, defeating the trust ladder; Dispatch additionally restricts approveComponent to
+  // the renderer caller, so even a hand-crafted agent envelope is Refused.
   tool({
     method: "mayReveal",
     description:

@@ -84,6 +84,47 @@ describe("Manifest — field-level bounds", () => {
   });
 });
 
+describe("Manifest — the optional admissionTest (v0.3 §1)", () => {
+  test("a manifest with no admissionTest parses (render-only, trivially passes the functional gate)", () => {
+    expect(Manifest.safeParse(makeManifest()).success).toBe(true);
+  });
+
+  test("an admissionTest with a scripted interaction sequence parses and round-trips", () => {
+    const m = Manifest.parse(
+      makeManifest({
+        admissionTest: {
+          interactions: [
+            { emit: "answered", payload: { choice: 0 }, expectEmit: "scored" },
+            { emit: "next", payload: null },
+          ],
+        },
+      }),
+    );
+    expect(Manifest.parse(m)).toEqual(m);
+  });
+
+  test("expectEmit is optional on an interaction (a feed-only step is allowed)", () => {
+    const m = makeManifest({ admissionTest: { interactions: [{ emit: "tick", payload: 1 }] } });
+    expect(Manifest.safeParse(m).success).toBe(true);
+  });
+
+  test("an admissionTest missing its interactions array is refused", () => {
+    expect(Manifest.safeParse(makeManifest({ admissionTest: {} })).success).toBe(false);
+  });
+
+  test("an interaction missing its required emit is refused", () => {
+    expect(
+      Manifest.safeParse(makeManifest({ admissionTest: { interactions: [{ payload: 1 }] } }))
+        .success,
+    ).toBe(false);
+  });
+
+  test("manifestVersion stays 1 with admissionTest present (the field is additive)", () => {
+    const m = Manifest.parse(makeManifest({ admissionTest: { interactions: [] } }));
+    expect(m.manifestVersion).toBe(MANIFEST_VERSION);
+  });
+});
+
 describe("Capability — the closed enum the rung gate reads", () => {
   for (const cap of [
     "none",

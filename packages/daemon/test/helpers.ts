@@ -240,6 +240,117 @@ export function recordGatedSession(d: Dispatch, session = "gate-fix"): void {
   call("closeSession", { session });
 }
 
+// Drive the v0.3 rung-aware component-trust path end-to-end through Dispatch (v0.3 prereqs §4/§6;
+// ADR-0019/0020): a tainted session is REFUSED a fresh Generated Component, the renderer's
+// review-to-unlock (approveComponent) records the session-scoped in-memory approval, and the same
+// component then mounts; the renderer records the mount. The session is tainted by an explicit paste
+// (the taintSession row is re-driven on replay so the fresh run reconstructs the taint — ADR-0010 +
+// ADR-0020). Every record the session reads it itself wrote, so verification replay over a fresh DB
+// is byte-stable. The approval is in-memory, rebuilt on re-drive, so the refused→approved→mounted
+// sequence replays identically. This is the trust-ladder analogue of recordCanvasSession.
+export function recordComponentTrustSession(d: Dispatch, session = "trust-fix"): void {
+  let t = 8_000_000;
+  const next = () => (t += 1000);
+  let n = 0;
+  const call = (method: string, params: unknown, caller: "agent" | "renderer" = "agent") =>
+    d.handle(req(method, params, next(), `${session}-${n++}`, session, caller));
+
+  const SOURCE = "export default () => null;";
+  const gc = {
+    kind: "generated_component" as const,
+    name: "viz",
+    version: "1.0.0",
+    source: SOURCE,
+  };
+
+  call("openTrack", { id: "trust-trk", topic: "Rust", session });
+  call("openSession", { id: session, track: "trust-trk" });
+  // The session reads outside material — tainted from here on (tainted sessions run no unreviewed code).
+  call("taintSession", { session, cause: { origin: "paste", detail: "pasted a doc" } }, "renderer");
+  // A fresh Generated Component is Refused in the tainted session (the load-bearing property).
+  call("mount", { handle: "h", artifact: gc });
+  // The renderer's review-to-unlock, after the user reviewed the source — session-scoped, in-memory.
+  // It carries the EXACT reviewed source (C2) so the mount verifies the artifact matches what was seen.
+  call("approveComponent", { name: "viz", version: "1.0.0", source: SOURCE }, "renderer");
+  // Now it mounts.
+  call("mount", { handle: "h", artifact: gc });
+  // The renderer records the mount for the (deferred-population) reuse metric — a no-op for an
+  // unstored quarantined component, but the route is journaled and re-drives identically.
+  call("recordComponentMount", { id: "viz@1.0.0" }, "renderer");
+  call("snapshot", {});
+  call("closeSession", { session });
+}
+
+// Drive the v0.3 T3 GENERATE flow end-to-end through Dispatch (v0.3 prereqs §3/§4/§6; exit criteria:
+// "mount tainted+no-approval → Refused", "fresh T3 still demands review"). The full arc the step wires:
+//   generate(code, manifest) → stored quarantined → mount in a CLEAN session OK → a SECOND (tainted)
+//   session is REFUSED the same fresh component → review-to-unlock approves it → it mounts.
+// The generate is a real DB write (deterministic); the clean mount, the tainted refusal, the approval
+// envelope (in-memory, rebuilt on re-drive), and the post-approval mount all re-drive byte-identically.
+// Two sessions over one Track prove the rung-aware check is per-session: approving in s2 never leaks to
+// a fresh component, and the clean s1 mount of a quarantined component is normal T3. This is the
+// generate-flow analogue of recordComponentTrustSession (which starts from an unstored component).
+export function recordGenerateT3Session(
+  d: Dispatch,
+  clean = "gen-clean",
+  tainted = "gen-tainted",
+): void {
+  let t = 9_000_000;
+  const next = () => (t += 1000);
+  let n = 0;
+  const call = (
+    method: string,
+    params: unknown,
+    session: string,
+    caller: "agent" | "renderer" = "agent",
+  ) => d.handle(req(method, params, next(), `gen-${n++}`, session, caller));
+
+  const MANIFEST = {
+    manifestVersion: 1 as const,
+    name: "viz",
+    version: "1.0.0",
+    description: "a small bar chart",
+    propsSchema: { type: "object", properties: {}, required: [] },
+    events: [] as { name: string; payloadSchema: Record<string, unknown> }[],
+    capabilities: ["none" as const],
+    provenance: { sessionId: clean, tainted: false },
+  };
+  const SOURCE = `import { BoxRenderable } from "@opentui/core";\nexport default ({ container, ctx }) => container.add(new BoxRenderable(ctx, {}));`;
+  const gc = {
+    kind: "generated_component" as const,
+    name: "viz",
+    version: "1.0.0",
+    source: SOURCE,
+  };
+
+  // A clean session: the agent searches the library first (reuse-before-generate), finds nothing, then
+  // generates the component (stored quarantined) and mounts it — quarantined+clean is normal T3.
+  call("openTrack", { id: "gen-trk", topic: "Rust", session: clean }, clean);
+  call("openSession", { id: clean, track: "gen-trk" }, clean);
+  call("searchComponents", { query: "bar chart" }, clean);
+  call("generateComponent", { source: SOURCE, manifest: MANIFEST }, clean);
+  call("mount", { handle: "h", artifact: gc }, clean);
+  call("snapshot", {}, clean);
+
+  // A SECOND session over the same Track, born tainted (it read outside material). The SAME fresh
+  // component is Refused (tainted + not blessed/approved); the renderer's review-to-unlock approves it
+  // for THIS session; it then mounts. Fresh T3 still demands review, every time (ADR-0019/0020).
+  call("openSession", { id: tainted, track: "gen-trk" }, tainted);
+  call(
+    "taintSession",
+    { session: tainted, cause: { origin: "paste", detail: "pasted a doc" } },
+    tainted,
+    "renderer",
+  );
+  call("mount", { handle: "h", artifact: gc }, tainted);
+  // The renderer reviews the stored source (C2) and unlocks it for THIS session, carrying that source.
+  call("approveComponent", { name: "viz", version: "1.0.0", source: SOURCE }, tainted, "renderer");
+  call("mount", { handle: "h", artifact: gc }, tainted);
+  call("recordComponentMount", { id: "viz@1.0.0" }, tainted, "renderer");
+  call("closeSession", { session: tainted }, tainted);
+  call("closeSession", { session: clean }, clean);
+}
+
 // Drive a LIVE native-session loop end-to-end through Dispatch (live-session loop design): start
 // the agent (scripted, a no-op in this socketless test Dispatch — its spawned:false is skipped in
 // verify, like a startAgent always is), then the full canvas-mutating vocabulary the daemon pushes

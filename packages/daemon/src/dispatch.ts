@@ -4,6 +4,8 @@ import {
   AttemptContext,
   type Caller,
   type CanvasOp,
+  type Capability,
+  CellsDetail,
   DifficultyEstimate,
   type Digest,
   type DispatchContext,
@@ -18,6 +20,7 @@ import {
   ItemBody,
   Item as ItemSchema,
   JudgeVerdict,
+  Manifest,
   MountArtifact,
   type MountState,
   Placement,
@@ -25,19 +28,24 @@ import {
   type Provenance,
   RECAP_WANT,
   type Refusal,
+  RequestCellsParams,
   RunRequest,
   type RunResult,
   ScenePatch,
   type SessionUsage,
   SetWakePolicyParams,
   Signal,
+  SnapshotParams,
   TaintCause,
   UsageReport,
 } from "@tuitor/schemas";
 import { z } from "zod";
 import { type AgentHandle, type AgentSpawnConfig, spawnAgent } from "./agent-supervisor";
 import { Canvas } from "./canvas";
+import type { AdmissionDriver } from "./component-admission";
+import { ComponentLibrary } from "./component-library";
 import { Conductor } from "./conductor";
+import { loadVec } from "./db";
 import { type DigestRecords, EventDigest } from "./eventdigest";
 import { Journal } from "./journal";
 import { type ItemProposal, Registrar, type Result } from "./registrar";
@@ -71,6 +79,13 @@ export type DispatchOptions = {
   socketPath?: string;
   dataDir?: string;
   spawn?: (config: AgentSpawnConfig) => AgentHandle;
+  // The bless admission-driver seam (v0.3 prereqs §1; ADR-0019), injected exactly like `spawn`. The
+  // three bless gates need an offscreen render + event drive of the component, which is a renderer
+  // round-trip — out of the daemon's render-loop reach by invariant — so the driver is injected: the
+  // production driver round-trips to a renderer, a test stands a deterministic SCRIPTED/FIXTURE
+  // Generated Component in its place (mirroring the agent-spawn stub). Absent → blessComponent Refuses
+  // (a daemon stood up with no driver cannot run the gates), never silently blesses ungated.
+  admissionDriver?: AdmissionDriver;
 };
 
 // Dispatch (CONTEXT; doc 6 §3, §7): the single typed front door. Every client call rides a
@@ -109,10 +124,28 @@ type RouteCtx = {
   canvas: Canvas;
   conductor: Conductor;
   sessions: Sessions;
+  library: ComponentLibrary;
+  // Session-scoped, IN-MEMORY component approvals (ADR-0020 decision 3: no approved-hash
+  // persistence — approve every component every time in a tainted session). The map keys are the
+  // `name@version` ids the renderer's review-to-unlock cleared for THIS session; the value is the
+  // exact reviewed SOURCE the user saw (C2), so the rung-aware mount check can verify the agent's
+  // mount artifact carries that same source — never unreviewed code under an approved identity. Lives
+  // on Dispatch (like usage/agents), passed into routes that read it.
+  approvals: (session: string) => Map<string, string>;
+  // The injected bless admission driver (DispatchOptions.admissionDriver), or undefined. blessComponent
+  // reads it to run the gates; absent → it Refuses rather than blessing ungated.
+  admissionDriver?: AdmissionDriver;
 };
 type Route<P> = {
   params: z.ZodType<P>;
   handle: (ctx: RouteCtx, p: P, session: string) => Result<unknown>;
+  // The callers a route admits (M1; ADR-0014/0019). Absent → any KNOWN_CALLERS caller may call it. A
+  // route that promotes, reviews source, or unlocks a component restricts to ['renderer'] so the
+  // agent can never reach it even with a hand-crafted envelope: a non-admitted caller is Refused at
+  // Dispatch after the ROUTES lookup, before the handler runs. This is the per-method gate the bare
+  // KNOWN_CALLERS membership (which admits "agent") is too coarse for — promotion is a human act, and
+  // the agent must never see source (componentSource) or self-approve (approveComponent, C1).
+  callers?: readonly Caller[];
   taintRecords?: (value: unknown) => Provenance[];
   taintConsumed?: (ctx: RouteCtx, value: unknown, session: string) => Provenance[];
   // The session the loaded records were consumed INTO — the taint subject — when it is not the
@@ -206,6 +239,44 @@ function buildCodeRun(
   }
   const source = `const __B=Boolean,__S=String;\n${response}\n;(__B(${body.executionCheck}))`;
   return { source, language: "js", provenance };
+}
+
+// The static accident-scan import allowlist (v0.3 prereqs §3; ADR-0006). A Generated Component may
+// import only the renderer's own component substrate — opentui (its renderables) and our schemas (the
+// shared types). This is ACCIDENT PREVENTION, not a security boundary: a component author who reaches
+// for `node:fs` is almost certainly making an honest mistake, and catching it at generate time is
+// kinder than a mount crash. The real boundary is the human review at bless/approve (the scan can be
+// trivially evaded by dynamic import, which is exactly why it is never claimed as security).
+const IMPORT_ALLOWLIST: ReadonlySet<string> = new Set(["@opentui/core", "@tuitor/schemas"]);
+
+// Scan a component's imports with Bun.Transpiler (no execution — pure static parse, ADR-0007 posture).
+// A bare-specifier import outside the allowlist is rejected; relative imports (`./`, `../`) and the
+// allowlisted packages pass. A source Bun cannot even parse is rejected too (a syntactically broken
+// component should not reach the library). Returns the first offending specifier so the agent can fix it.
+function scanImports(source: string): { ok: true } | { ok: false; reason: string } {
+  let imports: { path: string }[];
+  try {
+    imports = new Bun.Transpiler({ loader: "tsx" }).scanImports(source);
+  } catch (e) {
+    return { ok: false, reason: `source did not parse: ${(e as Error).message}` };
+  }
+  for (const imp of imports) {
+    const spec = imp.path;
+    if (spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/")) continue;
+    if (!IMPORT_ALLOWLIST.has(spec)) {
+      return { ok: false, reason: `import "${spec}" is not in the accident-scan allowlist` };
+    }
+  }
+  return { ok: true };
+}
+
+// Capability-vs-rung gate (M3; manifest.ts §: "capabilities beyond `none` require installed").
+// `installed` is OUT in v0.3, so ANY capability other than "none" (an empty list is also fine) must
+// be Refused — a component that requests tools/prefabs/graders/etc. is asking for a rung that does not
+// exist yet. Called in generateComponent (before store) AND in the rung-aware mount path, so a manifest
+// smuggled past one door is still stopped at the other. Returns the first offending capability to name.
+function disallowedCapability(manifest: Manifest): Capability | undefined {
+  return manifest.capabilities.find((c) => c !== "none");
 }
 
 const provenanceOfItems = (value: unknown): Provenance[] =>
@@ -468,28 +539,326 @@ const ROUTES = {
   }),
   // --- Canvas (doc 6 §2). The single mount door over the Artifact union. The taint check is
   // a *precondition of mount*, evaluated here before the Canvas ever sees the artifact
-  // (CONTEXT: "Taint is checked at Dispatch, before any Tier logic runs"): a tainted session
-  // runs no unreviewed code, so a fresh Generated Component is Refused. v0.1 ships only
-  // Prefabs and Scenes, which a tainted session may always mount (same exposure as data) —
-  // but the check exists and is tested against a generated-component artifact kind.
+  // (CONTEXT: "Taint is checked at Dispatch, before any Tier logic runs"). v0.3 makes it
+  // RUNG-AWARE (prereqs §4; ADR-0019/0020): in a tainted session, a Generated Component mounts
+  // only if it is blessed (reviewed at bless, only props supplied), or approved AND the renderer's
+  // review-to-unlock cleared it for THIS session (the in-memory approval envelope, ADR-0020 dec 3:
+  // approve every component every time). A fresh quarantined component with neither is Refused with
+  // the review-to-unlock alternative. A clean (untainted) session mounts any kind — quarantined T3
+  // is normal there. Prefabs and Scenes are data, always allowed.
   mount: route({
     params: z.object({
       handle: z.string(),
       artifact: MountArtifact,
       placement: Placement.default("flow"),
     }),
-    handle: ({ reg, canvas }, p, session) => {
-      if (p.artifact.kind === "generated_component" && reg.sessionTainted(session)) {
+    handle: ({ reg, canvas, library, approvals }, p, session) => {
+      let artifact = p.artifact;
+      // Capability-vs-rung gate at mount too (M3): a generated_component artifact carrying a manifest
+      // that requests a capability beyond "none" is Refused — `installed` is OUT in v0.3, so no rung
+      // grants a capability. Guards the path where a manifest is supplied straight on the mount artifact
+      // (not via generateComponent), so the gate cannot be smuggled past the generate door.
+      if (artifact.kind === "generated_component" && artifact.manifest) {
+        const cap = disallowedCapability(artifact.manifest);
+        if (cap) {
+          return refuseResult(
+            "mount",
+            `the component manifest requests capability "${cap}", which requires the installed rung (OUT in v0.3); only capabilities:["none"] or [] may mount`,
+          );
+        }
+      }
+      if (artifact.kind === "generated_component" && reg.sessionTainted(session)) {
+        const id = `${artifact.name}@${artifact.version}`;
+        const rung = library.rungOf(id);
+        // blessed/installed mount the STORED reviewed source (C2): the agent-supplied artifact.source is
+        // never trusted in a tainted session — "only props supplied at mount" (ADR-0019). Substituting
+        // the library row's reviewed source means unreviewed code can never mount under a reviewed
+        // name@version, even if the agent tampered the artifact. A blessed/installed rung GUARANTEES a
+        // row (rungOf read it), so a missing row here is a corruption, not a learner outcome — throw a
+        // loud internal error rather than let the agent's source pass through (a silent C2 bypass).
+        if (rung === "blessed" || rung === "installed") {
+          const stored = library.get(id);
+          if (!stored) {
+            throw new Error(
+              `blessed/installed component ${id} has no stored row — cannot substitute the reviewed source`,
+            );
+          }
+          artifact = { ...artifact, source: stored.source };
+        } else {
+          // Not blessed/installed: the only path is the session's in-memory review-to-unlock envelope
+          // (quarantined→approved, session-scoped — ADR-0020 dec 3, never a persisted rung change). The
+          // envelope records the EXACT source the user reviewed; the mount hard-rejects if the agent's
+          // artifact source differs (C2) — an approval unlocks the reviewed source, not the identity.
+          const approvedSource = approvals(session).get(id);
+          if (approvedSource === undefined) {
+            return refuseResult(
+              "mount",
+              "tainted sessions run no unreviewed code (ADR-0019); this Generated Component is not blessed or approved-for-this-session and requires user review before mount",
+              [
+                {
+                  method: "approveComponent",
+                  description: "the user reviews the source to unlock it for this session",
+                },
+                { method: "mount", description: "mount a Scene or blessed component instead" },
+              ],
+            );
+          }
+          if ((artifact.source ?? "") !== approvedSource) {
+            return refuseResult(
+              "mount",
+              `the mount source for ${id} differs from the source the user reviewed and approved; unreviewed code may not mount under an approved identity (ADR-0019)`,
+              [
+                {
+                  method: "approveComponent",
+                  description: "the user re-reviews the changed source to unlock it",
+                },
+              ],
+            );
+          }
+          // Source matches the reviewed one — mount exactly what was approved (defence: not the agent's
+          // current artifact, which may carry an undetected difference normalized away above).
+          artifact = { ...artifact, source: approvedSource };
+        }
+      }
+      return canvas.mount(session, p.handle, artifact, p.placement);
+    },
+  }),
+  // search_components (v0.3 prereqs §6): the agent's reuse-before-generate precondition (ADR-0005
+  // posture). Returns blessed/installed components matched by description — manifest+snapshot data,
+  // NEVER source (get_component is the same: source crossing the agent seam is a separate, deliberate
+  // act). Substring search today (no embedding egress — local-first; vec0 wired, population deferred).
+  searchComponents: route({
+    params: z.object({
+      query: z.string().default(""),
+      limit: z.number().int().positive().optional(),
+    }),
+    handle: ({ library }, p) => ok(library.search(p.query, p.limit)),
+  }),
+  // get_component (v0.3 prereqs §6): the manifest + bless thumbnail for one component, NOT its source.
+  // Unknown id Refuses (steer the agent, never a silent null).
+  getComponent: route({
+    params: z.object({ id: z.string() }),
+    handle: ({ library }, p) => {
+      const c = library.get(p.id);
+      if (!c) {
+        return refuseResult("getComponent", `no component ${p.id} in the library`, [
+          {
+            method: "searchComponents",
+            description: "search the blessed library for a component to reuse",
+          },
+        ]);
+      }
+      return ok({
+        id: c.id,
+        name: c.name,
+        version: c.version,
+        rung: c.rung,
+        manifest: c.manifest,
+        ...(c.snapshot ? { snapshot: c.snapshot } : {}),
+      });
+    },
+  }),
+  // recordComponentMount (v0.3 prereqs §5): the renderer reports a successful mount; the library bumps
+  // the reuse counter the stats command reads. A no-op for an unstored quarantined component.
+  recordComponentMount: route({
+    params: z.object({ id: z.string() }),
+    handle: ({ library }, p) => {
+      library.recordMount(p.id);
+      return ok({ recorded: p.id });
+    },
+  }),
+  // recordComponentCrash (v0.3 prereqs §5): the renderer's crash supervisor reports a T3 crash; the
+  // library bumps the crash counter and demotes blessed→approved past the threshold (excluding it
+  // from search until a human re-blesses). `demoted` tells the caller a demotion fired so it reaches
+  // the agent's next Digest.
+  recordComponentCrash: route({
+    params: z.object({ id: z.string() }),
+    handle: ({ library }, p) => ok(library.recordCrash(p.id)),
+  }),
+  // libraryOverview (M4; v0.3 prereqs §5): the reuse metric the library MUST surface before it ships.
+  // One row per stored component with its rung + usage/crash counters + bless stamp; `tuitor library`
+  // renders it (the reuse metric = usage_count over sessions-since-bless). Plain numbers, no taint (ids
+  // and counts carry none). Any caller may read it — it is a dashboard, like offloadingMetrics.
+  libraryOverview: route({
+    params: z.object({}),
+    handle: ({ library }) => ok({ components: library.overview() }),
+  }),
+  // approveComponent (v0.3 prereqs §4/§6; ADR-0020 dec 3): the renderer's review-to-unlock, AFTER the
+  // user reviewed the source. This IS the quarantined→approved promotion, but session-scoped and
+  // IN-MEMORY — it records the `name@version` in this session's approval envelope, never the DB
+  // (ADR-0020 dec 3: no approved-hash persistence; approve every component every time). The rung-aware
+  // mount check consults the envelope. Dropped at session close, so the next session reviews again.
+  approveComponent: route({
+    // RENDERER-ONLY (C1/M1; ADR-0019/0020): this IS the human review-to-unlock. The agent has no
+    // approveComponent tool, and even a hand-crafted agent envelope is Refused here — only the
+    // renderer's review pane, after the user read the source, may add a component to the session's
+    // approval envelope. Without this, a tainted session's agent could self-approve its own fresh
+    // quarantined component and mount unreviewed code under the trust ladder.
+    callers: ["renderer"],
+    // `source` is the EXACT source the renderer's review pane showed the user (C2). It is recorded
+    // against the id so the mount check can verify the agent's artifact carries that same reviewed
+    // source — an approval unlocks one reviewed source, not the name@version identity. Absent → fall
+    // back to the library's stored source (a generated/stored component the user reviewed via
+    // componentSource); a Refusal if neither exists (nothing was reviewed, so nothing is approved).
+    params: z.object({ name: z.string(), version: z.string(), source: z.string().optional() }),
+    handle: ({ approvals, library }, p, session) => {
+      const id = `${p.name}@${p.version}`;
+      const reviewed = p.source ?? library.get(id)?.source;
+      if (reviewed === undefined) {
         return refuseResult(
-          "mount",
-          "tainted sessions run no unreviewed code (ADR-0019); a fresh Generated Component requires user review before mount",
+          "approveComponent",
+          `cannot approve ${id}: no reviewed source supplied and none stored — the review-to-unlock must carry the source the user read`,
+        );
+      }
+      approvals(session).set(id, reviewed);
+      return ok({ approved: id, session });
+    },
+  }),
+  // generate_component (v0.3 prereqs §3): the agent authors a Generated Component. The flow is
+  // static accident scan (Bun.Transpiler.scan import allowlist — ACCIDENT prevention, never a
+  // security boundary, ADR-0006) → store at the QUARANTINED rung (the agent authors; only a human
+  // climbs the ladder, ADR-0014). The manifest is data parsed without executing the module (ADR-0007),
+  // validated by the params schema. A re-author of the same name@version is Refused (bump the version)
+  // so a generated component never silently clobbers a row a human may have reviewed. The stored
+  // component carries the SESSION's taint provenance (ADR-0020). The agent then mounts it by id; the
+  // rung-aware mount check (clean session → quarantined mounts; tainted → needs review) gates it.
+  generateComponent: route({
+    params: z.object({ source: z.string(), manifest: Manifest }),
+    handle: ({ reg, library }, p, session) => {
+      const id = `${p.manifest.name}@${p.manifest.version}`;
+      if (library.get(id)) {
+        return refuseResult(
+          "generateComponent",
+          `component ${id} already exists; bump the version to re-author (a generated component never clobbers a reviewed row)`,
           [
-            { method: "mount", description: "mount a Scene or blessed Prefab instead" },
-            { method: "mount", description: "the user must review the component's source first" },
+            {
+              method: "searchComponents",
+              description: "reuse a blessed component, or pick a new version",
+            },
           ],
         );
       }
-      return canvas.mount(session, p.handle, p.artifact, p.placement);
+      // Capability-vs-rung gate (M3): a manifest requesting any capability beyond "none" asks for the
+      // `installed` rung, which is OUT in v0.3 — Refuse before storing, naming the capability.
+      const cap = disallowedCapability(p.manifest);
+      if (cap) {
+        return refuseResult(
+          "generateComponent",
+          `manifest requests capability "${cap}", which requires the installed rung (OUT in v0.3); a Generated Component may declare only capabilities:["none"] or []`,
+          [
+            {
+              method: "generateComponent",
+              description:
+                "re-author with capabilities:[] (a component cannot add tools/prefabs/etc. yet)",
+            },
+          ],
+        );
+      }
+      const scan = scanImports(p.source);
+      if (!scan.ok) {
+        return refuseResult(
+          "generateComponent",
+          `static accident scan rejected the source: ${scan.reason} (accident prevention, not a security boundary — the real boundary is human review, ADR-0006)`,
+          [
+            {
+              method: "generateComponent",
+              description: "re-author importing only the allowed modules",
+            },
+          ],
+        );
+      }
+      const stored = library.store({
+        name: p.manifest.name,
+        version: p.manifest.version,
+        source: p.source,
+        manifest: p.manifest,
+        birthSession: session,
+        tainted: reg.sessionTainted(session),
+      });
+      return ok({ id: stored.id, name: stored.name, version: stored.version, rung: stored.rung });
+    },
+  }),
+  // componentSource (v0.3 prereqs §6/§7): the bless ceremony's source-diff review payload. Returns the
+  // full source + manifest + rung for the HUMAN to read before blessing — this is the load-bearing
+  // review (ADR-0019), so it deliberately crosses source where the agent's get_component never does.
+  // The CLI bless command reads this, shows the diff, and only then calls blessComponent. Unknown id
+  // Refuses. NOT an agent route (no agent tool maps to it — promotion and its review are human-only).
+  componentSource: route({
+    // RENDERER-ONLY (M1): this returns the full SOURCE for the human's load-bearing bless review. The
+    // agent's get_component deliberately never crosses source; restricting this route to the renderer
+    // closes the leak where a hand-crafted agent envelope could read a component's source by name.
+    callers: ["renderer"],
+    params: z.object({ id: z.string() }),
+    handle: ({ library }, p) => {
+      const c = library.get(p.id);
+      if (!c) {
+        return refuseResult("componentSource", `no component ${p.id} in the library`);
+      }
+      return ok({
+        id: c.id,
+        name: c.name,
+        version: c.version,
+        rung: c.rung,
+        source: c.source,
+        manifest: c.manifest,
+      });
+    },
+  }),
+  // blessComponent (v0.3 prereqs §1/§6/§7; ADR-0014/0019): the bless ceremony's commit step. Promotion
+  // is ALWAYS a human act — the CLI shows the source diff (componentSource) and gets the human's y/N
+  // FIRST; this route is the post-approval promote. The admission gates are render-dependent (a renderer
+  // round-trip, out of the daemon's reach by invariant), so production runs them in the LIVE session and
+  // stores the verdict; this route VERIFIES the STORED verdict against the current source (M2) — a
+  // missing/failing/stale verdict Refuses, NEVER a silent pass, and no renderer is needed at bless time.
+  // When an AdmissionDriver IS injected (tests), it re-runs the gates through it instead. There is NO
+  // agent path here (no agent tool maps to it).
+  blessComponent: route({
+    // RENDERER-ONLY (M1; ADR-0014): promotion to blessed is a HUMAN act, driven only by the CLI bless
+    // ceremony (which calls as the renderer). The agent has no bless tool; restricting the route makes
+    // that structural, not just a missing-tool convention — a hand-crafted agent envelope is Refused.
+    callers: ["renderer"],
+    params: z.object({ id: z.string(), snapshot: CellsDetail.optional() }),
+    handle: ({ library, admissionDriver }, p) => {
+      if (!library.get(p.id)) {
+        return refuseResult("blessComponent", `no component ${p.id} in the library`);
+      }
+      // Injected driver (tests/scripted): re-run the gates now. Otherwise (the shipped binary) verify
+      // the admission verdict the live renderer stored — bless is functional with no driver at all.
+      const result = admissionDriver
+        ? library.promoteToBlessed(p.id, admissionDriver, p.snapshot)
+        : library.promoteFromStoredAdmission(p.id, p.snapshot);
+      if (!result.passed) {
+        return refuseResult("blessComponent", `cannot bless ${p.id}: ${result.detail}`, [
+          {
+            method: "generateComponent",
+            description: "re-author to fix the failing gate, then admit + bless the new version",
+          },
+        ]);
+      }
+      return ok({ blessed: p.id, rung: library.rungOf(p.id) });
+    },
+  }),
+  // recordAdmission (M2; v0.3 prereqs §1/§2): the renderer submits an admission-gate verdict it ran
+  // through its PluginHost in a LIVE session (the render-dependent gates the daemon cannot run itself).
+  // RENDERER-ONLY — only the renderer owns the offscreen render. The verdict is stored keyed to the
+  // component's current source so a later `tuitor bless` can verify it without a renderer; a passing
+  // verdict also carries the cells thumbnail. NOT an agent route (the agent never admits or promotes).
+  recordAdmission: route({
+    callers: ["renderer"],
+    params: z.object({
+      id: z.string(),
+      result: z.union([
+        z.object({ passed: z.literal(true) }),
+        z.object({ passed: z.literal(false), detail: z.string() }),
+      ]),
+      snapshot: CellsDetail.optional(),
+    }),
+    handle: ({ library }, p) => {
+      if (!library.get(p.id)) {
+        return refuseResult("recordAdmission", `no component ${p.id} in the library`);
+      }
+      library.recordAdmission(p.id, p.result, p.snapshot);
+      return ok({ recorded: p.id, passed: p.result.passed });
     },
   }),
   patch: route({
@@ -512,9 +881,25 @@ const ROUTES = {
     params: z.object({ handle: z.string() }),
     handle: ({ canvas }, p, session) => canvas.unmount(session, p.handle),
   }),
+  // snapshot (doc 6 §2; v0.3 prereqs §3/§7): the semantic echo by default; `detail: "cells"` also
+  // returns the live char-cell grid the renderer last pushed via requestCells (absent if none was —
+  // the daemon never captures the live buffer itself). The param is optional; absent means semantic.
   snapshot: route({
-    params: z.object({}),
-    handle: ({ canvas }, _p, session) => canvas.snapshot(session),
+    params: SnapshotParams,
+    handle: ({ canvas }, p, session) => canvas.snapshot(session, p.detail),
+  }),
+  // requestCells (v0.3 prereqs §3/§7): the renderer-caller route that carries the live cell grid INTO
+  // the daemon. The live CliRenderer has no daemon-side frame buffer (the daemon never sits in the
+  // render loop), so the round-trip is inverted — the renderer serializes its currentRenderBuffer and
+  // pushes it here; the daemon stores it and the next `snapshot(detail: "cells")` serves it back. Pure
+  // delivery of geometry the renderer owns; never a source of truth (the daemon stays authoritative
+  // over mount state — cells are a render echo, like a canvas push in reverse).
+  requestCells: route({
+    params: RequestCellsParams,
+    handle: ({ canvas }, p, session) => {
+      canvas.setCells(session, p.cells);
+      return ok({ stored: true });
+    },
   }),
   // --- Conductor (doc 6 §8). The offline review driver: no agent process is involved, the
   // renderer drives it through these four calls. `startReview` builds the interleaved due
@@ -641,6 +1026,7 @@ export class Dispatch {
   private readonly canvas: Canvas;
   private readonly conductor: Conductor;
   private readonly sessions: Sessions;
+  private readonly library: ComponentLibrary;
   readonly journal: Journal;
   private now = 0;
   // The injected randomness source for the in-flight call (ADR-0010): the run_code sandbox seeds
@@ -685,6 +1071,13 @@ export class Dispatch {
   // no-op. A review session never starts one (it has no agent). In-memory: the durable record is
   // the journaled startAgent call, and a respawned daemon re-spawns on the next startAgent.
   private readonly agents = new Map<string, AgentHandle>();
+  // Session-scoped, IN-MEMORY component approval envelopes (ADR-0020 decision 3: NO approved-hash
+  // persistence). Each entry maps the `name@version` ids the renderer's review-to-unlock cleared for
+  // that session to the EXACT reviewed source the user saw (C2); the rung-aware mount check reads it so
+  // an approved component mounts in a tainted session only after a per-session review AND only with the
+  // reviewed source. Never written to the DB — approve every component every time. Dropped at session
+  // close, like the EventDigest/usage maps.
+  private readonly componentApprovals = new Map<string, Map<string, string>>();
   // The agent-spawn config seam: the daemon's own socket + data dir, and the supervisor factory
   // (injectable so tests stand a token-free stub in). Undefined fields mean startAgent refuses —
   // a daemon stood up without a socket path (an in-memory test Dispatch) cannot spawn an agent.
@@ -717,7 +1110,24 @@ export class Dispatch {
       () => this.now,
       warmWindowMs,
     );
+    // The component library (v0.3): the stored trust ladder + reuse/crash counters + search the agent
+    // calls before generate. loadVec attempts the sqlite-vec extension and degrades gracefully if it is
+    // absent (a keyless/extension-less dev box keeps the daemon up; vector search disabled, substring
+    // search stands in — no embedding egress regardless, population deferred, local-first).
+    this.library = new ComponentLibrary(db, () => this.now, loadVec(db));
     this.journal = new Journal(db);
+  }
+
+  // The session's in-memory component-approval map (id → reviewed source), created lazily. The
+  // rung-aware mount check and the approveComponent route both read it through here; never persisted
+  // (ADR-0020 decision 3).
+  private approvalsFor(session: string): Map<string, string> {
+    let map = this.componentApprovals.get(session);
+    if (!map) {
+      map = new Map();
+      this.componentApprovals.set(session, map);
+    }
+    return map;
   }
 
   // Register (or replace) the Digest sink for a session — the socket front calls this when a
@@ -976,6 +1386,17 @@ export class Dispatch {
         { method: "(known)", description: Object.keys(ROUTES).join(", ") },
       ]);
     }
+    // Per-method caller allowlist (M1; ADR-0014/0019). A route may restrict which callers it admits —
+    // promotion, source review, and review-to-unlock are renderer-only (human acts). A non-admitted
+    // caller is Refused here, BEFORE the handler runs, so the agent cannot reach a human-only route
+    // even with a hand-crafted envelope (the bare KNOWN_CALLERS gate admits "agent" and is too coarse).
+    if (r.callers && !r.callers.includes(req.caller)) {
+      return refusalResponse(
+        req,
+        req.method,
+        `caller ${req.caller} may not call ${req.method}; this is a ${r.callers.join("/")}-only route (promotion and source review are human acts, ADR-0014/0019)`,
+      );
+    }
     const p = r.params.safeParse(req.params);
     if (!p.success) {
       return refusalResponse(req, req.method, `malformed params: ${p.error.message}`);
@@ -1004,6 +1425,9 @@ export class Dispatch {
           canvas: this.canvas,
           conductor: this.conductor,
           sessions: this.sessions,
+          library: this.library,
+          approvals: (s) => this.approvalsFor(s),
+          admissionDriver: this.opts.admissionDriver,
         },
         p.data,
         session ?? "",
@@ -1025,6 +1449,9 @@ export class Dispatch {
     if (result.ok && req.method === "closeSession" && session) {
       this.digesters.delete(session);
       this.usage.delete(session);
+      // The session's component approvals are ephemeral, in-memory, session-scoped (ADR-0020): drop
+      // them so the next session must review every component again (approve every time).
+      this.componentApprovals.delete(session);
       // The session is over: KILL its agent child (ADR-0017). A clean stop is final — the
       // supervisor does not respawn it (the session ended, not a crash).
       this.stopAgent(session);
@@ -1035,6 +1462,8 @@ export class Dispatch {
         canvas: this.canvas,
         conductor: this.conductor,
         sessions: this.sessions,
+        library: this.library,
+        approvals: (s: string) => this.approvalsFor(s),
       };
       // The taint subject is the session the records were loaded into: the context session for
       // most routes, but a route may redirect it (cold resume seeds a fresh Session inside the

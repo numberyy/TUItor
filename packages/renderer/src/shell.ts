@@ -8,9 +8,16 @@ import {
   type Renderable,
   ScrollBoxRenderable,
 } from "@opentui/core";
+import type { Manifest } from "@tuitor/schemas";
 import { Placement, type Scene } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { type Confirm, PasteGuard } from "./pasteTaint";
+import {
+  type ComponentCrash,
+  type ComponentEvent,
+  type GeneratedComponentModule,
+  PluginHost,
+} from "./plugin-host";
 import type { PrefabDef } from "./prefab";
 import { mountScene, type SceneGate } from "./scene";
 import { theme } from "./theme";
@@ -61,10 +68,25 @@ export class Shell {
   // so a test can drive it (focus + submit) and assert the emitted event.
   readonly input?: InputRenderable;
   private readonly mounted = new Map<string, Renderable>();
+  // Live Generated Components, keyed by the host's root-box id (the id the Shell mounts and tracks them
+  // under). The PluginHost registers a per-frame callback on the renderer for crash supervision (m2); on
+  // unmount / focus-restore the Shell must release THAT callback (host.destroy) or it ticks forever
+  // against a destroyed pane — an orphaned frame callback. Tracked here so unmount finds and tears down
+  // the host, not just the renderable.
+  private readonly componentHosts = new Map<string, PluginHost>();
   private readonly pasteGuard?: PasteGuard;
+  // The root column the shell builds (transcript + input + footer). Held so the `focus` placement can
+  // hide the whole conversation chrome behind a full-terminal takeover and restore it on unmount.
+  private readonly root: BoxRenderable;
+  // The active `focus` takeover, if any (v0.3 prereqs §7): the full-terminal layer over the
+  // conversation chrome. One at a time — `focus` is a takeover, not a stack. Cleared on unmount, which
+  // restores the conversation column. Holds the focus renderable's id so unmount(id) finds and restores it.
+  private focusTakeover?: { id: string; layer: BoxRenderable; renderable: Renderable };
 
   constructor(
-    private readonly renderer: CliRenderer,
+    // Public so the live driver's admission runner (M2) can render a Generated Component offscreen
+    // through it; the Shell still owns all mount mechanics, this only exposes the render substrate.
+    readonly renderer: CliRenderer,
     private readonly client: DispatchClient,
     options: ShellOptions = {},
   ) {
@@ -82,6 +104,7 @@ export class Shell {
       width: "100%",
       height: "100%",
     });
+    this.root = root;
     // Top-aligned with sticky scroll: blocks fill the floor from the top and the view
     // follows new content as it grows. (opentui's `stickyStart: "bottom"` pushes short
     // content out of view — a weeks-old-API rough edge, cross-cutting §watch — so the
@@ -134,10 +157,10 @@ export class Shell {
     }
   }
 
-  // Mount an Artifact via its Prefab into the placement region. `flow` appends to the
-  // transcript floor; `pinned` replaces the footer's content (one pinned status bar at a
-  // time in v0.1). `overlay`/`focus` are schema-valid but render-deferred — mounting one is
-  // refused plainly (the degradation ladder lands somewhere useful, never a crash).
+  // Mount an Artifact via its Prefab into the placement region. `flow` appends to the transcript
+  // floor; `pinned` replaces the footer's content (one pinned status bar at a time); `focus` takes the
+  // whole terminal (v0.3 prereqs §7 — the full-terminal takeover, restored on unmount). `overlay`
+  // alone stays render-deferred — mounting one is refused plainly (the ladder lands somewhere useful).
   mount<P>(
     def: PrefabDef<P>,
     props: P,
@@ -145,17 +168,69 @@ export class Shell {
   ): { id: string; renderable: Renderable } {
     Placement.parse(placement);
     const renderable = def.mount({ ctx: this.renderer, props, client: this.client });
+    return this.place(renderable, placement);
+  }
+
+  // Place a built renderable into its placement region. Shared by `mount` and `mountComponent` so the
+  // flow/pinned/focus routing (and the overlay deferral) lives in one place. `focus` hands off to
+  // mountFocus (the full-terminal takeover); flow appends; pinned replaces the footer's content.
+  private place(
+    renderable: Renderable,
+    placement: Placement,
+  ): { id: string; renderable: Renderable } {
     if (placement === "flow") {
       this.transcript.add(renderable);
     } else if (placement === "pinned") {
       for (const child of this.footer.getChildren()) this.footer.remove(child.id);
       this.footer.add(renderable);
+    } else if (placement === "focus") {
+      return this.mountFocus(renderable);
     } else {
       renderable.destroyRecursively();
       throw new Error(`placement ${placement} is render-deferred in v0.1`);
     }
     this.mounted.set(renderable.id, renderable);
     return { id: renderable.id, renderable };
+  }
+
+  // The `focus` placement (CONTEXT: Placement focus; v0.3 prereqs §7): a full-terminal takeover. Hide
+  // the conversation chrome (transcript + input + footer) behind a full-screen layer holding just this
+  // renderable, so a full-screen simulation owns the whole terminal. One takeover at a time — a second
+  // focus mount restores the first. The chrome is HIDDEN, never destroyed, so unmount restores the exact
+  // conversation state (scrollback, footer, input) the learner left. The renderer owns geometry; the
+  // Canvas (daemon) stays policy/state and simply records the `focus` placement.
+  mountFocus(renderable: Renderable): { id: string; renderable: Renderable } {
+    // A prior takeover yields first — focus is a takeover, not a stack.
+    if (this.focusTakeover) this.restoreFromFocus();
+    this.root.visible = false;
+    const layer = new BoxRenderable(this.renderer, {
+      id: `focus-${renderable.id}`,
+      flexDirection: "column",
+      width: "100%",
+      height: "100%",
+    });
+    layer.add(renderable);
+    this.renderer.root.add(layer);
+    this.focusTakeover = { id: renderable.id, layer, renderable };
+    this.mounted.set(renderable.id, renderable);
+    renderable.focus();
+    return { id: renderable.id, renderable };
+  }
+
+  // Tear down the active focus takeover and restore the conversation chrome. Destroys the full-screen
+  // layer (and the renderable inside it) and makes the shell column visible again — the learner is back
+  // exactly where they left off. Idempotent; a no-op when no takeover is active.
+  private restoreFromFocus(): void {
+    const t = this.focusTakeover;
+    if (!t) return;
+    this.focusTakeover = undefined;
+    this.mounted.delete(t.id);
+    // A focus-placed Generated Component's PluginHost frame callback must be released before its pane is
+    // destroyed (m2) — otherwise the supervisor ticks forever against the torn-down focus layer.
+    this.releaseComponentHost(t.id);
+    this.renderer.root.remove(t.layer.id);
+    t.layer.destroyRecursively();
+    this.root.visible = true;
   }
 
   // Mount a `scene` Artifact live: a SceneRenderable whose step advances round-trip through
@@ -171,21 +246,67 @@ export class Shell {
     placement: Placement = "flow",
   ): { id: string; renderable: Renderable } {
     Placement.parse(placement);
-    if (placement !== "flow" && placement !== "pinned") {
+    if (placement === "overlay") {
       throw new Error(`placement ${placement} is render-deferred in v0.1`);
     }
     if (!gate && (scene.steps ?? []).some((s) => s.gate)) {
       throw new Error("a gated Scene must be mounted with a SceneGate (no live un-gated walk)");
     }
     const renderable = mountScene(this.renderer, scene, gate, restoreStep);
-    if (placement === "pinned") {
-      for (const child of this.footer.getChildren()) this.footer.remove(child.id);
-      this.footer.add(renderable);
-    } else {
-      this.transcript.add(renderable);
+    return this.place(renderable, placement);
+  }
+
+  // Mount a Generated Component the PluginHost has already loaded and is supervising (v0.3 prereqs
+  // §2/§8). The PluginHost owns the load and the crash supervision (it dynamic-imported the source
+  // only after the daemon cleared the mount at Dispatch, and it swaps the Floor into its own pane on
+  // a crash); the Shell only places the host's stable `.root` box, reusing the same placement seam as
+  // a Prefab. A crash never re-maps the handle here — the host replaces the pane's contents in place,
+  // so this `.root` stays put. Only `overlay` is render-deferred at this layer; `focus` takes over via
+  // place→mountFocus (the full-terminal Generated Component). The host is tracked by its root id so
+  // unmount/restoreFromFocus releases its frame callback (m2) — an unmounted component must not keep
+  // ticking against a destroyed pane.
+  mountComponent(
+    host: PluginHost,
+    placement: Placement = "flow",
+  ): { id: string; renderable: Renderable } {
+    Placement.parse(placement);
+    if (placement === "overlay") {
+      host.destroy();
+      throw new Error(`placement ${placement} is render-deferred in v0.1`);
     }
-    this.mounted.set(renderable.id, renderable);
-    return { id: renderable.id, renderable };
+    // flow/pinned/focus all route through `place` over the host's stable root box. `focus` is the
+    // natural home of a full-screen Generated Component (a simulation that owns the whole terminal);
+    // the crash supervisor still swaps the Floor into `host.root` in place, so a crash mid-takeover
+    // floors the focus layer without re-mapping the handle.
+    const placed = this.place(host.root, placement);
+    this.componentHosts.set(placed.id, host);
+    return placed;
+  }
+
+  // Build a PluginHost for a Generated Component and mount it (M5; v0.3 prereqs §2/§8). The Shell owns
+  // the renderer, so the host construction lives here — the daemon already cleared the mount at Dispatch
+  // (the live driver only reaches this past the rung/taint gate). `report`/`sink`/`load` are the
+  // PluginHost seams the live driver wires: `report` emits a component_crash event (so the traceback
+  // reaches the agent's next Digest), `sink` forwards declared events, `load` dynamic-imports the source.
+  // Returns the host so the caller can run admission gates against it (M2) before/after mount.
+  async mountGeneratedComponent(
+    component: { name: string; version: string; source: string; manifest: Manifest },
+    placement: Placement = "flow",
+    seams: {
+      handle: string;
+      report: (crash: ComponentCrash) => void;
+      sink: (event: ComponentEvent) => void;
+      load: (source: string) => Promise<GeneratedComponentModule>;
+    },
+  ): Promise<{ id: string; renderable: Renderable; host: PluginHost }> {
+    const host = await PluginHost.mount(this.renderer, component, {
+      handle: seams.handle,
+      sink: seams.sink,
+      report: seams.report,
+      load: seams.load,
+    });
+    const placed = this.mountComponent(host, placement);
+    return { ...placed, host };
   }
 
   // Focus a mounted Artifact so its key handling receives input. The transcript's most
@@ -203,10 +324,29 @@ export class Shell {
   }
 
   unmount(id: string): void {
+    // Unmounting the active focus takeover restores the conversation chrome (the renderable is
+    // destroyed with its layer there), never a bare destroy that would leave the chrome hidden.
+    if (this.focusTakeover?.id === id) {
+      this.restoreFromFocus();
+      return;
+    }
     const r = this.mounted.get(id);
     if (!r) return;
+    // A Generated Component's PluginHost holds a per-frame supervision callback on the renderer (m2):
+    // destroy() releases it (and the pane). Without this the tick keeps firing against a torn-down
+    // pane — an orphaned frame callback. destroyRecursively below then drops the box itself.
+    this.releaseComponentHost(id);
     r.destroyRecursively();
     this.mounted.delete(id);
+  }
+
+  // Release a tracked Generated Component's PluginHost (m2): tear down its frame callback so it stops
+  // ticking, then forget it. A no-op for a renderable that is not a Generated Component.
+  private releaseComponentHost(id: string): void {
+    const host = this.componentHosts.get(id);
+    if (!host) return;
+    host.destroy();
+    this.componentHosts.delete(id);
   }
 
   // Emit the learner's footer message as a `learner_message` event through Dispatch — the wake the

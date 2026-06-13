@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
+import { BoxRenderable } from "@opentui/core";
 import { Dispatch, openDb } from "@tuitor/daemon";
-import type { CanvasOp, Scene } from "@tuitor/schemas";
+import type { CanvasOp, Manifest, Scene } from "@tuitor/schemas";
 import { LocalDispatchClient } from "../src/client";
 import { type CanvasSource, driveLive, LiveDriver } from "../src/livedriver";
+import type { GeneratedComponentModule } from "../src/plugin-host";
 import { Shell } from "../src/shell";
+import { crashesOnMount, renders } from "./fixtures/components";
 import { ScriptedClient, settle, setupRenderer } from "./helpers";
 
 // Live driver tests (live-session loop design §3): a stream of CanvasOps (the daemon's DELIVERY of
@@ -509,4 +512,179 @@ test("driveLive rejects done when the source errors — never swallowed", async 
   } finally {
     dispose();
   }
+});
+
+// ── M5: the live T3 path (generated_component → PluginHost mount + crash→Digest) ─────────────────────
+
+function componentManifest(over: Partial<Manifest> = {}): Manifest {
+  return {
+    manifestVersion: 1,
+    name: "viz",
+    version: "1.0.0",
+    description: "A small generated widget that would have shown a card.",
+    propsSchema: { type: "object", properties: {}, required: [] },
+    events: [{ name: "ready", payloadSchema: { type: "object" } }],
+    capabilities: ["none"],
+    provenance: { sessionId: "s", tainted: false },
+    ...over,
+  };
+}
+
+function componentOp(): Extract<CanvasOp, { type: "mount" }> {
+  return {
+    type: "mount",
+    handle: "gc1",
+    artifact: {
+      kind: "generated_component",
+      name: "viz",
+      version: "1.0.0",
+      source: "<fixture>",
+      manifest: componentManifest(),
+    },
+    placement: "flow",
+  };
+}
+
+// A driver wired with the component seam (M2/M5): the load returns a fixture module; admit defaults on
+// (the driver runs the bless gates + recordAdmission). The clock is fixed so a component_crash event is
+// deterministic.
+async function componentShell(
+  factory: GeneratedComponentModule["component"],
+  admit = false,
+): Promise<{
+  driver: LiveDriver;
+  client: ScriptedClient;
+  renderOnce: () => Promise<void>;
+  frame: () => string;
+  dispose: () => void;
+}> {
+  const setup = await setupRenderer(64, 18);
+  const client = new ScriptedClient();
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(
+    shell,
+    client,
+    "a1",
+    { load: async () => ({ component: factory }), admit },
+    () => 42,
+  );
+  return {
+    driver,
+    client,
+    renderOnce: setup.renderOnce,
+    frame: setup.captureCharFrame,
+    dispose: () => setup.renderer.destroy(),
+  };
+}
+
+// M5: a CLEAN generated_component op is loaded + supervised through the PluginHost (not floored), and a
+// successful mount records the reuse counter. Mutation-check: remove the generated_component branch in
+// applyMount (fall through to resolveArtifact) and the frame shows "could not render" (the Floor), not
+// the component's own card → RED.
+test("a generated_component op mounts through the PluginHost, not the Floor (M5)", async () => {
+  const { driver, client, renderOnce, frame, dispose } = await componentShell(renders);
+  try {
+    driver.apply(componentOp());
+    await settle();
+    await renderOnce();
+    const f = frame();
+    // The component's own card rendered — not the registry Floor ("could not render an artifact").
+    expect(f).toContain("rendered:");
+    expect(f).not.toContain("could not render");
+    // A clean mount records the reuse counter (recordComponentMount).
+    expect(client.calls.some((c) => c.method === "recordComponentMount")).toBe(true);
+  } finally {
+    dispose();
+  }
+});
+
+// M5: a CRASHING generated_component is floored by the PluginHost AND a component_crash event is emitted
+// (so the traceback reaches the agent's next Digest), plus a recordComponentCrash. Mutation-check: drop
+// the `report` wiring in applyComponentMount and no component_crash emitEvent fires → RED.
+test("a crashing generated_component floors and emits a component_crash event (M5)", async () => {
+  const { driver, client, renderOnce, frame, dispose } = await componentShell(crashesOnMount);
+  try {
+    driver.apply(componentOp());
+    await settle();
+    await renderOnce();
+    // The Floor (from manifest.description) is on screen; the traceback never reaches the learner.
+    const f = frame();
+    expect(f).toContain("would have shown a card");
+    expect(f).not.toContain("deliberate mount-time failure");
+    // A component_crash event was emitted through Dispatch (the traceback rides to the agent's Digest).
+    const crash = client.calls.find(
+      (c) =>
+        c.method === "emitEvent" &&
+        (c.params.event as { kind?: string } | undefined)?.kind === "component_crash",
+    );
+    expect(crash).toBeDefined();
+    const event = crash?.params.event as {
+      name: string;
+      phase: string;
+      traceback: string;
+      atMs: number;
+    };
+    expect(event.name).toBe("viz");
+    expect(event.phase).toBe("mount");
+    expect(event.traceback).toContain("deliberate mount-time failure");
+    expect(event.atMs).toBe(42);
+    // The library crash counter is bumped too (recordComponentCrash), driving demotion of a blessed one.
+    expect(client.calls.some((c) => c.method === "recordComponentCrash")).toBe(true);
+    // A crashed component never records a reuse mount.
+    expect(client.calls.some((c) => c.method === "recordComponentMount")).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+// M2 (live half): with admit on, the driver runs the bless admission gates against the mounted component
+// and submits the verdict via recordAdmission, so `tuitor bless` can later verify it without a renderer.
+test("the live driver runs admission and submits the verdict via recordAdmission (M2)", async () => {
+  const { driver, client, renderOnce, dispose } = await componentShell(renders, true);
+  try {
+    driver.apply(componentOp());
+    await settle();
+    await renderOnce();
+    await settle();
+    const admission = client.calls.find((c) => c.method === "recordAdmission");
+    expect(admission).toBeDefined();
+    expect((admission?.params.result as { passed: boolean }).passed).toBe(true);
+  } finally {
+    dispose();
+  }
+});
+
+// m2: the PluginHost's per-frame supervision callback is released when the component is unmounted —
+// no orphaned tick against a destroyed pane. Proven by observable behavior: a frame-ticking fixture
+// increments a counter each supervised frame; after unmount, further frames must NOT advance it (the
+// callback was released). Mutation-check: drop the releaseComponentHost call in Shell.unmount and the
+// tick keeps firing after unmount (the counter advances) → RED.
+test("unmounting a generated_component releases its PluginHost frame callback (m2)", async () => {
+  const setup = await setupRenderer(64, 18);
+  const client = new ScriptedClient();
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  let ticks = 0;
+  const ticking: GeneratedComponentModule["component"] = ({ ctx, container, onFrame }) => {
+    container.add(new BoxRenderable(ctx, { id: "tick", border: true }));
+    onFrame(() => {
+      ticks += 1;
+    });
+  };
+  const { host } = await shell.mountGeneratedComponent(
+    { name: "viz", version: "1.0.0", source: "<fixture>", manifest: componentManifest() },
+    "flow",
+    { handle: "gc1", report: () => {}, sink: () => {}, load: async () => ({ component: ticking }) },
+  );
+  await setup.renderOnce();
+  await setup.renderOnce();
+  expect(host.isFloored()).toBe(false);
+  const tickedWhileMounted = ticks;
+  expect(tickedWhileMounted).toBeGreaterThan(0); // the supervised frame callback fired while mounted
+  // Unmount through the Shell — the host's frame callback must be released (m2).
+  shell.unmount(host.root.id);
+  await setup.renderOnce();
+  await setup.renderOnce();
+  // No further ticks: the orphaned-callback bug would keep incrementing here.
+  expect(ticks).toBe(tickedWhileMounted);
+  setup.renderer.destroy();
 });

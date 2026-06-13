@@ -204,7 +204,98 @@ const MIGRATIONS: { id: number; up: string }[] = [
       ALTER TABLE judge_deferred ADD COLUMN activity_id TEXT;
     `,
   },
+  {
+    id: 6,
+    up: `
+      -- The component library (v0.3 prereqs §5; ADR-0014/0019). The four-rung trust ladder is a
+      -- stored state machine: quarantined → approved → blessed → installed. id is name@version, so a
+      -- new version of a component is a distinct row (the source-diff review at bless is per row).
+      -- source + manifest are text-bearing, so the row carries birth_session/tainted provenance the
+      -- taint gate reads (ADR-0020). snapshot is the cells thumbnail captured at bless (NULL below
+      -- blessed). blessed_ms is the injected-clock stamp set at the bless ceremony. The usage/crash
+      -- counters live in component_stats, NOT here (plans/09: counters are library DB, not manifest).
+      CREATE TABLE components (
+        id            TEXT PRIMARY KEY,
+        name          TEXT NOT NULL,
+        version       TEXT NOT NULL,
+        rung          TEXT NOT NULL DEFAULT 'quarantined',
+        source        TEXT NOT NULL,
+        manifest      TEXT NOT NULL,
+        snapshot      TEXT,
+        birth_session TEXT NOT NULL,
+        tainted       INTEGER NOT NULL DEFAULT 0,
+        blessed_ms    INTEGER
+      );
+
+      -- Per-component counters (plans/09): usage_count drives the reuse metric in tuitor stats,
+      -- crash_count drives blessed→approved demotion past a threshold. Separate row so the immutable
+      -- component text and the mutable counters never share a write. Cascades with its component.
+      CREATE TABLE component_stats (
+        component_id TEXT PRIMARY KEY REFERENCES components(id) ON DELETE CASCADE,
+        usage_count  INTEGER NOT NULL DEFAULT 0,
+        crash_count  INTEGER NOT NULL DEFAULT 0,
+        last_used_ms INTEGER
+      );
+
+      -- The admission audit (v0.3 prereqs §1/§5): one row per admission-gate run, so a bless
+      -- decision (and a demotion) leaves a durable trail. verdict is 'pass'|'fail'; detail names
+      -- the gate that failed. source is the exact component source the gates ran against (M2): the
+      -- render-dependent gates run in a LIVE session (renderer connected) and store their verdict
+      -- here, then bless VERIFIES this stored verdict against the component's current source
+      -- (a stale pass against since-changed source cannot bless) -- no renderer is needed at bless
+      -- time. Cascades with its component.
+      CREATE TABLE component_admissions (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        component_id TEXT NOT NULL REFERENCES components(id) ON DELETE CASCADE,
+        recorded_ms  INTEGER NOT NULL,
+        verdict      TEXT NOT NULL,
+        detail       TEXT NOT NULL DEFAULT '',
+        source       TEXT NOT NULL DEFAULT ''
+      );
+
+      -- The vector-search table (v0.3 prereqs §5). Wired now, population DEFERRED: embedding an
+      -- egress beyond the LLM API call would break local-first and needs its own ADR, so blessed-
+      -- description search uses substring/FTS today and this table stays empty. Created only when the
+      -- vec0 extension actually loaded (see loadVec) — a keyless/extension-less dev box skips it and
+      -- the library degrades to substring search, never crashes. The CREATE is issued outside the
+      -- migration (it needs the extension) and is idempotent, so the migration row stays pure schema.
+    `,
+  },
 ];
+
+// Load the sqlite-vec extension and assert its ABI with SELECT vec_version() (v0.3 prereqs §5: a
+// silent ABI failure is the research risk, so the assertion throws if the function is absent). But a
+// keyless/extension-less dev box must NOT be a hard crash: if the extension cannot load, log the
+// honesty note, leave vector search disabled, and keep the daemon up. Returns whether vec is live,
+// so the component library degrades to substring/FTS search (population is deferred regardless —
+// local-first, no embedding egress). When vec IS live, the (idempotent) component_embeddings vec0
+// table is created here, outside the schema migration which cannot run an extension-dependent CREATE.
+let vecDegradeLogged = false;
+export function loadVec(db: Database): boolean {
+  try {
+    db.loadExtension("vec0");
+  } catch {
+    // Log the honesty note once per process — not once per Dispatch — so a test suite that stands up
+    // many daemons does not flood, while the keyless/extension-less reality is still recorded.
+    if (!vecDegradeLogged) {
+      vecDegradeLogged = true;
+      console.error(
+        "[tuitord] sqlite-vec (vec0) could not load; vector search disabled, library falls back to substring search (no embedding egress — local-first; population deferred regardless)",
+      );
+    }
+    return false;
+  }
+  const v = db.query<{ v: string | null }, []>("SELECT vec_version() AS v").get()?.v;
+  if (!v) {
+    throw new Error(
+      "vec0 loaded but vec_version() is empty: silent ABI failure (the sqlite-vec version is incompatible with this sqlite build)",
+    );
+  }
+  db.exec(
+    "CREATE VIRTUAL TABLE IF NOT EXISTS component_embeddings USING vec0(component_id TEXT PRIMARY KEY, embedding float[384]);",
+  );
+  return true;
+}
 
 export function openDb(path = ":memory:"): Database {
   const db = new Database(path);

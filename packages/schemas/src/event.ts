@@ -52,12 +52,29 @@ const StepAdvanced = z.object({
   to: z.number().int().min(-1),
 });
 
+// A Generated Component crashed and was floored by the renderer's PluginHost (v0.3 prereqs §2; M5).
+// It carries the traceback to the agent's next Digest so the agent can repair (the repair budget) or
+// ladder to T2 — the only event whose payload the agent acts on to FIX something, so it wakes
+// immediately (a floored pane is a broken lesson surface, not a coalescible mechanical burst). `phase`
+// says where it threw (load/mount/render); the traceback never reaches the learner's screen (the Floor
+// shows the description), only the agent. Renderer-emitted, like the other UI events.
+const ComponentCrash = z.object({
+  kind: z.literal("component_crash"),
+  atMs: z.number().int().nonnegative(),
+  handle: z.string(),
+  name: z.string(),
+  version: z.string(),
+  phase: z.enum(["load", "mount", "render"]),
+  traceback: z.string(),
+});
+
 export const Event = z.discriminatedUnion("kind", [
   LearnerMessage,
   QuizAnswered,
   HintRequested,
   AnswerRevealed,
   StepAdvanced,
+  ComponentCrash,
 ]);
 export type Event = z.infer<typeof Event>;
 
@@ -70,5 +87,6 @@ export const EventKind = z.enum([
   "hint_requested",
   "answer_revealed",
   "step_advanced",
+  "component_crash",
 ]);
 export type EventKind = z.infer<typeof EventKind>;

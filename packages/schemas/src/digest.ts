@@ -37,8 +37,14 @@ export const SetWakePolicyParams = z.object({
 export type SetWakePolicyParams = z.infer<typeof SetWakePolicyParams>;
 
 // Why the agent was woken (static wake-policy table, doc 6 §4). No struggle derivation
-// in v0.1 (v0.2).
-export const WakeReason = z.enum(["learner_message", "mechanical_burst", "idle"]);
+// in v0.1 (v0.2). `component_crash` is the v0.3 immediate wake carrying a floored Generated
+// Component's traceback so the agent can repair or ladder to T2 (M5).
+export const WakeReason = z.enum([
+  "learner_message",
+  "mechanical_burst",
+  "idle",
+  "component_crash",
+]);
 export type WakeReason = z.infer<typeof WakeReason>;
 
 // Append-only mastery delta (doc 6 §6): "closures 0.4→0.6". Read-side aggregation; it

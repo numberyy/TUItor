@@ -28,6 +28,25 @@ export const DeclaredEvent = z.object({
 });
 export type DeclaredEvent = z.infer<typeof DeclaredEvent>;
 
+// One step of the bless-pipeline functional check (v0.3 prereqs §1, ADR-0019). The admission gate
+// replays these against an offscreen-mounted component: `emit` names an event the harness feeds the
+// component, `payload` is its data, and `expectEmit` — when present — is the event the component is
+// expected to emit back. An undeclared emission during the sequence is a hard reject. All data, so
+// the manifest stays parseable without executing the module.
+export const AdmissionInteraction = z.object({
+  emit: z.string(),
+  payload: z.unknown(),
+  expectEmit: z.string().optional(),
+});
+export type AdmissionInteraction = z.infer<typeof AdmissionInteraction>;
+
+// The scripted interaction sequence the bless functional check drives (v0.3 prereqs §1). Optional:
+// no admissionTest means the component trivially passes the functional check (render-only).
+export const AdmissionTest = z.object({
+  interactions: z.array(AdmissionInteraction),
+});
+export type AdmissionTest = z.infer<typeof AdmissionTest>;
+
 export const Manifest = z.object({
   manifestVersion: z.literal(MANIFEST_VERSION),
   name: z.string(),
@@ -39,6 +58,10 @@ export const Manifest = z.object({
   propsSchema: z.record(z.string(), z.unknown()),
   events: z.array(DeclaredEvent),
   capabilities: z.array(Capability),
+  // The bless functional check's scripted interactions (v0.3 prereqs §1). Optional — absent means
+  // a render-only component that trivially passes the functional gate. manifestVersion stays 1: the
+  // field is additive, every prior v1 manifest still parses.
+  admissionTest: AdmissionTest.optional(),
   provenance: Provenance.extend({ prompt: z.string().optional() }),
 });
 export type Manifest = z.infer<typeof Manifest>;

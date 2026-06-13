@@ -8,6 +8,7 @@ import {
   rendererRequest,
   Shell,
   type ShellMode,
+  serializeCells,
 } from "@tuitor/renderer";
 import type { DispatchContext, DispatchResponse } from "@tuitor/schemas";
 import { type Conn, call, nextCanvasOp, subscribeCanvas } from "./client";
@@ -76,6 +77,12 @@ export type LiveSession = {
   // Resolves once the session ends (the learner quit, or the source/driver stopped). Awaited by the
   // CLI command so it parks until the learner leaves.
   done: Promise<void>;
+  // Serialize the renderer's live frame and push it to the daemon via requestCells (v0.3 prereqs
+  // §3/§7): the renderer-caller side of the cells round-trip. The daemon stores it so the agent's next
+  // snapshot(detail:"cells") — the T3 self-review — sees the real screen. The renderer owns the geometry
+  // and the daemon never captures the live buffer itself (architecture invariant). Fire-and-forget like
+  // the other renderer pushes; awaited only by a test asserting the daemon stored the grid.
+  pushCells(): Promise<DispatchResponse>;
   // End the session cleanly: stop the driver, destroy the renderer (daemon keeps running; the agent
   // stops on session close). Idempotent.
   stop(): void;
@@ -106,7 +113,20 @@ export async function startLiveSession(
   const renderer = await make({ exitOnCtrlC: false });
   const client = new SocketDispatchClient(conn, session, clock);
   const shell = new Shell(renderer, client, { input: { clock }, mode: deps.mode });
-  const driver = driveLive(shell, client, socketCanvasSource(conn), liveActivity(session));
+  // The live Generated Component seam (M2/M5): the PluginHost loads the component's module TEXT by
+  // dynamic-importing it as a data: URL (Bun resolves the loader from the mimetype). This is the real
+  // load path the daemon's cleared mounts flow through; the driver supervises crashes (→ component_crash
+  // Digest) and runs the bless admission gates, submitting the verdict via recordAdmission.
+  const componentLoad = (source: string) =>
+    import(`data:text/tsx;charset=utf-8,${encodeURIComponent(source)}`);
+  const driver = driveLive(
+    shell,
+    client,
+    socketCanvasSource(conn),
+    liveActivity(session),
+    { load: componentLoad },
+    clock,
+  );
   // Subscribe only once the Shell is ready to receive the late-attach snapshot (mounts then deltas).
   subscribeCanvas(conn, session);
   // Focus the footer input on startup so a keyboard learner can type to the tutor at once (F-FOCUS) —
@@ -138,7 +158,12 @@ export async function startLiveSession(
       else shell.focusInput();
     }
   });
+  // The renderer-caller cells push (v0.3 prereqs §3/§7): serialize the live frame and round-trip it into
+  // the daemon's store. The agent's snapshot(detail:"cells") self-review then reads the real screen.
+  const pushCells = (): Promise<DispatchResponse> =>
+    client.call({ method: "requestCells", params: { cells: serializeCells(renderer) } });
+
   // `done` resolves when the driver loop ends (stop, or a lost connection rejecting the source).
   const done = driver.done.finally(() => stop());
-  return { shell, client, done, stop };
+  return { shell, client, done, pushCells, stop };
 }
