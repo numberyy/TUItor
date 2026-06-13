@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { type DaemonRunHandle, resolvePaths, runDaemon } from "@tuitor/daemon";
 import {
   type DispatchRequest,
@@ -13,6 +15,7 @@ import {
 import { connect, type Socket } from "bun";
 import {
   buildMcpServer,
+  createReviewItem,
   getDueReviews,
   getLearnerProfile,
   type McpCaller,
@@ -236,6 +239,105 @@ describe("MCP record_outcome", () => {
     const ensure = async () => ({ session: "mcp:review", activity: "mcp-act" });
     const out = await recordOutcome(caller, ensure, { item, selfGrade: "good", correct: true }, 1);
     expect(out.isError).toBe(true);
+  });
+});
+
+describe("MCP create_review_item", () => {
+  // Bootstrap the MCP review session+activity the same way runMcp does, then hand back the caller and
+  // the ensureSession the handlers run over — exactly the seam createReviewItem/getDueReviews share.
+  async function reviewSession(): Promise<{
+    caller: McpCaller;
+    ensure: () => Promise<{ session: string; activity: string }>;
+  }> {
+    const caller = await mcpCaller("mcp:review");
+    await caller.send(
+      "learnTrack",
+      { track: "track:mcp-review", topic: "MCP review", session: "mcp:review" },
+      3_000_000,
+    );
+    await caller.send(
+      "openActivity",
+      { id: "mcp-act", session: "mcp:review", kind: "review" },
+      3_000_001,
+    );
+    const ensure = async () => ({ session: "mcp:review", activity: "mcp-act" });
+    return { caller, ensure };
+  }
+
+  test("proposes+ratifies+schedules a flashcard and returns the scheduled item id", async () => {
+    const { caller, ensure } = await reviewSession();
+    const out = await createReviewItem(
+      caller,
+      ensure,
+      { concept: "Unix sockets", front: "What is a Unix domain socket?", back: "An IPC endpoint." },
+      4_000_000,
+    );
+    const v = parseToolJson(out) as { item: string; concept: string; scheduled: boolean };
+    expect(v.scheduled).toBe(true);
+    expect(v.item).toBe("mcp-item:what-is-a-unix-domain-socket");
+    expect(v.concept).toBe("mcp-concept:unix-sockets");
+  });
+
+  test("the created Item then appears in get_due_reviews", async () => {
+    const { caller, ensure } = await reviewSession();
+    await createReviewItem(
+      caller,
+      ensure,
+      { concept: "WAL mode", front: "Why WAL?", back: "Concurrent reads during a write." },
+      4_000_000,
+    );
+    // A read-only caller (no session) drives get_due_reviews against the same daemon — the scheduled
+    // flashcard is due (FSRS init from schedule) and surfaces with its prompt + linked Concept.
+    const reader = await mcpCaller();
+    const due = parseToolJson(await getDueReviews(reader, 5_000_000)) as {
+      count: number;
+      due: { item: string; prompt: string; concepts: string[] }[];
+    };
+    const card = due.due.find((d) => d.item === "mcp-item:why-wal");
+    expect(card).toBeDefined();
+    expect(card?.prompt).toBe("Why WAL?");
+    expect(card?.concepts).toContain("mcp-concept:wal-mode");
+  });
+
+  test("a missing/empty field is refused at the tool boundary", async () => {
+    const { caller, ensure } = await reviewSession();
+    // Drive a REAL tools/call over an in-memory transport pair, so the SDK runs its actual zod
+    // inputSchema validation — exactly the boundary an external host client crosses. An empty `back`
+    // violates min(1); the SDK rejects the request before the handler runs, so callTool throws and no
+    // half-authored Item is ever proposed.
+    const server = buildMcpServer(caller, () => 4_000_000, ensure);
+    const client = new Client({ name: "test", version: "0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const res = await client.callTool({
+      name: "create_review_item",
+      arguments: { concept: "x", front: "y", back: "" },
+    });
+    expect(res.isError).toBe(true);
+    await client.close();
+  });
+
+  test("the synthesized hint ladder has exactly 3 levels", async () => {
+    const { caller, ensure } = await reviewSession();
+    await createReviewItem(
+      caller,
+      ensure,
+      { concept: "FSRS", front: "What does FSRS schedule?", back: "The next review interval." },
+      4_000_000,
+    );
+    // Read the stored Item back through the renderer's itemState route to inspect the persisted ladder.
+    const client = await openClient();
+    const res = await client.send({
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "inspect-0",
+      caller: "renderer",
+      method: "itemState",
+      params: { item: "mcp-item:what-does-fsrs-schedule" },
+      context: { nowMs: 5_000_000 },
+    });
+    const item = (res.result as { value: { hints: { level: number }[] } }).value;
+    expect(item.hints).toHaveLength(3);
+    expect(item.hints.map((h) => h.level).sort()).toEqual([1, 2, 3]);
   });
 });
 

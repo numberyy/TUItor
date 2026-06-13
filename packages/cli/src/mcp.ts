@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
   type DispatchResponse,
+  type HintLadder,
   type Item,
   Item as ItemSchema,
   PROTOCOL_VERSION,
@@ -145,6 +146,109 @@ export async function recordOutcome(
   return textResult({ recorded: true, item: input.item });
 }
 
+// A stable id slug from a human label (mirrors flow.ts's slugTrack / dispatch.ts's slugSubject — each
+// owns its tiny copy so the prefix stays local to the id scheme). The same label always slugs the same
+// id, so re-teaching the same "what you just did" upserts the same Concept/Item rather than duplicating.
+function slug(label: string): string {
+  return (
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "untitled"
+  );
+}
+
+// What create_review_item accepts: a Concept label, the flashcard front (the Item prompt) and back (the
+// answer), and an OPTIONAL pre-authored hint ladder. concept/front/back are non-empty strings; hints,
+// when present, is an array of strings the handler coerces to exactly the 3 levels the schema requires.
+const CreateReviewItemInput = {
+  concept: z.string().min(1),
+  front: z.string().min(1),
+  back: z.string().min(1),
+  hints: z.array(z.string()).optional(),
+};
+
+// Build the 3-level ladder the HintLadder schema requires (levels 1,2,3). When the caller supplied
+// hints we take its first three (padding with the synthesized rungs if it gave fewer); absent, we
+// synthesize a SIMPLE HONEST progressive reveal from `back` — L1 a recall nudge, L2 the first ~third,
+// L3 the first ~half. We slice a non-empty prefix (Hint.text is min-length 1) and never fabricate a
+// pedagogically dishonest hint: every rung is either the learner's own text or a literal prefix of the
+// answer they wrote.
+function buildHintLadder(concept: string, back: string, supplied?: string[]): HintLadder {
+  const prefix = (frac: number): string => {
+    const n = Math.max(1, Math.ceil(back.length * frac));
+    return back.slice(0, n);
+  };
+  const synthesized = [`Recall what you learned about ${concept}`, prefix(1 / 3), prefix(1 / 2)];
+  const texts = [0, 1, 2].map((i) => supplied?.[i] ?? synthesized[i] ?? "");
+  return texts.map((text, i) => ({ level: i + 1, text })) as HintLadder;
+}
+
+// create_review_item: turn "what you just did" into a real reviewable flashcard Item that enters the
+// FSRS queue and surfaces in native review (get_due_reviews / `tuitor`). Mirrors recordOutcome's shape
+// — it reuses the same lazy review session+activity bootstrap, then walks the live authoring path the
+// tutor walks: upsertConcept → propose a flashcard → ratify kept → schedule. `front` rides the Item
+// `prompt` and `back` the flashcard body (native review reconstructs front=prompt, back=body.back, so
+// artifactRef props stay empty). Any refusal surfaces as a helpful MCP error, never a silent failure.
+//
+// TAINT: this does NOT taint the review session. The content is the LEARNER'S OWN repo, summarized by
+// THEIR OWN agent (Claude Code) — analogous to the live tutor authoring an Item, NOT a raw untrusted
+// external paste. By the existing MCP-server precedent (record_outcome submits learner-side facts and
+// does not taint), create_review_item authors learner-side pedagogy and likewise does not taint
+// (ADR-0020 makes ingested-material text the carrier; the learner's own summary is not that).
+export async function createReviewItem(
+  caller: McpCaller,
+  ensureSession: () => Promise<{ session: string; activity: string }>,
+  input: { concept: string; front: string; back: string; hints?: string[] },
+  nowMs: number,
+): Promise<ToolResult> {
+  const { session, activity } = await ensureSession();
+  const conceptId = `mcp-concept:${slug(input.concept)}`;
+  const itemId = `mcp-item:${slug(input.front)}`;
+  const hints = buildHintLadder(input.concept, input.back, input.hints);
+
+  // Pass MCP_TRACK explicitly: the route resolves the Track from the session when `track` is omitted,
+  // but the review session is the MCP review Track and naming it is the safe, intent-revealing thing.
+  const conceptRes = unwrap(
+    await caller.send(
+      "upsertConcept",
+      { id: conceptId, label: input.concept, track: MCP_TRACK, prereqs: [], session },
+      nowMs,
+    ),
+  );
+  if (!conceptRes.ok) return errorResult(conceptRes.message);
+
+  const proposeRes = unwrap(
+    await caller.send(
+      "propose",
+      {
+        proposal: {
+          id: itemId,
+          graderType: "self_asserted",
+          prompt: input.front,
+          body: { format: "flashcard", back: input.back },
+          hints,
+          artifactRef: { artifact: "prefab", name: "flashcard", props: {} },
+          conceptLinks: [conceptId],
+          activityId: activity,
+        },
+        session,
+      },
+      nowMs,
+    ),
+  );
+  if (!proposeRes.ok) return errorResult(proposeRes.message);
+
+  // ratify/schedule carry no session in params (the daemon reads it from context for ratify; schedule
+  // needs none) — only the Item id, exactly as the live tutor's ratify/schedule tools do.
+  const ratifyRes = unwrap(await caller.send("ratify", { item: itemId, verdict: "kept" }, nowMs));
+  if (!ratifyRes.ok) return errorResult(ratifyRes.message);
+  const scheduleRes = unwrap(await caller.send("schedule", { item: itemId }, nowMs));
+  if (!scheduleRes.ok) return errorResult(scheduleRes.message);
+
+  return textResult({ item: itemId, concept: conceptId, scheduled: true });
+}
+
 // Build the MCP server with the three tools registered over `caller`. `clock` supplies nowMs (a wall
 // clock in production — the MCP server is a client, the daemon journals against its own injected
 // clock). `ensureSession` lazily bootstraps the review session+activity on the first write. Pure
@@ -187,6 +291,19 @@ export function buildMcpServer(
       inputSchema: RecordOutcomeInput,
     },
     async (input) => recordOutcome(caller, ensureSession, input, clock()),
+  );
+  server.registerTool(
+    "create_review_item",
+    {
+      description:
+        "EXPERIMENTAL. Turn 'what you just did' into a real reviewable flashcard Item that enters the " +
+        "spaced-repetition queue and surfaces in native review. Give a `concept` label, a `front` " +
+        "(the prompt/question) and `back` (the answer); optional `hints` (a progressive ladder — if " +
+        "omitted, a simple 3-level ladder is synthesized from `back`). Authors the Item the same way " +
+        "the tutor does (propose → ratify → schedule), as the learner's own pedagogy. Zero tokens.",
+      inputSchema: CreateReviewItemInput,
+    },
+    async (input) => createReviewItem(caller, ensureSession, input, clock()),
   );
   return server;
 }
