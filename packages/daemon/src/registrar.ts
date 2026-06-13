@@ -244,16 +244,26 @@ export class Registrar {
   ): { item: string; prompt: string; grade: string; whenMs: number }[] {
     const rows = this.db
       .query<{ item_id: string; recorded_ms: number; fsrs_grade: string }, [string, number]>(
-        `SELECT gr.item_id, MAX(gr.recorded_ms) AS recorded_ms, gr.fsrs_grade
-         FROM grade_reports gr
-         JOIN item_concepts ic ON ic.item_id = gr.item_id
-         JOIN concepts c ON c.id = ic.concept_id
-         WHERE c.track_id = ? AND gr.fsrs_grade IN ('again', 'hard')
-         GROUP BY gr.item_id
-         -- item_id breaks a recorded_ms tie (the injected clock is not unique) so the order is total
-         -- and this block of the FROZEN prefix stays byte-stable across reads (ADR-0011), matching the
-         -- tiebreaker every sibling deterministic query carries (listSubjects, recentItems).
-         ORDER BY recorded_ms DESC, gr.item_id ASC LIMIT ?`,
+        // Rank each Item's grades newest-first and keep only its LATEST (rn = 1): an Item the learner
+        // since recovered (last grade good/easy) is no longer a struggle, so filtering again/hard AFTER
+        // the rank — not before — drops it instead of resurfacing it on an old miss. The rank's
+        // recorded_ms DESC, gr.id DESC tiebreaker is total (the injected clock is not unique; gr.id is
+        // the autoincrement insertion order), so "latest" is unambiguous and this block of the FROZEN
+        // prefix stays byte-stable across reads (ADR-0011). The outer item_id ASC tiebreaker matches
+        // every sibling deterministic query (listSubjects, recentItems).
+        `WITH ranked AS (
+           SELECT gr.item_id, gr.recorded_ms, gr.fsrs_grade,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY gr.item_id ORDER BY gr.recorded_ms DESC, gr.id DESC
+                  ) AS rn
+           FROM grade_reports gr
+           JOIN item_concepts ic ON ic.item_id = gr.item_id
+           JOIN concepts c ON c.id = ic.concept_id
+           WHERE c.track_id = ?
+         )
+         SELECT item_id, recorded_ms, fsrs_grade FROM ranked
+         WHERE rn = 1 AND fsrs_grade IN ('again', 'hard')
+         ORDER BY recorded_ms DESC, item_id ASC LIMIT ?`,
       )
       .all(track, limit);
     return rows.map((r) => ({
@@ -1206,6 +1216,20 @@ export class Registrar {
 
   provenanceOf(item: string): Provenance | undefined {
     const row = this.itemRow(item);
+    if (!row) return undefined;
+    return { sessionId: row.birth_session, tainted: row.tainted === 1 };
+  }
+
+  // Provenance of a Concept by id, off its own birth_session + tainted columns (the upsertConcept
+  // write stamps both). The Concept LABEL is text-bearing learner memory, so a route that returns a
+  // Concept's label (placeTrack's siblings) loads it through this to propagate taint by id — the
+  // same ADR-0020 memory-out guarantee provenanceOf gives Items.
+  provenanceOfConcept(concept: string): Provenance | undefined {
+    const row = this.db
+      .query<{ birth_session: string; tainted: number }, [string]>(
+        "SELECT birth_session, tainted FROM concepts WHERE id = ?",
+      )
+      .get(concept);
     if (!row) return undefined;
     return { sessionId: row.birth_session, tainted: row.tainted === 1 };
   }

@@ -238,6 +238,13 @@ test("a scripted-agent live session: seed wakes the agent, the quiz push renders
     setup.mockInput.pressTab();
     await setup.renderOnce();
     expect(live.shell.input?.focused).toBe(false);
+    // REGRESSION (q-in-widget): the quiz now holds focus, so a bare `q` is INPUT to the widget, NOT a
+    // session kill — the global quit fires only in the neutral state (neither footer nor widget focused).
+    // Pressing q here must leave the session alive (proven by focus still toggling on the next Tab — a
+    // stopped session destroys the renderer and Tab would be dead).
+    setup.mockInput.pressKey("q");
+    await setup.renderOnce();
+    expect(live.shell.input?.focused).toBe(false); // unchanged: q did not quit, the widget is still focused
     // Tab again cycles focus back to the footer input (the default text target).
     setup.mockInput.pressTab();
     await setup.renderOnce();

@@ -656,6 +656,18 @@ describe("recentStruggles is the episodic-memory read on a returning Track (v0.4
     expect(s[0]).toMatchObject({ item: "i1", grade: "hard", whenMs: 1_001_000 }); // the latest struggle
   });
 
+  test("an Item the learner recovered (latest grade good) no longer surfaces as a struggle", () => {
+    const { reg, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    reg.record(attempt("i1", "a1", false), "sess"); // again — a struggle at first
+    clock.advance(1000);
+    reg.record(attempt("i1", "a1", true), "sess"); // later: correct, no hint -> good -> recovered
+    // The LATEST grade wins: filtering again/hard AFTER the per-Item rank drops the recovered Item,
+    // instead of resurfacing it on its stale `again` row (the old pre-GROUP filter kept it).
+    expect(reg.recentStruggles("trk")).toEqual([]);
+  });
+
   test("two struggles at the SAME clock tick get a deterministic total order (frozen-prefix stability)", () => {
     const { reg } = setup();
     reg.openActivity("a1", "sess", "quiz");

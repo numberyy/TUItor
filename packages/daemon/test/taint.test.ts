@@ -254,6 +254,29 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     expect(d.sessionTainted("B")).toBe(true);
   });
 
+  test("placeTrack taints the placing session when a sibling Track's Concept is tainted-origin (v0.4)", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    // Track t1 under Subject "Rust" with a Concept born TAINTED (e.g. taught from an ingested PDF).
+    reg.openTrack("t1", "Rust ownership", "A", false);
+    reg.openSession("A", "t1", false);
+    reg.upsertConcept("c_dirty", "Ownership", "t1", [], "A", true); // born tainted
+    expect(
+      d.handle(req("placeTrack", { subject: "Rust", session: "A" }, 100, "p1", "A")).result.outcome,
+    ).toBe("ok");
+    // Track t2 opens CLEAN and places under the same Subject — placeTrack returns t1's tainted sibling
+    // Concept label into the agent's context, so loading it must taint t2's session (ADR-0020 memory-out).
+    reg.openTrack("t2", "Rust testing", "B", false);
+    reg.openSession("B", "t2", false);
+    expect(d.sessionTainted("B")).toBe(false);
+    const r = d.handle(req("placeTrack", { subject: "Rust", session: "B" }, 200, "p2", "B"));
+    expect(r.result.outcome).toBe("ok");
+    expect(
+      (r.result as { value: { siblings: { concept: string }[] } }).value.siblings,
+    ).toHaveLength(1);
+    expect(d.sessionTainted("B")).toBe(true);
+  });
+
   test("memory-out taint is itself sticky and idempotent across repeated reads", () => {
     const { db, d } = mk();
     const reg = new Registrar(db, () => 100);

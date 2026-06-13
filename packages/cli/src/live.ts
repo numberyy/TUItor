@@ -141,14 +141,20 @@ export async function startLiveSession(
     driver.stop();
     renderer.destroy();
   };
-  // Ctrl-C and `q` (when the footer input is not focused) quit. Tab cycles focus between the active
-  // mounted widget and the footer input — opentui 0.4.1 has no Tab traversal, so the host drives it:
-  // if the footer holds focus, Tab moves to the live interactive widget (if any); otherwise Tab returns
-  // to the footer. The renderer is configured not to exit on Ctrl-C itself (exitOnCtrlC:false) so
-  // teardown runs here: stop the driver and destroy the renderer, then `done` resolves and the CLI
-  // command returns (the daemon keeps running).
+  // Ctrl-C always quits. Bare `q` quits ONLY in the neutral state — neither the footer input nor a
+  // mounted widget holds focus — so a `q` typed into a short-answer quiz or the footer is input, not a
+  // kill (Tab-focusing a widget leaves the footer unfocused, so checking the footer alone is not
+  // enough). Tab cycles focus between the active mounted widget and the footer input — opentui 0.4.1
+  // has no Tab traversal, so the host drives it: if the footer holds focus, Tab moves to the live
+  // interactive widget (if any); otherwise Tab returns to the footer. The renderer is configured not to
+  // exit on Ctrl-C itself (exitOnCtrlC:false) so teardown runs here: stop the driver and destroy the
+  // renderer, then `done` resolves and the CLI command returns (the daemon keeps running).
   renderer.keyInput.on("keypress", (key: { name: string; ctrl: boolean }) => {
-    if ((key.ctrl && key.name === "c") || (key.name === "q" && shell.input?.focused !== true)) {
+    const widgetFocused = driver.active()?.focused === true;
+    if (
+      (key.ctrl && key.name === "c") ||
+      (key.name === "q" && shell.input?.focused !== true && !widgetFocused)
+    ) {
       stop();
       return;
     }

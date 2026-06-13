@@ -293,6 +293,13 @@ const provenanceOfItems = (value: unknown): Provenance[] =>
 const provenanceOfIds = (reg: Registrar, ids: string[]): Provenance[] =>
   ids.map((id) => reg.provenanceOf(id)).filter((p): p is Provenance => p !== undefined);
 
+// Provenance of Concepts named by id (placeTrack returns sibling Concept LABELS into the agent
+// context). Concept labels are text-bearing learner memory, so loading them propagates taint by id
+// exactly like provenanceOfIds does for Items — a tainted-origin sibling label taints the placing
+// session (ADR-0020).
+const provenanceOfConceptIds = (reg: Registrar, ids: string[]): Provenance[] =>
+  ids.map((id) => reg.provenanceOfConcept(id)).filter((p): p is Provenance => p !== undefined);
+
 // The CanvasOp a committed Canvas-mutating route delivers to a live renderer (design §1). The op
 // is built from the route's request + result so it carries exactly what the daemon journaled and
 // what the renderer re-drives against its Shell: a `mount` carries the resulting MountState's live
@@ -565,6 +572,16 @@ const ROUTES = {
         label: p.subject,
         siblings: reg.siblingTrackConcepts(track),
       });
+    },
+    // The sibling Concept LABELS this returns are text-bearing learner memory from other Tracks in the
+    // Subject. If any was authored in a tainted session (e.g. a Track taught from an ingested PDF), its
+    // label reaching the agent must taint the placing session (ADR-0020) — resolve provenance by Concept id.
+    taintConsumed: ({ reg }, value) => {
+      const v = value as { siblings?: { concept: string }[] };
+      return provenanceOfConceptIds(
+        reg,
+        (v.siblings ?? []).map((s) => s.concept),
+      );
     },
   }),
   // The Subjects the learner is studying (id + label) — listed in the frozen snapshot so the tutor can
