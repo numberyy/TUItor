@@ -576,6 +576,12 @@ const ROUTES = {
     params: z.object({}),
     handle: ({ reg }) => ok({ subjects: reg.listSubjects() }),
   }),
+  // The home dashboard overview (v0.4; ADR-0022): Subjects → Tracks (Concept count, mastery, due) plus
+  // ungrouped Tracks. Read by `tuitor` (no args) to paint the home screen. Numbers + labels only.
+  subjectOverview: route({
+    params: z.object({ nowMs: z.number().int().nonnegative().optional() }),
+    handle: ({ reg }, p) => ok(reg.subjectOverview(p.nowMs)),
+  }),
   // Offloading-health metrics (v0.2; roadmap 02 §5, doc 8/D-9). `tuitor stats` reads this. Returns
   // plain numbers + window metadata; no text-bearing record, so no taint seam. `track` scopes to one
   // Track (null = all); the window is [windowFromMs (null = all time), nowMs (the injected clock)].

@@ -69,6 +69,16 @@ export type SessionRow = {
   last_activity_ms: number;
 };
 
+// One Track row on the home dashboard (v0.4; ADR-0022): its topic, how many Concepts it holds, its
+// average mastery (undefined when no Concept has evidence yet), and how many reviews are due in it.
+export type TrackSummary = {
+  id: string;
+  topic: string;
+  concepts: number;
+  mastery: number | undefined;
+  due: number;
+};
+
 type ItemRow = {
   id: string;
   session_id: string;
@@ -170,6 +180,45 @@ export class Registrar {
       label: r.label,
       mastery: this.mastery(r.id, nowMs).mastery,
     }));
+  }
+
+  // The home dashboard overview (v0.4; ADR-0022): every Subject with its Tracks, plus the ungrouped
+  // Tracks, each Track summarized by its Concept count, average mastery (over Concepts that have
+  // evidence — undefined when none do, never a fake 0), and due-review count. A pure read the renderer
+  // paints; no taint seam (it returns numbers plus the already-listable Subject/Track labels).
+  subjectOverview(nowMs = this.clock()): {
+    subjects: { id: string; label: string; tracks: TrackSummary[] }[];
+    ungrouped: TrackSummary[];
+  } {
+    const tracks = this.db
+      .query<{ id: string; topic: string; subject_id: string | null }, []>(
+        "SELECT id, topic, subject_id FROM tracks ORDER BY created_ms DESC, id",
+      )
+      .all();
+    const summarize = (t: { id: string; topic: string }): TrackSummary => {
+      const concepts = this.db
+        .query<{ id: string }, [string]>("SELECT id FROM concepts WHERE track_id = ?")
+        .all(t.id);
+      const masteries = concepts
+        .map((c) => this.mastery(c.id, nowMs).mastery)
+        .filter((m): m is number => m !== undefined);
+      const mastery =
+        masteries.length > 0 ? masteries.reduce((a, b) => a + b, 0) / masteries.length : undefined;
+      return {
+        id: t.id,
+        topic: t.topic,
+        concepts: concepts.length,
+        mastery,
+        due: this.dueReviews(nowMs, t.id).length,
+      };
+    };
+    return {
+      subjects: this.listSubjects().map((s) => ({
+        ...s,
+        tracks: tracks.filter((t) => t.subject_id === s.id).map(summarize),
+      })),
+      ungrouped: tracks.filter((t) => t.subject_id === null).map(summarize),
+    };
   }
 
   // Opening a Session also opens its Episode (CONTEXT: a Session maps to one Episode). The

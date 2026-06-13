@@ -10,6 +10,12 @@ export {
   rendererRequest,
 } from "./client";
 export {
+  DashboardRenderable,
+  type DashOverview,
+  type DashTrack,
+  runDashboard,
+} from "./dashboard";
+export {
   type ActivitySource,
   type CanvasSource,
   driveLive,

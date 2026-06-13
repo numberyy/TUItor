@@ -607,3 +607,19 @@ describe("Subject tier groups Tracks and exposes sibling Concepts (v0.4; ADR-002
     expect(reg.placeTrackInSubject("ghost", "subject:x", "X").ok).toBe(false);
   });
 });
+
+describe("subjectOverview powers the home dashboard (v0.4; ADR-0022)", () => {
+  test("groups Tracks under Subjects with concept count + mastery + due; ungrouped listed apart", () => {
+    const { reg } = setup(); // track "trk" with concept "c1", session "sess"
+    reg.placeTrackInSubject("trk", "subject:rust", "Rust");
+    reg.openTrack("trk3", "Linux basics", "sess", false); // ungrouped
+    const o = reg.subjectOverview();
+    expect(o.subjects.map((s) => s.label)).toEqual(["Rust"]);
+    const rust = o.subjects[0]?.tracks[0];
+    expect(rust?.id).toBe("trk");
+    expect(rust?.concepts).toBe(1);
+    expect(rust?.mastery).toBeUndefined(); // no attempts yet → never a fake 0
+    expect(rust?.due).toBe(0);
+    expect(o.ungrouped.map((t) => t.id)).toEqual(["trk3"]);
+  });
+});

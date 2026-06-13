@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { createCliRenderer } from "@opentui/core";
+import { type DashOverview, runDashboard } from "@tuitor/renderer";
 import {
   type DispatchResponse,
   type LibraryOverview,
@@ -136,23 +138,69 @@ export async function runLearn(
   disconnect(conn);
 }
 
-export async function runResume(
-  env: Record<string, string | undefined> = process.env,
+// Re-enter a specific Track: the daemon decides warm (re-attach the same Session) vs cold (a fresh
+// Session seeded with a recap), and we open the live Session on whichever it returns. Shared by the
+// bare-`tuitor` dashboard (the learner picked the Track) and `tuitor resume` (the default Track).
+async function resumeTrackLive(
+  conn: Conn,
+  env: Record<string, string | undefined>,
+  track: string,
 ): Promise<void> {
   const deps = liveDeps();
   const newSession = deps.sessionId();
-  const conn = await connectOrSpawn(env);
-  // Resume needs a Track to re-enter; with no argument it resumes the most recently active one.
-  // v0.1 has no multi-Track switcher (cut list), so the candidate id is the resume seed and the
-  // daemon answers warm/cold against the latest Session it knows.
-  const track = env.TUITOR_RESUME_TRACK ?? "track:default";
   const caller = socketCaller(conn, newSession);
   const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
   process.stdout.write(`${describeResume(plan)}\n`);
-  // Resume the live session on the Session the daemon decided (warm re-attaches the same Session;
-  // cold opened a fresh one inside the route — both carry it as `plan.session`). Warm's canvas comes
-  // back via the late-attach snapshot; cold's recap is seeded daemon-side, so resume seeds no message.
+  // Warm's canvas comes back via the late-attach snapshot; cold's recap is seeded daemon-side, so
+  // resume seeds no message either way.
   await runLiveSession(conn, plan.session, undefined, { mode: screenModeFromEnv(env) });
+}
+
+// Bare `tuitor`: the home dashboard (v0.4; ADR-0022). Paint the learner's Subjects → Tracks (mastery
+// + due), let them pick one, and re-enter it. With nothing learned yet, print the one-liner to start
+// rather than an empty screen. The dashboard renderer is fully destroyed before the live Session opens
+// its own — one renderer owns the terminal at a time.
+export async function runHome(
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  const res = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "home",
+    caller: "renderer",
+    method: "subjectOverview",
+    params: { nowMs: Date.now() },
+    context: { nowMs: Date.now() },
+  });
+  if (res.result.outcome !== "ok") {
+    process.stderr.write(
+      `home unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
+    );
+    disconnect(conn);
+    return;
+  }
+  const overview = res.result.value as DashOverview;
+  const hasTracks =
+    overview.subjects.some((s) => s.tracks.length > 0) || overview.ungrouped.length > 0;
+  if (!hasTracks) {
+    process.stdout.write('Nothing yet — run  tuitor learn "<topic>"  to start.\n');
+    disconnect(conn);
+    return;
+  }
+  const renderer = await createCliRenderer({ exitOnCtrlC: false });
+  const track = await runDashboard(renderer, overview);
+  renderer.destroy();
+  if (track !== undefined) await resumeTrackLive(conn, env, track);
+  disconnect(conn);
+}
+
+export async function runResume(
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  // `tuitor resume` re-enters the most recently active Track directly (the dashboard is bare `tuitor`).
+  const track = env.TUITOR_RESUME_TRACK ?? "track:default";
+  await resumeTrackLive(conn, env, track);
   disconnect(conn);
 }
 
@@ -217,8 +265,9 @@ export async function runLibrary(
 const HELP = `tuitor — agent-driven terminal learning (v0.2-dev, pre-release)
 
 usage:
+  tuitor                   home: your Subjects → Tracks (mastery + due); pick one to continue
   tuitor learn "<topic>"   create or reopen a Track and begin a lesson
-  tuitor                   resume your last Track (warm within ~4h, else a cold recap)
+  tuitor resume            jump straight back into your last Track (warm within ~4h, else a cold recap)
   tuitor stats             show your offloading-health numbers
   tuitor library           show the component library's reuse metric (uses, crashes, reuse/day)
   tuitor bless <id>        review a Generated Component's source and bless it into the library
@@ -272,8 +321,10 @@ if (import.meta.main) {
       process.exit(2);
     }
     await runLearn(topic);
-  } else if (cmd === undefined) {
+  } else if (cmd === "resume") {
     await runResume();
+  } else if (cmd === undefined) {
+    await runHome();
   } else {
     process.stderr.write(`unknown command "${cmd}"\n`);
     process.stderr.write(HELP);
