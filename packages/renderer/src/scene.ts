@@ -135,6 +135,17 @@ export class SceneRenderable extends BoxRenderable {
     return this.gate !== undefined;
   }
 
+  // Fold to `index` WITHOUT any Dispatch round-trip — a passive sync, not a learner action. The live
+  // driver calls this for a delivered `step` CanvasOp: the daemon already authorized that position
+  // (the op is the wake-economy echo of an advanceStep it committed), so re-routing it through the
+  // gate would double-apply and could re-gate a crossing the daemon already permitted. The local
+  // fold honors bounds and re-renders; an out-of-range index is a no-op (never a crash).
+  foldTo(index: number): void {
+    const steps = this.scene.steps ?? [];
+    if (index < -1 || index >= steps.length || index === this.currentStep) return;
+    this.applyStep(index);
+  }
+
   // Fold the Scene to step `index`. The single seam (step 2): with a gate wired this round-trips
   // through Dispatch (the daemon is authoritative; a forward move crossing an unattempted gate is
   // Refused and the gate affordance is mounted instead). Without one it is renderer-local —

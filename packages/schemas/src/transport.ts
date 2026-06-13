@@ -1,6 +1,9 @@
 import { z } from "zod";
+import { MountArtifact } from "./canvas";
+import { Placement } from "./common";
 import { Digest } from "./digest";
 import { PROTOCOL_VERSION, Refusal } from "./dispatch";
+import { ScenePatch } from "./scene";
 
 // The socket transport (ADR-0003): tuitord owns all state; the renderer, the agent loop,
 // and the CLI are clients over a Unix socket, every call riding the Dispatch envelope. This
@@ -65,3 +68,50 @@ export const DigestPush = z.object({
   digest: Digest,
 });
 export type DigestPush = z.infer<typeof DigestPush>;
+
+// Canvas-push channel (live-session loop design §1) — a SECOND push topic on the same
+// connection, mirroring the Digest sink. A live renderer that wants the daemon to stream
+// Canvas mutations sends a SubscribeCanvas frame naming its session; the daemon then pushes a
+// CanvasUpdate each time an authoritative Canvas-mutating route (mount/patch/unmount/
+// advanceStep) commits. These are DELIVERY of already-journaled calls, never a new source of
+// truth — the daemon stays authoritative. On subscribe the daemon first replays the session's
+// current mounts (late attach / warm resume), then streams deltas. A review session never
+// subscribes, so its mutations have no canvas subscriber and are dropped, which is correct.
+
+export const SubscribeCanvas = z.object({
+  kind: z.literal("subscribe_canvas"),
+  session: z.string(),
+});
+export type SubscribeCanvas = z.infer<typeof SubscribeCanvas>;
+
+// One Canvas mutation, the delivery form of a committed route result. Discriminated on `type`
+// so appended ops are additive and an unknown type fails parse. Each op names the `handle` it
+// targets and carries exactly what the renderer needs to re-drive the call against its Shell:
+// mount the full re-mountable Artifact + Placement, patch the JSON-Patch against the scene,
+// unmount the handle, step the scene's folded position. The op shapes deliberately mirror the
+// Dispatch route inputs (reusing MountArtifact/Placement/ScenePatch) so the renderer applies
+// them with the same machinery the daemon journaled.
+export const CanvasOp = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("mount"),
+    handle: z.string(),
+    artifact: MountArtifact,
+    placement: Placement,
+    // Scene-only: the step the mount is folded to, so a late-attach/warm-resume snapshot re-mounts a
+    // walked Scene at its authoritative position (MountState.step), not its base (-1). Optional and
+    // additive — a fresh mount and every non-Scene mount carry no step.
+    step: z.number().int().min(-1).optional(),
+  }),
+  z.object({ type: z.literal("patch"), handle: z.string(), patch: ScenePatch }),
+  z.object({ type: z.literal("unmount"), handle: z.string() }),
+  z.object({ type: z.literal("step"), handle: z.string(), step: z.number().int().min(-1) }),
+]);
+export type CanvasOp = z.infer<typeof CanvasOp>;
+
+// One Canvas mutation pushed to a canvas-subscribed client. `kind` demultiplexes it from the
+// Digest pushes and the Dispatch responses arriving on the same connection.
+export const CanvasUpdate = z.object({
+  kind: z.literal("canvas_update"),
+  op: CanvasOp,
+});
+export type CanvasUpdate = z.infer<typeof CanvasUpdate>;

@@ -1,0 +1,282 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createTestRenderer } from "@opentui/core/testing";
+import { type DaemonRunHandle, runDaemon } from "@tuitor/daemon";
+import { PROTOCOL_VERSION } from "@tuitor/schemas";
+import { call, connectOrSpawn, disconnect } from "../src/client";
+import { liveActivity, startLiveSession } from "../src/live";
+import { reapDaemonsForDataDir } from "./daemon-reap";
+
+// The CLI live session end-to-end through the REAL socket with the SCRIPTED agent (design §4-§5,
+// the zero-token integration driver). A real tuitord, a real tuitor-agent the daemon spawns on
+// startAgent (scripted adapter, fixture by env), and the live renderer running in THIS process over
+// a createTestRenderer-backed Shell — no real terminal, no API calls. The flow: an initial
+// learner_message wakes the scripted agent, it mounts a quiz; the daemon's canvas push reaches the
+// live driver, which renders the quiz frame (asserted); the learner attempts it (an attempt Signal
+// records, asserted via the daemon's own state); a follow-up event wakes the agent again and the
+// digest reaches it (the scripted agent consumes its second step without throwing). Clean teardown:
+// the renderer destroys, the daemon stops, no orphan agent/daemon survives.
+
+const SESSION = "live-it-sess";
+const TRACK = "track:live-it";
+const ITEM = "live-it-i1";
+const ACTIVITY = "live-it-a1";
+const CONCEPT = "live-it-c1";
+
+const HINTS = [
+  { level: 1, text: "h1" },
+  { level: 2, text: "h2" },
+  { level: 3, text: "h3" },
+];
+
+// The quiz the scripted agent mounts — valid registry props so the live driver renders it (not a
+// Floor). The prompt is the frame assertion's needle.
+const QUIZ_PROPS = {
+  item: ITEM,
+  activity: ACTIVITY,
+  prompt: "Does passing a String move it?",
+  context: "lesson",
+  hints: HINTS,
+  mode: { format: "mcq", options: ["copied", "moved"], answerIndex: 1 },
+};
+
+// The scripted agent's two-step session. Step 1 (the seed learner_message): open the Activity, author
+// the Concept, propose the quiz Item, mount the quiz prefab. Step 2 (the learner's follow-up message,
+// the live footer's immediate-wake path): mount a markdown follow-up — a fresh canvas push that proves
+// the digest reached the agent AND that a second wake's effect renders. A mismatch or an exhausted
+// script throws ScriptError (loud), so consuming both steps without error IS the proof the digest
+// reached the scripted agent.
+const SCRIPT = [
+  {
+    match: { reason: "learner_message", summaryIncludes: ["Teach me"] },
+    moves: [
+      {
+        kind: "dispatch",
+        call: { method: "openActivity", params: { id: ACTIVITY, session: SESSION, kind: "quiz" } },
+      },
+      {
+        kind: "dispatch",
+        call: {
+          method: "upsertConcept",
+          params: { id: CONCEPT, label: "Move", track: TRACK, prereqs: [], session: SESSION },
+        },
+      },
+      {
+        kind: "dispatch",
+        call: {
+          method: "propose",
+          params: {
+            proposal: {
+              id: ITEM,
+              graderType: "deterministic",
+              prompt: QUIZ_PROPS.prompt,
+              body: { format: "mcq", options: ["copied", "moved"], answerIndex: 1 },
+              hints: HINTS,
+              artifactRef: { artifact: "prefab", name: "quiz", props: {} },
+              conceptLinks: [CONCEPT],
+              activityId: ACTIVITY,
+            },
+            session: SESSION,
+          },
+        },
+      },
+      {
+        kind: "dispatch",
+        call: {
+          method: "mount",
+          params: { handle: "q1", artifact: { kind: "prefab", name: "quiz", props: QUIZ_PROPS } },
+        },
+      },
+    ],
+  },
+  {
+    match: { reason: "learner_message", summaryIncludes: ["got it"] },
+    moves: [
+      {
+        kind: "dispatch",
+        call: {
+          method: "mount",
+          params: {
+            handle: "md1",
+            artifact: { kind: "prefab", name: "markdown", props: { text: "Nice — String moved." } },
+          },
+        },
+      },
+    ],
+  },
+];
+
+let daemon: DaemonRunHandle;
+let dir: string;
+let env: Record<string, string | undefined>;
+let priorScript: string | undefined;
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "tuitor-cli-live-"));
+  // The daemon spawns the agent (adapter "scripted") with its own inherited process.env, and the
+  // supervisor reads TUITOR_AGENT_SCRIPT off it. The daemon runs IN THIS test process (runDaemon),
+  // so its process.env IS ours — set the script path on it for the duration, restore it after. Zero
+  // tokens (scripted adapter, no provider creds, the design's token-free integration driver).
+  const scriptPath = join(dir, "script.json");
+  writeFileSync(scriptPath, JSON.stringify(SCRIPT));
+  priorScript = process.env.TUITOR_AGENT_SCRIPT;
+  process.env.TUITOR_AGENT_SCRIPT = scriptPath;
+  env = { ...process.env, TUITOR_DATA_DIR: dir };
+  daemon = await runDaemon(env);
+});
+
+afterEach(async () => {
+  await daemon.stop();
+  // Reap any agent/daemon bound to this data dir so nothing leaks between tests (ORCH-1 posture).
+  await reapDaemonsForDataDir(dir);
+  rmSync(dir, { recursive: true, force: true });
+  if (priorScript === undefined) delete process.env.TUITOR_AGENT_SCRIPT;
+  else process.env.TUITOR_AGENT_SCRIPT = priorScript;
+}, 15_000);
+
+async function waitForFrame(
+  setup: { renderOnce: () => Promise<void>; captureCharFrame: () => string },
+  needle: string,
+  tries = 400,
+): Promise<string> {
+  for (let i = 0; i < tries; i++) {
+    await setup.renderOnce();
+    const f = setup.captureCharFrame();
+    if (f.includes(needle)) return f;
+    await Bun.sleep(25);
+  }
+  throw new Error(`frame never showed "${needle}"`);
+}
+
+test("a scripted-agent live session: seed wakes the agent, the quiz push renders, the attempt records, the digest wakes it again", async () => {
+  const conn = await connectOrSpawn(env);
+  // The CLI flow opens the Track + native Session (a fresh learn). A monotonic injected clock — no
+  // wall reads on the test path (the daemon journals against its own nowMs).
+  let t = 1_000_000;
+  const clock = () => (t += 1000);
+  await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "open-track",
+    caller: "renderer",
+    method: "learnTrack",
+    params: { track: TRACK, topic: "Move semantics", session: SESSION },
+    context: { nowMs: clock(), session: SESSION },
+  });
+
+  // The daemon spawns the scripted agent for this session (idempotent, design §2).
+  await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "start-agent",
+    caller: "renderer",
+    method: "startAgent",
+    params: { adapter: "scripted" },
+    context: { nowMs: clock(), session: SESSION },
+  });
+
+  // The live renderer in THIS process over a createTestRenderer-backed Shell — no real terminal.
+  const setup = await createTestRenderer({ width: 70, height: 22 });
+  const live = await startLiveSession(conn, SESSION, {
+    clock,
+    makeRenderer: async () => setup.renderer,
+    // alternate-screen: a test renderer cannot capture native scrollback (split-footer's transcript),
+    // so the integration test uses the robust one-buffer fallback where the whole UI is in the frame.
+    mode: "alternate-screen",
+  });
+
+  try {
+    // F-FOCUS: the footer input is focused on startup, so a keyboard learner can type to the tutor at
+    // once (opentui 0.4.1 autofocuses on mouse-click only). Asserted before any mount arrives.
+    expect(live.shell.input?.focused).toBe(true);
+
+    // Seed the topic: the immediate-wake learner_message the live `learn` emits. It wakes the
+    // scripted agent, which mounts the quiz → the daemon pushes a canvas op → the live driver renders.
+    await live.client.call({
+      method: "emitEvent",
+      params: {
+        event: { kind: "learner_message", atMs: clock(), text: "Teach me move semantics" },
+      },
+    });
+    const f1 = await waitForFrame(setup, QUIZ_PROPS.prompt);
+    expect(f1).toContain(QUIZ_PROPS.prompt);
+
+    // F-FOCUS: when the quiz mounts the live driver focuses it (the freshest interactive artifact), so
+    // the footer input no longer holds focus — a keyboard learner can answer the quiz directly.
+    expect(live.shell.input?.focused).toBe(false);
+    // Tab cycles focus back to the footer input (opentui 0.4.1 has no Tab traversal — live.ts drives
+    // it). The live key handler is on the renderer's keyInput; drive it through the mock.
+    setup.mockInput.pressTab();
+    await setup.renderOnce();
+    expect(live.shell.input?.focused).toBe(true);
+    // Tab again hands focus back to the live widget (the quiz), so the learner can answer it.
+    setup.mockInput.pressTab();
+    await setup.renderOnce();
+    expect(live.shell.input?.focused).toBe(false);
+
+    // The learner attempts the quiz: submit the (correct) MCQ choice. The quiz prefab is the second
+    // child mounted on the transcript; drive its key handler directly (selection defaults to index 0,
+    // arrow-down to the correct "moved", Enter submits an attempted Signal through the live socket).
+    const quiz = setup.renderer.root
+      .getChildren()[0]
+      ?.getChildren()
+      .find((c) => c.id === "transcript")
+      ?.getChildren()
+      .find((c) => c.id === `quiz-${ITEM}`) as {
+      focus: () => void;
+      onKeyDown?: (k: unknown) => void;
+    };
+    if (!quiz) throw new Error("quiz renderable not found on the Shell");
+    quiz.focus();
+    quiz.onKeyDown?.({ name: "down", ctrl: false, meta: false });
+    quiz.onKeyDown?.({ name: "return", ctrl: false, meta: false });
+
+    // The attempt Signal records server-side — assert via the daemon's own state, not the UI:
+    // mayReveal stops refusing once a prior attempt exists (ADR-0005). Poll the read until it lands
+    // (the submit is an async Dispatch round-trip over the socket).
+    await waitForAttempt(conn, clock);
+
+    // A follow-up learner message (the live footer's immediate-wake path) wakes the agent a SECOND
+    // time; the digest carrying it reaches the scripted agent, which mounts the markdown follow-up.
+    // The scripted agent throws on a digest it does not expect, so the follow-up frame rendering is
+    // end-to-end proof the digest arrived. Emit through the same footer path the Shell uses.
+    await live.client.call({
+      method: "emitEvent",
+      params: { event: { kind: "learner_message", atMs: clock(), text: "got it, what next?" } },
+    });
+    const f2 = await waitForFrame(setup, "String moved");
+    expect(f2).toContain("String moved");
+  } finally {
+    live.stop();
+    disconnect(conn);
+    // The live session ends cleanly on stop() — the driver loop resolves and the renderer is destroyed.
+    await live.done;
+  }
+}, 30_000);
+
+// The attempt landed iff mayReveal stops refusing (reveal requires a prior attempt, ADR-0005). It
+// reads the server-side record, so this asserts the attempt Signal actually reached the Registrar —
+// not just that the UI thinks it submitted. Poll the read (the submit is an async socket round-trip).
+async function waitForAttempt(
+  conn: Awaited<ReturnType<typeof connectOrSpawn>>,
+  clock: () => number,
+  tries = 400,
+): Promise<void> {
+  for (let i = 0; i < tries; i++) {
+    const res = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: `reveal-${i}`,
+      caller: "renderer",
+      method: "mayReveal",
+      params: { item: ITEM },
+      context: { nowMs: clock(), session: SESSION },
+    });
+    if (res.result.outcome === "ok") return;
+    await Bun.sleep(25);
+  }
+  throw new Error("the quiz attempt never recorded");
+}
+
+test("liveActivity names a stable session-scoped activity", () => {
+  expect(liveActivity("sess:1")).toBe("sess:1:live");
+});

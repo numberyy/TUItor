@@ -53,6 +53,13 @@ function verifyInto(
     // because the synthetic memory-out effect rows carry a `cause` the re-driven explicit route does
     // not echo — a spurious divergence, not a real one. The taint it set is what later rows depend on.
     if (entry.request.method === "taintSession") return;
+    // A startAgent row spawns the per-session agent CHILD, a non-replayable side effect (the pi
+    // agent is not part of byte-stable replay — same posture as the judge/mcp children, ADR-0017).
+    // Its response carries `spawned`, which depends on whether THIS Dispatch was stood up with a
+    // socket path (the recording's daemon was; the fresh verify Dispatch is not), so re-driving and
+    // diffing it would be a spurious divergence. Re-drive for its (no-op) effect, never diff it. The
+    // canvas pushes it would not produce are irrelevant — pushes are delivery, never response state.
+    if (entry.request.method === "startAgent") return;
     // A thinned row's recorded response was dropped by rotation and replaced with a
     // re-derivable placeholder ({outcome:"ok",value:null}); there is nothing recorded to diff
     // against, so re-drive it (to keep the request stream's effects in place for later rows) but

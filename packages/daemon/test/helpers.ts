@@ -240,6 +240,77 @@ export function recordGatedSession(d: Dispatch, session = "gate-fix"): void {
   call("closeSession", { session });
 }
 
+// Drive a LIVE native-session loop end-to-end through Dispatch (live-session loop design): start
+// the agent (scripted, a no-op in this socketless test Dispatch — its spawned:false is skipped in
+// verify, like a startAgent always is), then the full canvas-mutating vocabulary the daemon pushes
+// to a live renderer — mount a prefab, mount a gated Scene, patch it, walk onto the gate, attempt
+// the gate Item, cross it, unmount. The pushes are DELIVERY of these journaled calls (never their
+// own journal rows), so re-driving the calls reproduces the canvas state byte-identically — the
+// replay seam the design names. Every record the session reads it itself wrote, so verification
+// replay over a fresh DB is byte-stable. This is the live-loop analogue of recordGatedSession.
+export function recordCanvasSession(d: Dispatch, session = "canvas-fix"): void {
+  let t = 7_000_000;
+  const next = () => (t += 1000);
+  let n = 0;
+  const call = (method: string, params: unknown, caller: "agent" | "renderer" = "agent") =>
+    d.handle(req(method, params, next(), `${session}-${n++}`, session, caller));
+
+  call("openTrack", { id: "canvas-trk", topic: "Rust", session });
+  call("openSession", { id: session, track: "canvas-trk" });
+  // The CLI starts the agent right after opening a native session (scripted in tests, zero-token).
+  call("startAgent", { adapter: "scripted" });
+  call("upsertConcept", {
+    id: "canvas-c1",
+    label: "Move",
+    track: "canvas-trk",
+    prereqs: [],
+    session,
+  });
+  call("openActivity", { id: "canvas-a1", session, kind: "lesson" });
+  call("propose", {
+    proposal: {
+      id: "gate-i1",
+      graderType: "deterministic",
+      prompt: "After `let t = s;`, using `s` is?",
+      body: MCQ,
+      hints: HINTS,
+      artifactRef: REF,
+      conceptLinks: ["canvas-c1"],
+      activityId: "canvas-a1",
+    },
+    session,
+  });
+  // A prefab mount → push a mount op.
+  call("mount", {
+    handle: "q",
+    artifact: { kind: "prefab", name: "quiz", props: { item: "gate-i1" } },
+  });
+  // A gated Scene mount → push a mount op; a patch → push a patch op.
+  call("mount", { handle: "sc", artifact: { kind: "scene", scene: GATED_SCENE } });
+  call("patch", {
+    handle: "sc",
+    patch: [{ op: "replace", path: "/root/spans/0/text", value: "moved" }],
+  });
+  call("advanceStep", { handle: "sc", to: 1 }); // onto the gate step → push a step op
+  // Past the gate with no attempt: a documented Refusal (no push — only committed routes deliver).
+  call("advanceStep", { handle: "sc", to: 2 });
+  call("record", {
+    signal: {
+      kind: "attempted",
+      item: "gate-i1",
+      activity: "canvas-a1",
+      response: "a",
+      outcome: { adapter: "deterministic", correct: true },
+      hintsUsed: 0,
+      context: "gate",
+    },
+    session,
+  });
+  call("advanceStep", { handle: "sc", to: 2 }); // now crosses → push a step op
+  call("unmount", { handle: "q" }); // → push an unmount op
+  call("closeSession", { session });
+}
+
 // Drive a session that exercises set_wake_policy end-to-end (v0.2 step 4): apply a per-session
 // override (suppress quiz answers — the "withdraw" lever), record wrong attempts that the Registrar
 // derives a record-shaped wrong-streak from, then re-override learner messages to immediate and emit

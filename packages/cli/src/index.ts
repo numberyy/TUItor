@@ -7,6 +7,7 @@ import {
 import { runLogin, runLoginFromCodex, runLogout, runWhoami } from "./auth";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
+import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
 import { formatStats } from "./stats";
 
@@ -72,6 +73,37 @@ function liveDeps(now: () => number = Date.now): FlowDeps {
   };
 }
 
+// Spawn the per-session agent and run the live renderer in THIS process until the learner quits
+// (design §4). Idempotent agent spawn (a no-op if one is already attached — resume calls it freely),
+// then the live session: a renderer + Shell + the live driver subscribed to the session's Canvas
+// pushes (live.ts reuses STEP A's startAgent route + STEP B's driver). `seed`, when given, emits an
+// initial learner_message that wakes the agent immediately (doc 6 §4) so a fresh `learn` opens with
+// the topic; resume omits it (warm restores the canvas via late-attach, cold's recap is the daemon's).
+// On teardown the renderer closes; the daemon keeps running and the agent stops on session close.
+async function runLiveSession(
+  conn: Conn,
+  session: string,
+  seed: string | undefined,
+  deps: LiveDeps = {},
+): Promise<void> {
+  await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: `${session}-agent`,
+    caller: "renderer",
+    method: "startAgent",
+    params: { adapter: "pi" },
+    context: { nowMs: (deps.clock ?? Date.now)(), session },
+  });
+  const live = await startLiveSession(conn, session, deps);
+  if (seed !== undefined) {
+    await live.client.call({
+      method: "emitEvent",
+      params: { event: { kind: "learner_message", atMs: (deps.clock ?? Date.now)(), text: seed } },
+    });
+  }
+  await live.done;
+}
+
 export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
@@ -81,11 +113,11 @@ export async function runLearn(
   const conn = await connectOrSpawn(env);
   const caller = socketCaller(conn, session);
   // Override sessionId so the Caller's session matches the one learn opens (one sitting, one id).
-  const res = await learn(caller, topic, { ...deps, sessionId: () => session });
+  await learn(caller, topic, { ...deps, sessionId: () => session });
+  // Seed the agent with the topic so a fresh lesson opens on it (the simpler honest path of design
+  // §4: an initial learner_message, immediate-wake, over carrying the topic on the session).
+  await runLiveSession(conn, session, `Teach me ${topic}`);
   disconnect(conn);
-  process.stdout.write(
-    `${res.reopened ? "reopened" : "started"} Track ${res.track} (session ${res.session})\n`,
-  );
 }
 
 export async function runResume(
@@ -100,8 +132,12 @@ export async function runResume(
   const track = env.TUITOR_RESUME_TRACK ?? "track:default";
   const caller = socketCaller(conn, newSession);
   const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
-  disconnect(conn);
   process.stdout.write(`${describeResume(plan)}\n`);
+  // Resume the live session on the Session the daemon decided (warm re-attaches the same Session;
+  // cold opened a fresh one inside the route — both carry it as `plan.session`). Warm's canvas comes
+  // back via the late-attach snapshot; cold's recap is seeded daemon-side, so resume seeds no message.
+  await runLiveSession(conn, plan.session, undefined);
+  disconnect(conn);
 }
 
 // `tuitor stats`: the offloading-health dashboard (v0.2; roadmap 02 §5, doc 8/D-9). One Dispatch

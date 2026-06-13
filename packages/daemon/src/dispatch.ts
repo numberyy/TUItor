@@ -3,6 +3,7 @@ import {
   ArtifactRef,
   AttemptContext,
   type Caller,
+  type CanvasOp,
   DifficultyEstimate,
   type Digest,
   type DispatchContext,
@@ -18,6 +19,7 @@ import {
   Item as ItemSchema,
   JudgeVerdict,
   MountArtifact,
+  type MountState,
   Placement,
   PROTOCOL_VERSION,
   type Provenance,
@@ -33,6 +35,7 @@ import {
   UsageReport,
 } from "@tuitor/schemas";
 import { z } from "zod";
+import { type AgentHandle, type AgentSpawnConfig, spawnAgent } from "./agent-supervisor";
 import { Canvas } from "./canvas";
 import { Conductor } from "./conductor";
 import { type DigestRecords, EventDigest } from "./eventdigest";
@@ -47,6 +50,28 @@ import { Sessions } from "./sessions";
 // Digests are dropped, which is correct (doc 6 §8 decision 5). The sink is push-only; the
 // daemon never blocks on it.
 export type DigestSink = (digest: Digest) => void;
+
+// A Canvas sink: where a session's Canvas mutations go (live-session loop design §1). The server
+// registers one per canvas-subscribed connection (a live renderer that sent a subscribe_canvas
+// frame). A CanvasOp is pushed after each authoritative Canvas-mutating route commits — it is
+// DELIVERY of an already-journaled mount/patch/unmount/advanceStep, never a new source of truth,
+// so the daemon stays authoritative and replay re-derives the pushes from the journaled calls. A
+// session with no canvas subscriber (every review session, any live session before its renderer
+// attaches) has no sink and its mutations are dropped, which is correct. Push-only; never blocks.
+export type CanvasSink = (op: CanvasOp) => void;
+
+// What Dispatch needs to spawn the per-session agent child (ADR-0017, design §2). The socket path
+// and data dir are the daemon's own (the agent connects back over the same socket and reads OAuth
+// creds from <dataDir>/auth.json); `spawn` is the supervisor factory, injectable so a test stands a
+// trivial token-free process in for the real pi agent (the scripted/stub adapter is the replay
+// seam — the pi agent is never part of byte-stable replay, like the judge/mcp children). Omitted
+// entirely by callers that never start an agent (every test that does not exercise startAgent).
+export type DispatchOptions = {
+  warmWindowMs?: number;
+  socketPath?: string;
+  dataDir?: string;
+  spawn?: (config: AgentSpawnConfig) => AgentHandle;
+};
 
 // Dispatch (CONTEXT; doc 6 §3, §7): the single typed front door. Every client call rides a
 // DispatchRequest envelope and gets a DispatchResponse back. Dispatch validates the
@@ -142,6 +167,12 @@ const TaintParams = z.object({ session: z.string(), cause: TaintCause });
 // coalesces and pushes any produced Digests to the session's subscriber.
 const EmitEventParams = z.object({ event: Event });
 
+// startAgent params (ADR-0017, design §2): the CLI calls this after opening a native session, the
+// daemon spawns the tuitor-agent child for it. `adapter` defaults to "pi" (the real agent); tests
+// pass "scripted" for a zero-token driver. Session-scoped daemon-instance state, so it lives at
+// Dispatch like emitEvent, not a Registrar route.
+const StartAgentParams = z.object({ adapter: z.enum(["pi", "scripted"]).default("pi") });
+
 // gradeCodeAttempt params (v0.2 execution-checked grading; roadmap 02 exit criterion 2). The
 // learner's `response` is their predicted output (predict_output) or their edited source
 // (fix_this / fill_in_blank). The daemon runs the code in the sandbox and decides `correct` by
@@ -190,6 +221,42 @@ const provenanceOfItems = (value: unknown): Provenance[] =>
 // ids resolve to nothing.
 const provenanceOfIds = (reg: Registrar, ids: string[]): Provenance[] =>
   ids.map((id) => reg.provenanceOf(id)).filter((p): p is Provenance => p !== undefined);
+
+// The CanvasOp a committed Canvas-mutating route delivers to a live renderer (design §1). The op
+// is built from the route's request + result so it carries exactly what the daemon journaled and
+// what the renderer re-drives against its Shell: a `mount` carries the resulting MountState's live
+// re-mountable artifact + placement; a `patch` carries the request's JSON-Patch ops (the renderer
+// applies the same delta incrementally to its mounted SceneRenderable); a `step` carries the
+// MountState's new authoritative step; an `unmount` carries the released handle. Every other method
+// returns undefined (no canvas delta). Pure DELIVERY — the daemon stays the source of truth.
+function canvasOpFor(method: string, params: unknown, value: unknown): CanvasOp | undefined {
+  if (method === "mount") {
+    const m = value as MountState;
+    if (!m.artifact) return undefined;
+    return {
+      type: "mount",
+      handle: m.handle,
+      artifact: m.artifact,
+      placement: m.placement,
+      // A fresh mount is always at base, but carry MountState.step so the mount op is the one shape
+      // both the delta and the late-attach snapshot deliver. Scene-only; undefined for a prefab.
+      ...(m.step !== undefined ? { step: m.step } : {}),
+    };
+  }
+  if (method === "patch") {
+    const p = params as { handle: string; patch: ScenePatch };
+    return { type: "patch", handle: p.handle, patch: p.patch };
+  }
+  if (method === "advanceStep") {
+    const m = value as MountState;
+    return { type: "step", handle: m.handle, step: m.step ?? -1 };
+  }
+  if (method === "unmount") {
+    const u = value as { unmounted: string };
+    return { type: "unmount", handle: u.unmounted };
+  }
+  return undefined;
+}
 
 const ROUTES = {
   openTrack: route({
@@ -607,9 +674,32 @@ export class Dispatch {
   // subscribes, so its Digests queue and are simply discarded when the session ends — correct
   // (doc 6 §8 decision 5). The queue is bounded by one session's wakes; v0.1 sessions are short.
   private readonly pending = new Map<string, Digest[]>();
+  // Where a session's Canvas mutations go (live-session loop design §1). The server registers a
+  // sink when a live renderer sends a subscribe_canvas frame and clears it on disconnect. Unlike
+  // Digests there is no pending queue: a renderer attaching mid-session catches up from the
+  // late-attach snapshot (the current mounts), not a replay of every past op, so a mutation with
+  // no subscriber is simply dropped — the snapshot it would have produced is already in the mounts.
+  private readonly canvasSinks = new Map<string, CanvasSink>();
+  // One agent child per live session (ADR-0017, design §2). startAgent spawns and registers it;
+  // closeSession and shutdown KILL it. Idempotent — a second startAgent for a live session is a
+  // no-op. A review session never starts one (it has no agent). In-memory: the durable record is
+  // the journaled startAgent call, and a respawned daemon re-spawns on the next startAgent.
+  private readonly agents = new Map<string, AgentHandle>();
+  // The agent-spawn config seam: the daemon's own socket + data dir, and the supervisor factory
+  // (injectable so tests stand a token-free stub in). Undefined fields mean startAgent refuses —
+  // a daemon stood up without a socket path (an in-memory test Dispatch) cannot spawn an agent.
+  private readonly opts: DispatchOptions;
+  // Push-sink deliveries (canvas ops, digests) STAGED during a call and flushed only AFTER the
+  // transaction commits (F-COMMIT). A push fired inline would reach the renderer/agent even when a
+  // journal-append failure rolls the call back, leaving the client showing a mutation the daemon
+  // never durably recorded. Staging them and flushing post-commit means a rolled-back call pushes
+  // nothing. Collected per handle(), drained on success, dropped on rollback.
+  private pendingPushes: (() => void)[] = [];
 
-  constructor(db: Database, warmWindowMs?: number) {
+  constructor(db: Database, warmWindowMs?: number, options: DispatchOptions = {}) {
     this.db = db;
+    this.opts = { ...options, warmWindowMs: options.warmWindowMs ?? warmWindowMs };
+    warmWindowMs = this.opts.warmWindowMs;
     // The Registrar's injected clock reads the in-flight request context, so one `nowMs`
     // governs every timestamp a call writes (ADR-0010).
     this.reg = new Registrar(db, () => this.now);
@@ -648,6 +738,34 @@ export class Dispatch {
     };
   }
 
+  // Register (or replace) the Canvas sink for a session — the socket front calls this on a
+  // subscribe_canvas frame, mirroring `subscribe`. LATE ATTACH / warm resume (design §1): first
+  // push one `mount` CanvasOp per currently-active mount, in mount order, carrying the live patched
+  // artifact (`mount.artifact`, kept in step with patches), so a renderer attaching mid-session
+  // catches up; THEN the sink streams deltas. Returns an unsubscribe handle the server runs on
+  // disconnect. A re-subscribe (warm resume after a respawn) cleanly takes over delivery.
+  subscribeCanvas(session: string, sink: CanvasSink): () => void {
+    this.canvasSinks.set(session, sink);
+    const snapshot = this.canvas.snapshot(session);
+    if (snapshot.ok) {
+      for (const m of snapshot.value.mounts) {
+        if (m.artifact)
+          sink({
+            type: "mount",
+            handle: m.handle,
+            artifact: m.artifact,
+            placement: m.placement,
+            // Carry the authoritative fold so a re-attaching renderer restores a walked Scene at its
+            // current step, not its base (-1). Scene-only; undefined for a prefab (MountState.step).
+            ...(m.step !== undefined ? { step: m.step } : {}),
+          });
+      }
+    }
+    return () => {
+      if (this.canvasSinks.get(session) === sink) this.canvasSinks.delete(session);
+    };
+  }
+
   // The single seam. Takes a raw envelope; a malformed envelope, an unknown caller, an
   // unknown method, or malformed params each return a structured Refusal — never a throw.
   // Every round-trip is journaled with timing from the injected clock.
@@ -675,18 +793,25 @@ export class Dispatch {
     // precomputed result is stashed for dispatch() to consume; it is cleared after, so a non-sandbox
     // call never sees a stale run.
     this.prerun = this.precomputeRun(req);
+    // Reset the push staging buffer for this call (F-COMMIT): dispatch()/ingestEvent stage their
+    // canvas/digest pushes here; they flush only after the transaction commits.
+    this.pendingPushes = [];
 
     try {
-      return this.db.transaction(() => {
-        const response = this.dispatch(req);
+      const response = this.db.transaction(() => {
+        const r = this.dispatch(req);
         this.journal.append({
           session: sessionOf(req),
           recordedMs: req.context.nowMs,
           request: req,
-          response,
+          response: r,
         });
-        return response;
+        return r;
       })();
+      // Committed: now deliver the staged pushes. A rolled-back call throws before reaching here, so
+      // its staged pushes are dropped — a renderer/agent never sees a mutation the daemon discarded.
+      this.flushPushes();
+      return response;
     } catch (e) {
       // The transaction rolled back: any state change and its journal row are both gone, so a
       // failed call leaves no half-committed mutation. Surface the failure loudly as an internal
@@ -708,7 +833,18 @@ export class Dispatch {
     } finally {
       // Clear the precomputed run so the next (possibly non-sandbox) call never reads a stale one.
       this.prerun = undefined;
+      // Drop any staged pushes still here — on the rollback path they were never flushed, so a
+      // rolled-back call delivers nothing; on the success path flushPushes already drained them.
+      this.pendingPushes = [];
     }
+  }
+
+  // Deliver every push staged during the just-committed call (F-COMMIT), in stage order. Runs only
+  // after the transaction commits, so a rolled-back call (which throws past this) pushes nothing.
+  private flushPushes(): void {
+    const staged = this.pendingPushes;
+    this.pendingPushes = [];
+    for (const push of staged) push();
   }
 
   private dispatch(req: DispatchRequest): DispatchResponse {
@@ -755,6 +891,30 @@ export class Dispatch {
         );
       this.setWakePolicy(session, wp.data.overrides);
       return okResponse(req, { applied: Object.keys(wp.data.overrides).length });
+    }
+    // startAgent lives at Dispatch, not the Registrar (ADR-0017, design §2): it spawns and tracks
+    // the per-session agent CHILD — daemon-instance lifecycle, not learner memory. One agent per
+    // session: a second call for a live session is an idempotent no-op (the design's rule), so the
+    // CLI can call it freely on resume. A session-less request has nothing to attach an agent to —
+    // refuse it. A session never opened in the Registrar is refused too (F-STARTAGENT), so a stale or
+    // mistyped id can't spawn a stray agent against a non-session. A daemon stood up with no socket
+    // path (an in-memory test Dispatch) cannot spawn — refuse rather than spawn against a missing
+    // socket. Journaled automatically; the spawned pi agent is not part of replay (like judge/mcp).
+    if (req.method === "startAgent") {
+      const sp = StartAgentParams.safeParse(req.params);
+      if (!sp.success)
+        return refusalResponse(req, "startAgent", `malformed params: ${sp.error.message}`);
+      const session = sessionOf(req);
+      if (session === null)
+        return refusalResponse(req, "startAgent", "an agent must name its session in the context");
+      if (!this.reg.sessionExists(session))
+        return refusalResponse(
+          req,
+          "startAgent",
+          `session ${session} is not open; open it before starting its agent`,
+          [{ method: "openSession", description: "open or learn the session first" }],
+        );
+      return okResponse(req, this.startAgent(session, sp.data.adapter));
     }
     // reportUsage lives at Dispatch, not the Registrar: the cost meter is daemon-instance state, not
     // learner memory (prerequisites "cost meter"). The agent reports each turn's measured token/cost
@@ -865,6 +1025,9 @@ export class Dispatch {
     if (result.ok && req.method === "closeSession" && session) {
       this.digesters.delete(session);
       this.usage.delete(session);
+      // The session is over: KILL its agent child (ADR-0017). A clean stop is final — the
+      // supervisor does not respawn it (the session ended, not a crash).
+      this.stopAgent(session);
     }
     if (result.ok) {
       const ctx = {
@@ -889,6 +1052,20 @@ export class Dispatch {
             detail: `${req.method} loaded ${tainting.length} tainted-origin record(s)`,
             records: [...new Set(tainting.map((pr) => pr.sessionId))],
           });
+        }
+      }
+      // Canvas-push (design §1): an authoritative Canvas-mutating route that committed delivers the
+      // matching CanvasOp to the session's canvas subscriber. Only route RESULTS push — a renderer
+      // `step_advanced` event echo flows through emitEvent (the wake economy), never here, so a gate
+      // is never crossed off-protocol by a push. The op is derived from the route result so it
+      // carries the live patched artifact / authoritative step the journaled call produced.
+      if (session) {
+        const op = canvasOpFor(req.method, p.data, result.value);
+        if (op) {
+          const sink = this.canvasSinks.get(session);
+          // Stage the push, never deliver inline: it flushes only after handle()'s transaction
+          // commits (F-COMMIT), so a journal-failure rollback delivers no op to the renderer.
+          if (sink) this.pendingPushes.push(() => sink(op));
         }
       }
     }
@@ -1059,6 +1236,56 @@ export class Dispatch {
     this.sandbox.dispose();
   }
 
+  // Spawn (once) the session's agent child (ADR-0017, design §2). Idempotent: a second call for a
+  // session that already has a live agent is a no-op, so the CLI can call it on every learn/resume
+  // without double-spawning. Refuses (returns spawned:false with a reason) if the daemon was stood
+  // up with no socket path — an in-memory Dispatch cannot host an agent that connects back. The
+  // supervisor restarts an unexpected crash and is reaped on closeSession / shutdown.
+  private startAgent(session: string, adapter: "pi" | "scripted"): { spawned: boolean } {
+    if (this.agents.has(session)) return { spawned: false };
+    if (!this.opts.socketPath || this.opts.dataDir === undefined) return { spawned: false };
+    const spawn = this.opts.spawn ?? spawnAgent;
+    const handle = spawn({
+      socketPath: this.opts.socketPath,
+      dataDir: this.opts.dataDir,
+      session,
+      adapter,
+      // Crash-loop give-up (F-GIVEUP): when the supervisor hits its ceiling it stops respawning, so
+      // the registry entry would otherwise wedge the session — a later startAgent would be the
+      // idempotent no-op and the session could never restart its agent. Drop the dead entry (only if
+      // it is still THIS handle, never a successor a re-spawn registered) so a fresh startAgent
+      // respawns. Surfaced loudly to stderr (the supervisor's own default onGiveUp, which this
+      // override replaces, no longer fires).
+      onGiveUp: (attempts: number) => {
+        if (this.agents.get(session) === handle) this.agents.delete(session);
+        process.stderr.write(
+          `tuitor-agent (session ${session}) crashed ${attempts} times in a row; supervisor gave up — a fresh startAgent will respawn\n`,
+        );
+      },
+    });
+    this.agents.set(session, handle);
+    return { spawned: true };
+  }
+
+  // KILL the session's agent child (a clean stop — the supervisor will not respawn it). Idempotent;
+  // a session with no agent is a no-op. Fire-and-forget: stop() awaits the child's exit, but the
+  // closeSession path must not block the response on it. Public so the socket front reaps the agent
+  // when a live renderer's canvas subscription drops (F-AGENTLEAK) — that leaves the Session OPEN
+  // (no closeSession), so warm resume re-spawns via the next startAgent.
+  stopAgent(session: string): void {
+    const handle = this.agents.get(session);
+    if (!handle) return;
+    this.agents.delete(session);
+    void handle.stop();
+  }
+
+  // Reap every live agent child (daemon shutdown). Awaited so no child outlives the daemon.
+  async stopAllAgents(): Promise<void> {
+    const handles = [...this.agents.values()];
+    this.agents.clear();
+    await Promise.all(handles.map((h) => h.stop()));
+  }
+
   // Feed one event into the session's EventDigest and push every produced Digest to the
   // session's sink (if any). The EventDigest is created lazily on first use. The wake economy
   // is deterministic under the injected clock: each event carries its own `atMs`, so a
@@ -1073,7 +1300,9 @@ export class Dispatch {
     const digests = digester.ingest(event, this.digestRecords(session));
     const sink = this.sinks.get(session);
     if (sink) {
-      for (const d of digests) sink(d);
+      // Stage the digest pushes, never deliver inline: they flush only after handle()'s transaction
+      // commits (F-COMMIT), so a journal-failure rollback wakes no subscriber for a discarded event.
+      for (const d of digests) this.pendingPushes.push(() => sink(d));
     } else {
       // No subscriber attached: hold the wakes until one is, rather than dropping them.
       const queue = this.pending.get(session) ?? [];

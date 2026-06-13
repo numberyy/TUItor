@@ -193,7 +193,28 @@ export async function runPiAgent(
     conversation.push({ kind: "digest", digest });
     ensureContextFits(deps, conversation);
     await session.prompt(renderDigest(digest));
-    accumulateTutorTurn(conversation, session.getLastAssistantText());
+    const tutorText = session.getLastAssistantText();
+    accumulateTutorTurn(conversation, tutorText);
+    // Show the tutor's prose to the learner. The agent teaches by mounting widgets, but it also
+    // talks (greetings, transitions, the explanation around a widget) — and that text has no other
+    // path to the renderer (only mounts ride the canvas channel). So a turn that produced prose
+    // mounts it as a markdown card in the transcript; a tool-only turn (pi returns undefined) mounts
+    // nothing. Reuses the markdown prefab + the canvas-push channel; flow keeps it in the scrolling
+    // conversation alongside whatever widget the same turn also mounted.
+    if (tutorText && tutorText.length > 0) {
+      await emitMove(
+        conn,
+        {
+          method: "mount",
+          params: {
+            handle: `tutor:${wake}`,
+            artifact: { kind: "prefab", name: "markdown", props: { text: tutorText } },
+            placement: "flow",
+          },
+        },
+        monotonic(),
+      );
+    }
   }
 }
 

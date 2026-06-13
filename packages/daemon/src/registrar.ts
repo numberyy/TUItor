@@ -192,6 +192,14 @@ export class Registrar {
     );
   }
 
+  sessionExists(session: string): boolean {
+    return (
+      this.db
+        .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM sessions WHERE id = ?")
+        .get(session)?.n === 1
+    );
+  }
+
   // The most recently authored review-eligible Items (scheduled, FSRS-backed), newest first.
   // The cold-resume recap composes from due + recent (ADR-0013): recent Items fill the recap
   // when too few are actually due, so a returning learner always gets a retrieval bookend.

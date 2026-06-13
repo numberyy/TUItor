@@ -1,5 +1,7 @@
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import {
+  type CanvasOp,
+  type CanvasUpdate,
   type Digest,
   type DigestPush,
   type DispatchResponse,
@@ -11,6 +13,7 @@ import {
   PROTOCOL_VERSION,
   type Refusal,
   Subscribe,
+  SubscribeCanvas,
   Welcome,
 } from "@tuitor/schemas";
 import type { Socket } from "bun";
@@ -46,6 +49,15 @@ type ConnState = {
   // Run on disconnect so a dead socket is dropped from the daemon's sink registry — a later
   // re-subscribe (e.g. a respawned agent) cleanly takes over delivery.
   unsubscribe?: () => void;
+  // Set when this connection subscribed to a session's Canvas mutations (a subscribe_canvas
+  // frame). A separate handle from the Digest one: the agent subscribes to Digests, a live
+  // renderer to Canvas; both are dropped on disconnect.
+  unsubscribeCanvas?: () => void;
+  // The session a live renderer's Canvas subscription names. On disconnect the daemon reaps that
+  // session's agent child (F-AGENTLEAK) so a live quit never leaks an orphan pi-agent on the
+  // long-lived daemon. The Session stays OPEN (no closeSession), so warm resume re-spawns the agent
+  // via the next startAgent. Cleared on disconnect so a re-subscribe on the same connection re-arms it.
+  canvasSession?: string;
 };
 
 export type ServerHandle = {
@@ -83,12 +95,10 @@ export function startServer(
         socket.data.writer.flush(socket);
       },
       close(socket) {
-        socket.data.unsubscribe?.();
-        socket.data.phase = "closing";
+        disconnect(dispatch, socket);
       },
       error(socket) {
-        socket.data.unsubscribe?.();
-        socket.data.phase = "closing";
+        disconnect(dispatch, socket);
       },
     },
   });
@@ -182,10 +192,40 @@ function handleFrame(dispatch: Dispatch, socket: Socket<ConnState>, line: string
     return;
   }
 
+  // A subscribe_canvas frame registers this connection as the session's Canvas sink — a SECOND
+  // push topic mirroring Subscribe (live-session loop design §1). subscribeCanvas first replays
+  // the session's current mounts (late attach), then streams deltas down this same connection.
+  // Re-subscribing swaps the prior registration so no sink leaks.
+  if (isSubscribeCanvas(parsed)) {
+    const sub = SubscribeCanvas.safeParse(parsed);
+    if (!sub.success) {
+      writeFrame(socket, malformedResponse("malformed subscribe_canvas frame"));
+      return;
+    }
+    st.unsubscribeCanvas?.();
+    st.canvasSession = sub.data.session;
+    st.unsubscribeCanvas = dispatch.subscribeCanvas(sub.data.session, (op) =>
+      pushCanvasOp(socket, op),
+    );
+    return;
+  }
+
   // Hand the raw value to Dispatch. Dispatch validates the envelope itself and returns a
   // structured Refusal for anything malformed — it never throws — so the server stays a dumb
   // pipe and the pedagogy/taint rules stay in one place.
   writeFrame(socket, dispatch.handle(parsed));
+}
+
+// A connection dropping: clear both push-sink registrations, and reap the agent of any session whose
+// Canvas this connection drove (F-AGENTLEAK) — a live renderer leaving must not leave its spawned
+// pi-agent child orphaned on the long-lived daemon. The Session itself stays OPEN (no closeSession),
+// so warm resume re-spawns the agent on the next startAgent; only the now-detached child is reaped.
+function disconnect(dispatch: Dispatch, socket: Socket<ConnState>): void {
+  const st = socket.data;
+  st.unsubscribe?.();
+  st.unsubscribeCanvas?.();
+  if (st.canvasSession !== undefined) dispatch.stopAgent(st.canvasSession);
+  st.phase = "closing";
 }
 
 function isSubscribe(value: unknown): boolean {
@@ -196,8 +236,21 @@ function isSubscribe(value: unknown): boolean {
   );
 }
 
+function isSubscribeCanvas(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { kind?: unknown }).kind === "subscribe_canvas"
+  );
+}
+
 function pushDigest(socket: Socket<ConnState>, digest: Digest): void {
   const frame: DigestPush = { kind: "digest", digest };
+  writeFrame(socket, frame);
+}
+
+function pushCanvasOp(socket: Socket<ConnState>, op: CanvasOp): void {
+  const frame: CanvasUpdate = { kind: "canvas_update", op };
   writeFrame(socket, frame);
 }
 

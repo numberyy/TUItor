@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { HandshakeReply, Hello, PROTOCOL_VERSION, Subscribe, Welcome } from "@tuitor/schemas";
+import {
+  CanvasOp,
+  CanvasUpdate,
+  HandshakeReply,
+  Hello,
+  PROTOCOL_VERSION,
+  Subscribe,
+  SubscribeCanvas,
+  Welcome,
+} from "@tuitor/schemas";
 
 // Socket transport depth (ADR-0003; doc 6 §4). Every connection opens with a protocol-version
 // handshake: the client's Hello carries any integer (so an old client can be told the gap), but
@@ -77,5 +86,138 @@ describe("Subscribe — the wake-up opt-in frame", () => {
 
   test("a subscribe without a session is refused", () => {
     expect(Subscribe.safeParse({ kind: "subscribe" }).success).toBe(false);
+  });
+});
+
+describe("SubscribeCanvas — the canvas-push opt-in frame", () => {
+  test("a subscribe_canvas naming its session parses", () => {
+    expect(SubscribeCanvas.parse({ kind: "subscribe_canvas", session: "s1" })).toEqual({
+      kind: "subscribe_canvas",
+      session: "s1",
+    });
+  });
+
+  test("a subscribe_canvas without a session is refused", () => {
+    expect(SubscribeCanvas.safeParse({ kind: "subscribe_canvas" }).success).toBe(false);
+  });
+
+  test("the Digest subscribe frame is not a canvas subscribe (closed kind)", () => {
+    expect(SubscribeCanvas.safeParse({ kind: "subscribe", session: "s1" }).success).toBe(false);
+  });
+});
+
+describe("CanvasOp — one Canvas mutation, discriminated on type", () => {
+  test("a mount op carries the re-mountable artifact and placement", () => {
+    const op = {
+      type: "mount" as const,
+      handle: "h1",
+      artifact: { kind: "prefab" as const, name: "markdown", props: { text: "hi" } },
+      placement: "flow" as const,
+    };
+    expect(CanvasOp.parse(op)).toEqual(op);
+  });
+
+  // F-STEP: the mount op carries an optional `step` so a late-attach/warm-resume snapshot re-mounts a
+  // walked Scene at its authoritative fold, not its base. Additive — the field stays optional, so the
+  // bare mount op above still parses unchanged.
+  test("a mount op may carry the Scene's folded step (F-STEP)", () => {
+    const op = {
+      type: "mount" as const,
+      handle: "sc",
+      artifact: {
+        kind: "scene" as const,
+        scene: { version: 1 as const, root: { type: "text" as const, id: "t", spans: [] } },
+      },
+      placement: "flow" as const,
+      step: 2,
+    };
+    const parsed = CanvasOp.parse(op);
+    expect(parsed.type === "mount" && parsed.step).toBe(2);
+    // The base-state floor (-1) is allowed; below it is refused, same as the step op.
+    expect(CanvasOp.safeParse({ ...op, step: -1 }).success).toBe(true);
+    expect(CanvasOp.safeParse({ ...op, step: -2 }).success).toBe(false);
+  });
+
+  test("a patch op carries the scene JSON-Patch", () => {
+    const op = {
+      type: "patch" as const,
+      handle: "h1",
+      patch: [{ op: "replace" as const, path: "/root/id", value: "x" }],
+    };
+    expect(CanvasOp.parse(op)).toEqual(op);
+  });
+
+  test("an unmount op names only its handle", () => {
+    expect(CanvasOp.parse({ type: "unmount", handle: "h1" })).toEqual({
+      type: "unmount",
+      handle: "h1",
+    });
+  });
+
+  test("a step op carries the folded step (-1 = base state)", () => {
+    expect(CanvasOp.parse({ type: "step", handle: "h1", step: -1 })).toEqual({
+      type: "step",
+      handle: "h1",
+      step: -1,
+    });
+    const stepOp = CanvasOp.parse({ type: "step", handle: "h1", step: 3 });
+    expect(stepOp.type === "step" && stepOp.step).toBe(3);
+  });
+
+  test("a step below the base-state floor is refused", () => {
+    expect(CanvasOp.safeParse({ type: "step", handle: "h1", step: -2 }).success).toBe(false);
+  });
+
+  test("a mount op with a malformed artifact is refused", () => {
+    expect(
+      CanvasOp.safeParse({
+        type: "mount",
+        handle: "h1",
+        artifact: { kind: "bogus" },
+        placement: "flow",
+      }).success,
+    ).toBe(false);
+  });
+
+  test("a mount op with an unknown placement is refused", () => {
+    expect(
+      CanvasOp.safeParse({
+        type: "mount",
+        handle: "h1",
+        artifact: { kind: "prefab", name: "markdown", props: {} },
+        placement: "sideways",
+      }).success,
+    ).toBe(false);
+  });
+
+  test("a patch op missing its handle is refused", () => {
+    expect(CanvasOp.safeParse({ type: "patch", patch: [] }).success).toBe(false);
+  });
+
+  test("an unknown op type is refused (closed union)", () => {
+    expect(CanvasOp.safeParse({ type: "resize", handle: "h1" }).success).toBe(false);
+  });
+});
+
+describe("CanvasUpdate — one Canvas mutation pushed to a subscriber", () => {
+  test("a canvas_update wraps a CanvasOp and demultiplexes by kind", () => {
+    const frame = {
+      kind: "canvas_update" as const,
+      op: { type: "unmount" as const, handle: "h1" },
+    };
+    expect(CanvasUpdate.parse(frame)).toEqual(frame);
+  });
+
+  test("a canvas_update with a malformed op is refused", () => {
+    expect(
+      CanvasUpdate.safeParse({ kind: "canvas_update", op: { type: "resize", handle: "h1" } })
+        .success,
+    ).toBe(false);
+  });
+
+  test("the Digest push frame is not a canvas update (closed kind)", () => {
+    expect(
+      CanvasUpdate.safeParse({ kind: "digest", op: { type: "unmount", handle: "h1" } }).success,
+    ).toBe(false);
   });
 });

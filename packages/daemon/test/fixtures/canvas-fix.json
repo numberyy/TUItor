@@ -1,0 +1,769 @@
+[
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7001000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-0",
+      "caller": "agent",
+      "method": "openTrack",
+      "params": {
+        "id": "canvas-trk",
+        "topic": "Rust",
+        "session": "canvas-fix"
+      },
+      "context": {
+        "nowMs": 7001000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-0",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7002000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-1",
+      "caller": "agent",
+      "method": "openSession",
+      "params": {
+        "id": "canvas-fix",
+        "track": "canvas-trk"
+      },
+      "context": {
+        "nowMs": 7002000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-1",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7003000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-2",
+      "caller": "agent",
+      "method": "startAgent",
+      "params": {
+        "adapter": "scripted"
+      },
+      "context": {
+        "nowMs": 7003000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-2",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "spawned": false
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7004000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-3",
+      "caller": "agent",
+      "method": "upsertConcept",
+      "params": {
+        "id": "canvas-c1",
+        "label": "Move",
+        "track": "canvas-trk",
+        "prereqs": [],
+        "session": "canvas-fix"
+      },
+      "context": {
+        "nowMs": 7004000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-3",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7005000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-4",
+      "caller": "agent",
+      "method": "openActivity",
+      "params": {
+        "id": "canvas-a1",
+        "session": "canvas-fix",
+        "kind": "lesson"
+      },
+      "context": {
+        "nowMs": 7005000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-4",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7006000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-5",
+      "caller": "agent",
+      "method": "propose",
+      "params": {
+        "proposal": {
+          "id": "gate-i1",
+          "graderType": "deterministic",
+          "prompt": "After `let t = s;`, using `s` is?",
+          "body": {
+            "format": "mcq",
+            "options": ["a", "b"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["canvas-c1"],
+          "activityId": "canvas-a1"
+        },
+        "session": "canvas-fix"
+      },
+      "context": {
+        "nowMs": 7006000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-5",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "gate-i1",
+          "graderType": "deterministic",
+          "status": "proposed",
+          "prompt": "After `let t = s;`, using `s` is?",
+          "body": {
+            "format": "mcq",
+            "options": ["a", "b"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["canvas-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "canvas-fix",
+            "tainted": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7007000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-6",
+      "caller": "agent",
+      "method": "mount",
+      "params": {
+        "handle": "q",
+        "artifact": {
+          "kind": "prefab",
+          "name": "quiz",
+          "props": {
+            "item": "gate-i1"
+          }
+        }
+      },
+      "context": {
+        "nowMs": 7007000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-6",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "handle": "q",
+          "kind": "prefab",
+          "placement": "flow",
+          "artifact": {
+            "kind": "prefab",
+            "name": "quiz",
+            "props": {
+              "item": "gate-i1"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7008000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-7",
+      "caller": "agent",
+      "method": "mount",
+      "params": {
+        "handle": "sc",
+        "artifact": {
+          "kind": "scene",
+          "scene": {
+            "version": 1,
+            "root": {
+              "type": "text",
+              "id": "t",
+              "spans": [
+                {
+                  "text": "intro"
+                }
+              ]
+            },
+            "steps": [
+              {
+                "name": "move",
+                "patch": [
+                  {
+                    "op": "replace",
+                    "path": "/root/spans/0/text",
+                    "value": "moves"
+                  }
+                ]
+              },
+              {
+                "name": "predict",
+                "patch": [],
+                "gate": {
+                  "item": "gate-i1"
+                }
+              },
+              {
+                "name": "reveal",
+                "patch": [
+                  {
+                    "op": "replace",
+                    "path": "/root/spans/0/text",
+                    "value": "uaf"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "context": {
+        "nowMs": 7008000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-7",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "handle": "sc",
+          "kind": "scene",
+          "placement": "flow",
+          "artifact": {
+            "kind": "scene",
+            "scene": {
+              "version": 1,
+              "root": {
+                "type": "text",
+                "id": "t",
+                "spans": [
+                  {
+                    "text": "intro"
+                  }
+                ]
+              },
+              "steps": [
+                {
+                  "name": "move",
+                  "patch": [
+                    {
+                      "op": "replace",
+                      "path": "/root/spans/0/text",
+                      "value": "moves"
+                    }
+                  ]
+                },
+                {
+                  "name": "predict",
+                  "patch": [],
+                  "gate": {
+                    "item": "gate-i1"
+                  }
+                },
+                {
+                  "name": "reveal",
+                  "patch": [
+                    {
+                      "op": "replace",
+                      "path": "/root/spans/0/text",
+                      "value": "uaf"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "sceneVersion": 1,
+          "step": -1
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7009000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-8",
+      "caller": "agent",
+      "method": "patch",
+      "params": {
+        "handle": "sc",
+        "patch": [
+          {
+            "op": "replace",
+            "path": "/root/spans/0/text",
+            "value": "moved"
+          }
+        ]
+      },
+      "context": {
+        "nowMs": 7009000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-8",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "handle": "sc",
+          "kind": "scene",
+          "placement": "flow",
+          "artifact": {
+            "kind": "scene",
+            "scene": {
+              "version": 1,
+              "root": {
+                "type": "text",
+                "id": "t",
+                "spans": [
+                  {
+                    "text": "moved"
+                  }
+                ]
+              },
+              "steps": [
+                {
+                  "name": "move",
+                  "patch": [
+                    {
+                      "op": "replace",
+                      "path": "/root/spans/0/text",
+                      "value": "moves"
+                    }
+                  ]
+                },
+                {
+                  "name": "predict",
+                  "patch": [],
+                  "gate": {
+                    "item": "gate-i1"
+                  }
+                },
+                {
+                  "name": "reveal",
+                  "patch": [
+                    {
+                      "op": "replace",
+                      "path": "/root/spans/0/text",
+                      "value": "uaf"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "sceneVersion": 2,
+          "step": -1
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7010000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-9",
+      "caller": "agent",
+      "method": "advanceStep",
+      "params": {
+        "handle": "sc",
+        "to": 1
+      },
+      "context": {
+        "nowMs": 7010000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-9",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "handle": "sc",
+          "kind": "scene",
+          "placement": "flow",
+          "artifact": {
+            "kind": "scene",
+            "scene": {
+              "version": 1,
+              "root": {
+                "type": "text",
+                "id": "t",
+                "spans": [
+                  {
+                    "text": "moved"
+                  }
+                ]
+              },
+              "steps": [
+                {
+                  "name": "move",
+                  "patch": [
+                    {
+                      "op": "replace",
+                      "path": "/root/spans/0/text",
+                      "value": "moves"
+                    }
+                  ]
+                },
+                {
+                  "name": "predict",
+                  "patch": [],
+                  "gate": {
+                    "item": "gate-i1"
+                  }
+                },
+                {
+                  "name": "reveal",
+                  "patch": [
+                    {
+                      "op": "replace",
+                      "path": "/root/spans/0/text",
+                      "value": "uaf"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "sceneVersion": 2,
+          "step": 1
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7011000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-10",
+      "caller": "agent",
+      "method": "advanceStep",
+      "params": {
+        "handle": "sc",
+        "to": 2
+      },
+      "context": {
+        "nowMs": 7011000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-10",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "refusal",
+        "refusal": {
+          "refused": "advanceGate",
+          "reason": "no attempt on gate-i1; advancing past the gate requires a prior attempt",
+          "permitted": [
+            {
+              "method": "attempt",
+              "description": "attempt gate-i1 before advancing past the gate"
+            },
+            {
+              "method": "hint",
+              "description": "hint level 1 available"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7012000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-11",
+      "caller": "agent",
+      "method": "record",
+      "params": {
+        "signal": {
+          "kind": "attempted",
+          "item": "gate-i1",
+          "activity": "canvas-a1",
+          "response": "a",
+          "outcome": {
+            "adapter": "deterministic",
+            "correct": true
+          },
+          "hintsUsed": 0,
+          "context": "gate"
+        },
+        "session": "canvas-fix"
+      },
+      "context": {
+        "nowMs": 7012000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-11",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7013000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-12",
+      "caller": "agent",
+      "method": "advanceStep",
+      "params": {
+        "handle": "sc",
+        "to": 2
+      },
+      "context": {
+        "nowMs": 7013000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-12",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "handle": "sc",
+          "kind": "scene",
+          "placement": "flow",
+          "artifact": {
+            "kind": "scene",
+            "scene": {
+              "version": 1,
+              "root": {
+                "type": "text",
+                "id": "t",
+                "spans": [
+                  {
+                    "text": "moved"
+                  }
+                ]
+              },
+              "steps": [
+                {
+                  "name": "move",
+                  "patch": [
+                    {
+                      "op": "replace",
+                      "path": "/root/spans/0/text",
+                      "value": "moves"
+                    }
+                  ]
+                },
+                {
+                  "name": "predict",
+                  "patch": [],
+                  "gate": {
+                    "item": "gate-i1"
+                  }
+                },
+                {
+                  "name": "reveal",
+                  "patch": [
+                    {
+                      "op": "replace",
+                      "path": "/root/spans/0/text",
+                      "value": "uaf"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "sceneVersion": 2,
+          "step": 2
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7014000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-13",
+      "caller": "agent",
+      "method": "unmount",
+      "params": {
+        "handle": "q"
+      },
+      "context": {
+        "nowMs": 7014000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-13",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "unmounted": "q"
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7015000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-14",
+      "caller": "agent",
+      "method": "closeSession",
+      "params": {
+        "session": "canvas-fix"
+      },
+      "context": {
+        "nowMs": 7015000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-14",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  }
+]

@@ -1,0 +1,281 @@
+import { describe, expect, test } from "bun:test";
+import type { AgentHandle, AgentSpawnConfig } from "../src/index";
+import { Dispatch, openDb, Registrar } from "../src/index";
+import { req } from "./helpers";
+
+// The daemon's per-session agent spawn (ADR-0017, design §2): startAgent spawns and tracks the
+// agent CHILD for a live session, idempotent (one per session), reaped on closeSession + shutdown,
+// respawned on an unexpected crash under a capped backoff. The real supervisor Bun.spawns the agent
+// entry by PATH (never imports @tuitor/agent). These tests inject a STUB spawn — a controllable,
+// token-free handle — so no real process or terminal is touched and the lifecycle is asserted
+// directly (the pi agent is not part of byte-stable replay, like the judge/mcp children).
+
+type StubAgent = AgentHandle & {
+  config: AgentSpawnConfig;
+  stopped: boolean;
+};
+
+// A spawn seam that records every spawn and lets a test drive stop. Returns the factory plus the
+// list of spawned stubs so a test can assert the config and the stop lifecycle.
+function stubSpawn() {
+  const spawned: StubAgent[] = [];
+  const spawn = (config: AgentSpawnConfig): AgentHandle => {
+    const stub: StubAgent = {
+      config,
+      stopped: false,
+      pid: () => (stub.stopped ? null : 1234),
+      spawns: () => 1,
+      gaveUp: () => false,
+      stop: async () => {
+        stub.stopped = true;
+      },
+    };
+    spawned.push(stub);
+    return stub;
+  };
+  return { spawn, spawned };
+}
+
+function openSession(db: ReturnType<typeof openDb>, session: string) {
+  const reg = new Registrar(db, () => 1);
+  const hasTrack = db.query<{ id: string }, []>("SELECT id FROM tracks WHERE id = 't'").get();
+  if (!hasTrack) reg.openTrack("t", "Rust", session, false);
+  reg.openSession(session, "t", false);
+}
+
+function startAgent(
+  d: Dispatch,
+  session: string,
+  nowMs: number,
+  callId: string,
+  params: unknown = {},
+) {
+  return d.handle(req("startAgent", params, nowMs, callId, session));
+}
+
+describe("startAgent — spawn + config", () => {
+  test("startAgent spawns the agent with the session, socket, data dir, and default pi adapter", () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/tuitord.sock",
+      dataDir: "/data/tuitor",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    const res = startAgent(d, "s", 10, "c0");
+    expect(res.result.outcome).toBe("ok");
+    if (res.result.outcome === "ok") expect(res.result.value).toEqual({ spawned: true });
+    expect(sp.spawned).toHaveLength(1);
+    expect(sp.spawned[0]?.config).toMatchObject({
+      session: "s",
+      socketPath: "/run/tuitord.sock",
+      dataDir: "/data/tuitor",
+      adapter: "pi",
+    });
+  });
+
+  test("a scripted adapter is carried through (zero-token test driver)", () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    startAgent(d, "s", 10, "c0", { adapter: "scripted" });
+    expect(sp.spawned[0]?.config.adapter).toBe("scripted");
+  });
+
+  test("startAgent is idempotent: a second call for a live session does not double-spawn", () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    const first = startAgent(d, "s", 10, "c0");
+    const second = startAgent(d, "s", 11, "c1");
+    expect(first.result.outcome).toBe("ok");
+    if (first.result.outcome === "ok") expect(first.result.value).toEqual({ spawned: true });
+    if (second.result.outcome === "ok") expect(second.result.value).toEqual({ spawned: false });
+    expect(sp.spawned).toHaveLength(1); // still one child
+  });
+
+  test("the agent child is reaped when its session closes", async () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    startAgent(d, "s", 10, "c0");
+    expect(sp.spawned[0]?.stopped).toBe(false);
+    d.handle(req("closeSession", { session: "s" }, 11, "c1", "s"));
+    // stopAgent is fire-and-forget (void handle.stop()); let the microtask settle.
+    await Bun.sleep(0);
+    expect(sp.spawned[0]?.stopped).toBe(true);
+  });
+
+  test("after a close, a fresh startAgent spawns a NEW child (the registry was cleared)", async () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    startAgent(d, "s", 10, "c0");
+    d.handle(req("closeSession", { session: "s" }, 11, "c1", "s"));
+    await Bun.sleep(0);
+    // closeSession cleared the agents-registry entry, so a fresh startAgent for the same session is
+    // a brand new child, not the idempotent no-op path (which would return spawned:false).
+    const again = startAgent(d, "s", 12, "c2");
+    if (again.result.outcome === "ok") expect(again.result.value).toEqual({ spawned: true });
+    expect(sp.spawned).toHaveLength(2);
+  });
+
+  test("stopAllAgents reaps every live child (daemon shutdown)", async () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "a");
+    openSession(db, "b");
+    startAgent(d, "a", 10, "c0");
+    startAgent(d, "b", 11, "c1");
+    await d.stopAllAgents();
+    expect(sp.spawned.map((s) => s.stopped)).toEqual([true, true]);
+  });
+});
+
+// F-GIVEUP: when the supervisor gives up (crash-loop ceiling), dispatch must DROP the session from
+// its agents registry, or a later startAgent is the idempotent no-op and the session can never
+// restart its agent. The stub exposes the onGiveUp dispatch wired so the test fires the give-up, then
+// asserts a fresh startAgent respawns. Mutation-check: remove the `this.agents.delete(session)` from
+// the onGiveUp wiring and the second startAgent returns spawned:false (the dead entry wedges it).
+describe("startAgent — crash-loop give-up (F-GIVEUP)", () => {
+  function giveUpSpawn() {
+    const spawned: (StubAgent & { giveUp: () => void })[] = [];
+    const spawn = (config: AgentSpawnConfig): AgentHandle => {
+      const stub: StubAgent & { giveUp: () => void } = {
+        config,
+        stopped: false,
+        pid: () => (stub.stopped ? null : 1234),
+        spawns: () => 1,
+        gaveUp: () => false,
+        stop: async () => {
+          stub.stopped = true;
+        },
+        // Fire the supervisor's give-up the way the real supervisor does — through the onGiveUp
+        // callback dispatch passed into the spawn config.
+        giveUp: () => config.onGiveUp?.(11),
+      };
+      spawned.push(stub);
+      return stub;
+    };
+    return { spawn, spawned };
+  }
+
+  test("on give-up the session is dropped from the registry so a fresh startAgent respawns", () => {
+    const sp = giveUpSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    startAgent(d, "s", 10, "c0");
+    expect(sp.spawned).toHaveLength(1);
+    // The supervisor crash-loops and gives up: dispatch must clear the registry entry.
+    sp.spawned[0]?.giveUp();
+    // A fresh startAgent now spawns a NEW child — not the idempotent no-op (spawned:false) the dead
+    // entry would have forced.
+    const again = startAgent(d, "s", 11, "c1");
+    if (again.result.outcome === "ok") expect(again.result.value).toEqual({ spawned: true });
+    expect(sp.spawned).toHaveLength(2);
+  });
+
+  test("a give-up callback that arrives after a respawn does not evict the live successor", () => {
+    const sp = giveUpSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    startAgent(d, "s", 10, "c0");
+    sp.spawned[0]?.giveUp(); // first child gives up → entry cleared
+    startAgent(d, "s", 11, "c1"); // a fresh child registers
+    sp.spawned[0]?.giveUp(); // a late give-up from the DEAD first child must not evict the successor
+    // The successor is still registered: a second startAgent is the idempotent no-op.
+    const again = startAgent(d, "s", 12, "c2");
+    if (again.result.outcome === "ok") expect(again.result.value).toEqual({ spawned: false });
+    expect(sp.spawned).toHaveLength(2);
+  });
+});
+
+describe("startAgent — refusals", () => {
+  test("a session never opened in the Registrar is refused, never a spawn (F-STARTAGENT)", () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    // No openSession: a stale/typo id must not spawn a stray agent against a non-session.
+    const res = startAgent(d, "stale-typo-id", 10, "c0");
+    expect(res.result.outcome).toBe("refusal");
+    expect(sp.spawned).toHaveLength(0);
+  });
+
+  test("a session-less startAgent is a structured Refusal, never a spawn", () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    const res = d.handle(req("startAgent", {}, 10, "c0")); // no session in context
+    expect(res.result.outcome).toBe("refusal");
+    expect(sp.spawned).toHaveLength(0);
+  });
+
+  test("a daemon with no socket path cannot spawn — spawned:false, never against a missing socket", () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db); // no spawn config: an in-memory test Dispatch
+    openSession(db, "s");
+    const res = startAgent(d, "s", 10, "c0");
+    expect(res.result.outcome).toBe("ok");
+    if (res.result.outcome === "ok") expect(res.result.value).toEqual({ spawned: false });
+    expect(sp.spawned).toHaveLength(0);
+  });
+
+  test("a malformed adapter Refuses at the params seam", () => {
+    const sp = stubSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    const res = startAgent(d, "s", 10, "c0", { adapter: "bogus" });
+    expect(res.result.outcome).toBe("refusal");
+    expect(sp.spawned).toHaveLength(0);
+  });
+});

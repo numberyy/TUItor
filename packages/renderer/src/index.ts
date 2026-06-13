@@ -8,6 +8,13 @@ export {
   rendererRequest,
 } from "./client";
 export {
+  type ActivitySource,
+  type CanvasSource,
+  driveLive,
+  LiveDriver,
+  type LiveDriverHandle,
+} from "./livedriver";
+export {
   type Confirm,
   guardPaste,
   PASTE_HEURISTIC_CHARS,
@@ -23,6 +30,7 @@ export {
 export { type PrefabDef, type PrefabMount, prefabManifest } from "./prefab";
 export { type EditorProps, editorPrefab } from "./prefabs/editor";
 export { type ExitTicketProps, exitTicketPrefab } from "./prefabs/exitticket";
+export { type ExplainBackProps, explainBackPrefab } from "./prefabs/explainback";
 export { type FlashcardProps, flashcardPrefab } from "./prefabs/flashcard";
 export { hintAffordance } from "./prefabs/hint";
 export { type MarkdownProps, markdownPrefab } from "./prefabs/markdown";
@@ -40,6 +48,7 @@ export {
   SessionRecorder,
   teeStream,
 } from "./recording";
+export { PREFAB_NAMES, type Resolved, resolveArtifact } from "./registry";
 export {
   buildGateAffordance,
   codeSegments,

@@ -107,7 +107,14 @@ export async function runDaemon(
     // milliseconds, defaulting to ~4h inside Sessions when unset.
     const warmRaw = env.TUITOR_WARM_WINDOW_MS;
     const warmWindowMs = warmRaw ? Number.parseInt(warmRaw, 10) : undefined;
-    dispatch = new Dispatch(db, warmWindowMs);
+    // The agent-spawn seam (ADR-0017, design §2): the daemon's own socket + data dir, so a
+    // startAgent call spawns the per-session agent child that connects back over this socket and
+    // reads OAuth creds from <dataDir>/auth.json. Production uses the default supervisor; a test
+    // daemon can inject a stub spawn, but the real entrypoint never does.
+    dispatch = new Dispatch(db, warmWindowMs, {
+      socketPath: paths.socketPath,
+      dataDir: paths.dataDir,
+    });
     // Bind FIRST, then claim the pid file — the bound socket is the real readiness marker, and we
     // only reach here holding the startup lock with the socket confirmed absent/dead, so this
     // process is the one true binder. Refuse to clobber a still-live daemon's pid file (defence in
@@ -127,6 +134,8 @@ export async function runDaemon(
     if (stopped) return;
     stopped = true;
     await server.stop();
+    // KILL every live agent child before tearing down so no agent outlives the daemon (ADR-0017).
+    await dispatch.stopAllAgents();
     // Tear down the run_code sandbox worker (v0.2) before the DB so no live worker outlives the
     // daemon. Idempotent and safe if the sandbox never spawned a worker.
     dispatch.disposeSandbox();
