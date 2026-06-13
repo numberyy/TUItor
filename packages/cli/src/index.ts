@@ -121,6 +121,8 @@ async function runLiveSession(
       method: "emitEvent",
       params: { event: { kind: "learner_message", atMs: (deps.clock ?? Date.now)(), text: seed } },
     });
+    // The first lesson takes a while to author — show a thinking line until the agent's first mount.
+    live.shell.setThinking(true);
   }
   await live.done;
 }

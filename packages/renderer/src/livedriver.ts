@@ -97,6 +97,8 @@ export class LiveDriver {
   }
 
   private applyMount(op: Extract<CanvasOp, { type: "mount" }>): void {
+    // The agent has responded with something to show — clear the "thinking…" line (no-op if none).
+    this.shell.setThinking(false);
     // A re-mount of a live handle (warm-resume snapshot after a delta, or the daemon re-sending)
     // replaces the old renderable rather than stacking a second under the same handle.
     this.dropHandle(op.handle);

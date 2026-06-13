@@ -97,6 +97,20 @@ test("a mount op puts a prefab on the Shell (golden)", async () => {
   }
 });
 
+test("setThinking shows a 'thinking…' line that the agent's next mount clears", async () => {
+  const { shell, driver, renderOnce, frame, dispose } = await liveShell();
+  try {
+    shell.setThinking(true);
+    await renderOnce();
+    expect(frame()).toContain("thinking"); // the learner isn't staring at a blank screen
+    driver.apply(MARKDOWN("# Lesson\n\nhere we go")); // the agent responds with a mount
+    await renderOnce();
+    expect(frame()).not.toContain("thinking"); // …and the line is cleared
+  } finally {
+    dispose();
+  }
+});
+
 test("a mount/patch sequence on a Scene applies the patch incrementally (golden before/after)", async () => {
   const { driver, renderOnce, frame, dispose } = await liveShell();
   try {

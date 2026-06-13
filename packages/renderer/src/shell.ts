@@ -85,6 +85,8 @@ export class Shell {
   // conversation chrome. One at a time — `focus` is a takeover, not a stack. Cleared on unmount, which
   // restores the conversation column. Holds the focus renderable's id so unmount(id) finds and restores it.
   private focusTakeover?: { id: string; layer: BoxRenderable; renderable: Renderable };
+  // The transient "tutor is thinking…" line, while it is shown (setThinking).
+  private thinkingLine?: Renderable;
 
   constructor(
     // Public so the live driver's admission runner (M2) can render a Generated Component offscreen
@@ -370,6 +372,8 @@ export class Shell {
       method: "emitEvent",
       params: { event: { kind: "learner_message", atMs, text: trimmed } },
     });
+    // The agent's turn is slow; show a thinking line so the screen isn't blank until it mounts.
+    this.setThinking(true);
   }
 
   // Append the learner's own message to the transcript floor as a chat line ("you › …"). A plain
@@ -385,5 +389,26 @@ export class Shell {
       content: { chunks: [fg(theme.accent)("you › "), fg(theme.text)(text)] } as StyledText,
     });
     this.transcript.add(line);
+  }
+
+  // A transient "tutor is thinking…" line so the learner isn't staring at a blank screen during the
+  // agent's slow turn (the model can take a while before its first mount). Shown when a message is
+  // sent (echoLearnerMessage's caller / the seed) and cleared by the live driver the instant the
+  // agent's next mount lands. Idempotent: setThinking(true) twice shows one line; (false) with none is
+  // a no-op. Local chrome, never a daemon mount.
+  setThinking(on: boolean): void {
+    if (on) {
+      if (this.thinkingLine) return;
+      const line = new TextRenderable(this.renderer, {
+        flexShrink: 0,
+        content: { chunks: [fg(theme.muted)("⋯ tutor is thinking…")] } as StyledText,
+      });
+      this.thinkingLine = line;
+      this.transcript.add(line);
+    } else if (this.thinkingLine) {
+      this.transcript.remove(this.thinkingLine.id);
+      this.thinkingLine.destroyRecursively();
+      this.thinkingLine = undefined;
+    }
   }
 }
