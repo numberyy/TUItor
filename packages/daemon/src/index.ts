@@ -26,6 +26,7 @@ export {
   gradeFromOutcome,
   gradeFromVerdict,
   newCardState,
+  predictedDropMs,
   retrievability,
   schedule,
 } from "./fsrs";
@@ -41,6 +42,8 @@ export { offloadingMetrics } from "./metrics";
 export { type DaemonPaths, resolvePaths } from "./paths";
 export {
   type Clock,
+  type ConceptDecay,
+  type ConceptNode,
   type ItemProposal,
   type Mastery,
   Registrar,

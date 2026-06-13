@@ -10,6 +10,12 @@ export {
   rendererRequest,
 } from "./client";
 export {
+  type ConceptGraphView,
+  ConceptMapRenderable,
+  type ConceptView,
+  runConceptMap,
+} from "./conceptmap";
+export {
   DashboardRenderable,
   type DashOverview,
   type DashTrack,

@@ -670,3 +670,173 @@ describe("recentStruggles resolves the session's Track and returns its struggles
     }
   });
 });
+
+describe("decayForecast resolves the Track and returns per-Concept decay numbers (v0.4 exit #3)", () => {
+  type Forecast = { concept: string; retention: number; dropInDays: number }[];
+  function forecastOf(r: DispatchResponse): Forecast {
+    expect(r.result.outcome).toBe("ok");
+    if (r.result.outcome !== "ok") throw new Error("unreachable");
+    return (r.result.value as { forecast: Forecast }).forecast;
+  }
+
+  // Ratify + schedule the seeded item "i" (concept "c"), attempt it correct a day later so it has
+  // FSRS evidence, and read the forecast. Track resolves from the context session (the agent path).
+  function attempted() {
+    const { d, S } = seeded(); // session s1, track t, concept c, proposed item i
+    const ctx = (m: string, p: unknown, t: number, id: string) => d.handle(req(m, p, t, id, S));
+    ctx("closeActivity", { id: "a" }, 1005, "5");
+    ctx("ratify", { item: "i", verdict: "kept" }, 1006, "6");
+    ctx("schedule", { item: "i" }, 1007, "7");
+    ctx(
+      "record",
+      {
+        signal: {
+          kind: "attempted",
+          item: "i",
+          activity: "a",
+          response: "a",
+          outcome: { adapter: "deterministic", correct: true },
+          hintsUsed: 0,
+          context: "lesson",
+        },
+        session: S,
+      },
+      1008 + 86_400_000,
+      "8",
+    );
+    return { d, S, ctx };
+  }
+
+  test("an attempted Concept surfaces with a future drop; the agent path resolves the Track from the session", () => {
+    const { d, S } = attempted();
+    const fc = forecastOf(d.handle(req("decayForecast", {}, 2_000_000 + 86_400_000, "9", S)));
+    expect(fc).toHaveLength(1);
+    expect(fc[0]?.concept).toBe("c");
+    expect(fc[0]?.dropInDays).toBeGreaterThan(0);
+  });
+
+  test("an explicit `track` param wins (the display-only renderer/CLI path, no session needed)", () => {
+    const { d } = attempted();
+    // No calling session at all — the explicit track drives the read (display-only posture).
+    const fc = forecastOf(
+      d.handle(req("decayForecast", { track: "t" }, 2_000_000 + 86_400_000, "10", undefined)),
+    );
+    expect(fc.map((f) => f.concept)).toEqual(["c"]);
+  });
+
+  test("deterministic: the same daemon state at the same tick yields a byte-identical forecast", () => {
+    const { d } = attempted();
+    const at = 2_000_000 + 86_400_000;
+    const a = d.handle(req("decayForecast", { track: "t" }, at, "11", undefined));
+    const b = d.handle(req("decayForecast", { track: "t" }, at, "12", undefined));
+    expect(JSON.stringify(a.result)).toBe(JSON.stringify(b.result));
+  });
+
+  test("a sessionless, trackless request yields an empty forecast, never a crash", () => {
+    const { d } = mk();
+    const fc = forecastOf(d.handle(req("decayForecast", {}, 1000, "0", undefined)));
+    expect(fc).toEqual([]);
+  });
+
+  test("an out-of-range threshold is refused at the schema seam, never a throw", () => {
+    const { d } = mk();
+    const r = d.handle(req("decayForecast", { threshold: 1.5 }, 1000, "0", "s"));
+    expect(r.result.outcome).toBe("refusal");
+  });
+});
+
+describe("conceptGraph + listMisconceptions power the open learner-model screen (D-9; v0.4)", () => {
+  function okValue(r: DispatchResponse): Record<string, unknown> {
+    expect(r.result.outcome).toBe("ok");
+    if (r.result.outcome !== "ok") throw new Error("unreachable");
+    return r.result.value as Record<string, unknown>;
+  }
+
+  // Ratify + schedule the seeded item "i" (concept "c"), attempt it correct so the Concept has evidence,
+  // and add a second Concept with "c" as a prerequisite plus a minted misconception.
+  function modeled() {
+    const { d, S } = seeded(); // session s1, track t, concept c, proposed item i
+    const ctx = (m: string, p: unknown, t: number, id: string) => d.handle(req(m, p, t, id, S));
+    ctx("closeActivity", { id: "a" }, 1005, "5");
+    ctx("ratify", { item: "i", verdict: "kept" }, 1006, "6");
+    ctx("schedule", { item: "i" }, 1007, "7");
+    ctx(
+      "upsertConcept",
+      { id: "c2", label: "Lifetimes", track: "t", prereqs: ["c"], session: S },
+      1007,
+      "7b",
+    );
+    ctx(
+      "mintMisconception",
+      { track: "t", label: "borrow-after-move", description: "moved is dead", session: S },
+      1008,
+      "8m",
+    );
+    ctx(
+      "record",
+      {
+        signal: {
+          kind: "attempted",
+          item: "i",
+          activity: "a",
+          response: "a",
+          outcome: { adapter: "deterministic", correct: true },
+          hintsUsed: 0,
+          context: "lesson",
+        },
+        session: S,
+      },
+      1008 + 86_400_000,
+      "8",
+    );
+    return { d };
+  }
+
+  test("conceptGraph returns every Concept with mastery + decay + prereq ids, by an explicit track", () => {
+    const { d } = modeled();
+    const v = okValue(
+      d.handle(req("conceptGraph", { track: "t" }, 2_000_000 + 86_400_000, "9", undefined)),
+    );
+    const concepts = v.concepts as {
+      id: string;
+      mastery?: number;
+      dropInDays?: number;
+      prereqs: string[];
+    }[];
+    expect(concepts.map((c) => c.id)).toEqual(["c", "c2"]);
+    expect(concepts[0]?.mastery).toBeGreaterThan(0); // attempted
+    expect(concepts[0]?.dropInDays).toBeGreaterThan(0); // future drop
+    expect(concepts[1]?.mastery).toBeUndefined(); // unexplored, never a fake 0
+    expect(concepts[1]?.prereqs).toEqual(["c"]);
+  });
+
+  test("listMisconceptions returns the Track's tags, label + description", () => {
+    const { d } = modeled();
+    const v = okValue(
+      d.handle(req("listMisconceptions", { track: "t" }, 2_000_000, "10", undefined)),
+    );
+    const m = v.misconceptions as { label: string; description: string }[];
+    expect(m.map((x) => x.label)).toEqual(["borrow-after-move"]);
+    expect(m[0]?.description).toBe("moved is dead");
+  });
+
+  test("deterministic: the same state at the same tick yields a byte-identical graph", () => {
+    const { d } = modeled();
+    const at = 2_000_000 + 86_400_000;
+    const a = d.handle(req("conceptGraph", { track: "t" }, at, "11", undefined));
+    const b = d.handle(req("conceptGraph", { track: "t" }, at, "12", undefined));
+    expect(JSON.stringify(a.result)).toBe(JSON.stringify(b.result));
+  });
+
+  test("an unknown Track yields an empty graph and no misconceptions, never a crash", () => {
+    const { d } = mk();
+    expect(
+      okValue(d.handle(req("conceptGraph", { track: "ghost" }, 1000, "0", undefined)))
+        .concepts as unknown[],
+    ).toEqual([]);
+    expect(
+      okValue(d.handle(req("listMisconceptions", { track: "ghost" }, 1000, "1", undefined)))
+        .misconceptions as unknown[],
+    ).toEqual([]);
+  });
+});

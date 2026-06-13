@@ -597,6 +597,44 @@ const ROUTES = {
     params: z.object({ nowMs: z.number().int().nonnegative().optional() }),
     handle: ({ reg }, p) => ok(reg.subjectOverview(p.nowMs)),
   }),
+  // The open learner-model screen (D-9; v0.4): every Concept in a Track with mastery + decay numbers +
+  // prereq ids, painted by `tuitor model`. DISPLAY-ONLY: it returns Concept LABELS (text) for the
+  // screen, never loaded into an agent session, so — like subjectOverview — NO taint seam (the request
+  // carries no session; if it ever fed a session, add a taintConsumed over the Concept ids). `track` is
+  // explicit (the renderer/CLI screen path); numbers pinned to nowMs (the injected clock) for replay.
+  conceptGraph: route({
+    params: z.object({
+      track: z.string(),
+      nowMs: z.number().int().nonnegative().optional(),
+    }),
+    handle: ({ reg }, p) => ok({ concepts: reg.conceptGraph(p.track, p.nowMs) }),
+  }),
+  // The Track's misconception vocabulary for the model screen (plans/11 §5) — label + description, the
+  // tags the tutor named. DISPLAY-ONLY, same posture as conceptGraph: descriptions are text, but the
+  // screen never loads them into a session, so no taint seam (mirror subjectOverview).
+  listMisconceptions: route({
+    params: z.object({ track: z.string() }),
+    handle: ({ reg }, p) => ok({ misconceptions: reg.listMisconceptions(p.track) }),
+  }),
+  // Decay-aware planning (v0.4 exit #3): per-Concept "when does this slip below `threshold` recall?"
+  // for a Track, so the tutor opens by resurfacing what is actually fading — citing real numbers, not
+  // vibes. The agent reads it at session start (the wake `nowMs` pins every prediction, byte-stable in
+  // the frozen prefix); the renderer/CLI can read it display-only. Track resolution mirrors
+  // recentStruggles: an explicit `track` wins (the renderer/CLI screen path), else the context
+  // session's Track (the agent path); a sessionless, trackless request yields an empty forecast, never
+  // a crash. CONCEPT IDS + NUMBERS only — no label/text — so, exactly like the mastery route, there is
+  // NO taint seam: numbers and ids carry no taint (ADR-0020).
+  decayForecast: route({
+    params: z.object({
+      track: z.string().optional(),
+      threshold: z.number().gt(0).lte(1).optional(),
+      nowMs: z.number().int().nonnegative().optional(),
+    }),
+    handle: ({ reg }, p, session) => {
+      const track = p.track ?? (session ? reg.trackOfSession(session) : null);
+      return ok({ forecast: track ? reg.decayForecast(track, p.threshold, p.nowMs) : [] });
+    },
+  }),
   // recentStruggles (v0.4b; ADR-0018): the episodic-memory read the tutor takes at a returning Track's
   // open — the Items in this Track the learner recently got WRONG (again) or only barely right (hard),
   // so it REVISITS instead of re-teaching from zero. Scoped to the session's Track; a sessionless or

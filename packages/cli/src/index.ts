@@ -1,6 +1,12 @@
 #!/usr/bin/env bun
 import { createCliRenderer } from "@opentui/core";
-import { type DashOverview, runDashboard } from "@tuitor/renderer";
+import {
+  type ConceptGraphView,
+  type ConceptView,
+  type DashOverview,
+  runConceptMap,
+  runDashboard,
+} from "@tuitor/renderer";
 import {
   type DispatchResponse,
   type LibraryOverview,
@@ -176,6 +182,27 @@ async function resumeTrackLive(
   await runLiveSession(conn, plan.session, undefined, { mode: screenModeFromEnv(env) });
 }
 
+// Re-enter a Track FOCUSED on one Concept (the open learner-model screen's enter-action, D-9): same
+// warm/cold resume as resumeTrackLive, but seeded with a "Let us focus on: <concept>" learner_message
+// so the tutor opens on that Concept (its decay/mastery already live in the frozen snapshot it reads).
+// The seed rides the conversation, not the cached prefix, so the cache stays warm. Mirrors
+// resumeTrackLive exactly apart from the seed.
+async function resumeConceptLive(
+  conn: Conn,
+  env: Record<string, string | undefined>,
+  track: string,
+  conceptLabel: string,
+): Promise<void> {
+  const deps = liveDeps();
+  const newSession = deps.sessionId();
+  const caller = socketCaller(conn, newSession);
+  const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
+  process.stdout.write(`${describeResume(plan)}\n`);
+  await runLiveSession(conn, plan.session, `Let us focus on: ${conceptLabel}`, {
+    mode: screenModeFromEnv(env),
+  });
+}
+
 // Bare `tuitor`: the home dashboard (v0.4; ADR-0022). Paint the learner's Subjects → Tracks (mastery
 // + due), let them pick one, and re-enter it. With nothing learned yet, print the one-liner to start
 // rather than an empty screen. The dashboard renderer is fully destroyed before the live Session opens
@@ -218,6 +245,127 @@ export async function runHome(
     if (track !== undefined) await resumeTrackLive(conn, env, track);
   } catch (e) {
     process.stderr.write(`couldn't open home: ${(e as Error).message}\n`);
+  } finally {
+    disconnect(conn);
+  }
+}
+
+// The daemon's conceptGraph node shape (prereqs as Concept IDS), passed straight through. Kept local so
+// the CLI does not import the daemon — it only re-labels the ids for the screen.
+type ConceptNode = Omit<ConceptView, "prereqs"> & { id: string; prereqs: string[] };
+
+// Assemble the renderer's ConceptGraphView from the two daemon reads: resolve each Concept's prereq IDS
+// to its LABELS (the screen paints labels, never ids), keeping the daemon's Concept order. An unknown
+// prereq id (a Concept not in this Track) degrades to the bare id rather than vanishing.
+export function buildConceptGraphView(
+  track: string,
+  nodes: ConceptNode[],
+  misconceptions: { label: string; description: string }[],
+): ConceptGraphView {
+  const labelOf = new Map(nodes.map((n) => [n.id, n.label]));
+  const concepts: ConceptView[] = nodes.map((n) => ({
+    id: n.id,
+    label: n.label,
+    mastery: n.mastery,
+    stability: n.stability,
+    dropInDays: n.dropInDays,
+    prereqs: n.prereqs.map((p) => labelOf.get(p) ?? p),
+  }));
+  return { track, concepts, misconceptions };
+}
+
+// The newest-CREATED Track in the overview (subjectOverview lists Tracks created_ms DESC within each
+// group, Subjects newest-first). Used by `tuitor model` with no track arg, so the screen defaults to
+// the most recently started Track. (Not "last worked on" — that would need a last_activity sort; this
+// is creation order.) Undefined when nothing has been learned yet.
+function mostRecentTrack(overview: DashOverview): string | undefined {
+  for (const s of overview.subjects) {
+    if (s.tracks.length > 0) return s.tracks[0]?.id;
+  }
+  return overview.ungrouped[0]?.id;
+}
+
+// `tuitor model [track]`: the open learner model screen (D-9; v0.4). Paint every Concept in a Track with
+// its mastery bar, decay numbers, prereqs, and the Track's misconception tags; the learner arrows to a
+// Concept and presses enter to start a session FOCUSED on it (resumeConceptLive seeds the tutor). With no
+// track arg it targets the most-recent Track. An empty graph prints a one-liner rather than a blank
+// screen. The screen renderer is fully destroyed before the live Session opens its own.
+export async function runModel(
+  trackArg: string | undefined,
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  try {
+    let track = trackArg;
+    if (track === undefined) {
+      const ov = await call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: "model-home",
+        caller: "renderer",
+        method: "subjectOverview",
+        params: { nowMs: Date.now() },
+        context: { nowMs: Date.now() },
+      });
+      if (ov.result.outcome !== "ok") {
+        process.stderr.write(
+          `model unavailable: ${ov.result.outcome === "refusal" ? ov.result.refusal.reason : ov.result.error.message}\n`,
+        );
+        return;
+      }
+      track = mostRecentTrack(ov.result.value as DashOverview);
+      if (track === undefined) {
+        process.stdout.write('Nothing mapped yet — run  tuitor learn "<topic>"  to start.\n');
+        return;
+      }
+    }
+    const now = Date.now();
+    const [graphRes, misRes] = await Promise.all([
+      call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: "model-graph",
+        caller: "renderer",
+        method: "conceptGraph",
+        params: { track, nowMs: now },
+        context: { nowMs: now },
+      }),
+      call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: "model-mis",
+        caller: "renderer",
+        method: "listMisconceptions",
+        params: { track },
+        context: { nowMs: now },
+      }),
+    ]);
+    if (graphRes.result.outcome !== "ok") {
+      process.stderr.write(
+        `model unavailable: ${graphRes.result.outcome === "refusal" ? graphRes.result.refusal.reason : graphRes.result.error.message}\n`,
+      );
+      return;
+    }
+    const nodes = (graphRes.result.value as { concepts: ConceptNode[] }).concepts;
+    if (nodes.length === 0) {
+      process.stdout.write(`Nothing mapped in ${track} yet — keep going to build it up.\n`);
+      return;
+    }
+    const misconceptions =
+      misRes.result.outcome === "ok"
+        ? (misRes.result.value as { misconceptions: { label: string; description: string }[] })
+            .misconceptions
+        : [];
+    const view = buildConceptGraphView(track, nodes, misconceptions);
+    // The screen renderer is fully destroyed (even if the picker throws) before the live Session opens
+    // its own — one renderer owns the terminal at a time.
+    const renderer = await createCliRenderer({ exitOnCtrlC: false });
+    let concept: string | undefined;
+    try {
+      concept = await runConceptMap(renderer, view);
+    } finally {
+      renderer.destroy();
+    }
+    if (concept !== undefined) await resumeConceptLive(conn, env, track, concept);
+  } catch (e) {
+    process.stderr.write(`couldn't open model: ${(e as Error).message}\n`);
   } finally {
     disconnect(conn);
   }
@@ -302,6 +450,7 @@ usage:
   tuitor                   home: your Subjects → Tracks (mastery + due); pick one to continue
   tuitor learn "<topic>"   create or reopen a Track and begin a lesson
   tuitor resume            jump straight back into your last Track (warm within ~4h, else a cold recap)
+  tuitor model [track]     open your learner model: every Concept's mastery, decay, prereqs; pick one to focus
   tuitor stats             show your offloading-health numbers
   tuitor library           show the component library's reuse metric (uses, crashes, reuse/day)
   tuitor bless <id>        review a Generated Component's source and bless it into the library
@@ -357,6 +506,8 @@ if (import.meta.main) {
     await runLearn(topic);
   } else if (cmd === "resume") {
     await runResume();
+  } else if (cmd === "model") {
+    await runModel(process.argv[3]);
   } else if (cmd === undefined) {
     await runHome();
   } else {

@@ -47,18 +47,21 @@ function item(id: string, concepts: string[]): unknown {
 }
 
 // A reader stub: answers dueReviews with the given Items, mastery with a per-Concept number,
-// `subjects` with the given Subject list (default empty → omits the Subjects block), and
-// `recentStruggles` with the given struggles (default empty → omits the struggle block).
+// `subjects` with the given Subject list (default empty → omits the Subjects block),
+// `recentStruggles` with the given struggles (default empty → omits the struggle block), and
+// `decayForecast` with the given forecast (default empty → omits the decay block).
 function reader(
   due: unknown[],
   mastery: Record<string, number | undefined>,
   subjects: { id: string; label: string }[] = [],
   struggles: { item: string; prompt: string; grade: string }[] = [],
+  forecast: { concept: string; retention: number; dropInDays: number }[] = [],
 ): SnapshotReader {
   return async (method, params) => {
     if (method === "dueReviews") return ok(due);
     if (method === "subjects") return ok({ subjects });
     if (method === "recentStruggles") return ok({ struggles });
+    if (method === "decayForecast") return ok({ forecast });
     if (method === "mastery") {
       const c = params.concept as string;
       if (!(c in mastery)) return refusal();
@@ -134,6 +137,46 @@ describe("fetchProfileSnapshot", () => {
   test("no recent struggles → the snapshot omits the struggle block entirely", async () => {
     const due = [item("i1", ["c1"])];
     const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, [], []), 0);
+    expect(snap).toBe("1 review(s) due\nc1: mastery 0.60");
+  });
+
+  test("lists only the NEAR-TERM decaying Concepts (windowed), byte-stable with fixed-precision numbers", async () => {
+    const due = [item("i1", ["c1"])];
+    // c1 drops within the week (in the opener); c2 is 9+ days out — beyond the near-term window, so it
+    // is NOT framed as "decaying soon" (the fix for the unbounded "every attempted Concept" block).
+    const forecast = [
+      { concept: "c1", retention: 0.684, dropInDays: 3.04 },
+      { concept: "c2", retention: 0.512, dropInDays: 9.2 },
+    ];
+    const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, [], [], forecast), 0);
+    expect(snap).toBe(
+      "1 review(s) due\nc1: mastery 0.60\n" +
+        "Decaying soon (revisit before they slip; cite the number):\n" +
+        "- c1: retention 68%, drops below threshold in 3.0d",
+    );
+    // The decay block is part of the frozen prefix, so it must be byte-stable across reads — the
+    // numbers are formatted at fixed precision here (rounded %, one-decimal days), the daemon pins
+    // them to the wake nowMs and sorts them, so a re-read at another tick is byte-identical.
+    expect(snap).toBe(await fetchProfileSnapshot(reader(due, { c1: 0.6 }, [], [], forecast), 42));
+  });
+
+  test("the decay opener is capped — at most 5 near-term Concepts feed the frozen prefix", async () => {
+    const due = [item("i1", ["c1"])];
+    // Eight Concepts all dropping within the window; only the soonest 5 (the daemon pre-sorts) lead the
+    // opener, so this text block stays bounded in the frozen prefix like recentStruggles' LIMIT.
+    const forecast = Array.from({ length: 8 }, (_, i) => ({
+      concept: `c${i}`,
+      retention: 0.5,
+      dropInDays: i,
+    }));
+    const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, [], [], forecast), 0);
+    const decayLines = snap.split("\n").filter((l) => l.startsWith("- c"));
+    expect(decayLines).toHaveLength(5);
+  });
+
+  test("no predicted decay → the snapshot omits the decay block entirely", async () => {
+    const due = [item("i1", ["c1"])];
+    const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, [], [], []), 0);
     expect(snap).toBe("1 review(s) due\nc1: mastery 0.60");
   });
 });

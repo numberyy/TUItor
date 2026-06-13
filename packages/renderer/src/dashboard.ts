@@ -9,7 +9,7 @@ import {
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
-import { theme } from "./theme";
+import { masteryBar, theme } from "./theme";
 
 // The home dashboard (v0.4; ADR-0022): bare `tuitor` paints the learner's Subjects → Tracks with a
 // mastery bar + due-review count, and they arrow to a Track and press enter to continue it. The shape
@@ -42,14 +42,6 @@ function layout(o: DashOverview): { groups: Group[]; rows: Row[] } {
   ].filter((g) => g.tracks.length > 0);
   const rows = groups.flatMap((g) => g.tracks.map((t) => ({ track: t, group: g.label })));
   return { groups, rows };
-}
-
-// A 5-cell mastery bar from a mastery in [0,1]; an unexplored Track (undefined mastery) shows empty
-// cells and a dash, never a fake 0% (mirrors the "unexplored, never failing" rule, plans/11 §2).
-function bar(m: number | undefined): string {
-  if (m === undefined) return "░░░░░   — ";
-  const filled = Math.max(0, Math.min(5, Math.round(m * 5)));
-  return `${"▓".repeat(filled)}${"░".repeat(5 - filled)} ${Math.round(m * 100)}%`;
 }
 
 export class DashboardRenderable extends BoxRenderable {
@@ -110,7 +102,9 @@ export class DashboardRenderable extends BoxRenderable {
         const sel = i === this.selected;
         const style = sel ? fg(theme.accent) : fg(theme.text);
         const due = t.due > 0 ? `  ${t.due} due` : "";
-        chunks.push(style(`${sel ? "▸ " : "  "}${t.topic.padEnd(30)} ${bar(t.mastery)}${due}\n`));
+        chunks.push(
+          style(`${sel ? "▸ " : "  "}${t.topic.padEnd(30)} ${masteryBar(t.mastery)}${due}\n`),
+        );
         i += 1;
       }
     }

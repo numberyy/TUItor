@@ -488,6 +488,77 @@ describe("Mastery = coverage × retention (plans/11 §2)", () => {
   });
 });
 
+describe("decayForecast — per-Concept decay prediction (v0.4 exit #3)", () => {
+  function scheduled(reg: Registrar, id: string, activity: string) {
+    proposeItem(reg, id, activity);
+    reg.ratify(id, "kept");
+    reg.schedule(id);
+  }
+
+  test("a Concept with no attempted evidence is OMITTED, never a fake 0-day drop", () => {
+    const { reg } = setup(); // concept c1 exists but nothing scheduled/attempted
+    expect(reg.decayForecast("trk")).toEqual([]);
+  });
+
+  test("an attempted Concept gets a forecast with sane numbers (retention now, future drop)", () => {
+    const { reg, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    scheduled(reg, "m1", "a1");
+    clock.advance(DAY);
+    reg.record(attempt("m1", "a1", true), "sess");
+    const fc = reg.decayForecast("trk", 0.9, clock());
+    expect(fc).toHaveLength(1);
+    expect(fc[0]?.concept).toBe("c1");
+    expect(fc[0]?.retention).toBeGreaterThan(0);
+    expect(fc[0]?.retention).toBeLessThanOrEqual(1);
+    expect(fc[0]?.stability).toBeGreaterThan(0);
+    // Just reviewed-correct, so it has NOT yet slipped below 0.9 — the drop is in the future.
+    expect(fc[0]?.dropInDays).toBeGreaterThan(0);
+  });
+
+  test("sorted by soonest drop, then concept id ASC as the total tiebreaker (frozen-prefix stable)", () => {
+    const { reg, clock } = setup();
+    // A second Concept in the same Track. A LOWER id ("c0") on the same drop must sort before "c1".
+    reg.upsertConcept("c0", "Lifetimes", "trk", [], "sess", false);
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "x0", "a1", { conceptLinks: ["c0"] });
+    reg.ratify("x0", "kept");
+    reg.schedule("x0");
+    proposeItem(reg, "x1", "a1", { conceptLinks: ["c1"] });
+    reg.ratify("x1", "kept");
+    reg.schedule("x1");
+    clock.advance(DAY);
+    // Identical history (same grade at the same tick) ⇒ identical drop ⇒ the concept-id tiebreaker decides.
+    reg.record(attempt("x0", "a1", true), "sess");
+    reg.record(attempt("x1", "a1", true), "sess");
+    const fc = reg.decayForecast("trk", 0.9, clock());
+    expect(fc.map((f) => f.concept)).toEqual(["c0", "c1"]);
+  });
+
+  test("deterministic: the same daemon state at the same tick yields a byte-identical forecast", () => {
+    const { reg, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    scheduled(reg, "m1", "a1");
+    clock.advance(DAY);
+    reg.record(attempt("m1", "a1", true), "sess");
+    const a = reg.decayForecast("trk", 0.9, clock());
+    const b = reg.decayForecast("trk", 0.9, clock());
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+  });
+
+  test("a Concept already below threshold forecasts a 0-day drop (decayed, not a future drop)", () => {
+    const { reg, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    scheduled(reg, "m1", "a1");
+    clock.advance(DAY);
+    reg.record(attempt("m1", "a1", true), "sess");
+    // Long after the review, retention has slipped well below 0.9 — the drop is in the past.
+    clock.advance(400 * DAY);
+    const fc = reg.decayForecast("trk", 0.9, clock());
+    expect(fc[0]?.dropInDays).toBe(0);
+  });
+});
+
 describe("Taint provenance on text-bearing records (ADR-0020)", () => {
   test("an item born in a tainted session carries that mark; one born in a clean session does not", () => {
     const clock = mkClock();
@@ -695,5 +766,74 @@ describe("subjectOverview powers the home dashboard (v0.4; ADR-0022)", () => {
     expect(rust?.mastery).toBeUndefined(); // no attempts yet → never a fake 0
     expect(rust?.due).toBe(0);
     expect(o.ungrouped.map((t) => t.id)).toEqual(["trk3"]);
+  });
+});
+
+describe("conceptGraph + listMisconceptions power the open learner-model screen (D-9; v0.4)", () => {
+  function scheduled(reg: Registrar, id: string, activity: string, concept: string) {
+    proposeItem(reg, id, activity, { conceptLinks: [concept] });
+    reg.ratify(id, "kept");
+    reg.schedule(id);
+  }
+
+  test("every Concept appears with mastery + decay numbers + prereq ids, in upsertConcept order", () => {
+    const { reg, clock } = setup(); // concept c1 "Borrowing" exists
+    // A second Concept with c1 as a prerequisite; only c1 gets attempted evidence.
+    reg.upsertConcept("c2", "Lifetimes", "trk", ["c1"], "sess", false);
+    reg.openActivity("a1", "sess", "quiz");
+    scheduled(reg, "i1", "a1", "c1");
+    clock.advance(DAY);
+    reg.record(attempt("i1", "a1", true), "sess");
+    const g = reg.conceptGraph("trk", clock());
+    expect(g.map((c) => c.id)).toEqual(["c1", "c2"]); // upsertConcept (rowid) order
+    const c1 = g[0];
+    expect(c1?.label).toBe("Borrowing");
+    expect(c1?.mastery).toBeGreaterThan(0); // attempted → has a number
+    expect(c1?.stability).toBeGreaterThan(0);
+    expect(c1?.dropInDays).toBeGreaterThan(0); // just reviewed-correct → future drop
+    expect(c1?.prereqs).toEqual([]);
+    const c2 = g[1];
+    expect(c2?.mastery).toBeUndefined(); // no attempts → unexplored, never a fake 0
+    expect(c2?.stability).toBeUndefined();
+    expect(c2?.dropInDays).toBeUndefined();
+    expect(c2?.prereqs).toEqual(["c1"]); // prereq IDS — the CLI re-labels them
+  });
+
+  test("deterministic: the same daemon state at the same tick yields a byte-identical graph", () => {
+    const { reg, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    scheduled(reg, "i1", "a1", "c1");
+    clock.advance(DAY);
+    reg.record(attempt("i1", "a1", true), "sess");
+    const a = reg.conceptGraph("trk", clock());
+    const b = reg.conceptGraph("trk", clock());
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+  });
+
+  test("listMisconceptions returns the Track's tags, label ASC, with descriptions", () => {
+    const { reg } = setup();
+    reg.mintMisconception(
+      "trk",
+      "borrow-after-move",
+      "thinks a moved value is still usable",
+      "sess",
+      false,
+    );
+    reg.mintMisconception(
+      "trk",
+      "alias-vs-copy",
+      "confuses a reference with a copy",
+      "sess",
+      false,
+    );
+    const m = reg.listMisconceptions("trk");
+    expect(m.map((x) => x.label)).toEqual(["alias-vs-copy", "borrow-after-move"]); // label ASC
+    expect(m[0]?.description).toBe("confuses a reference with a copy");
+  });
+
+  test("an empty Track yields an empty graph and no misconceptions, never a crash", () => {
+    const { reg } = setup();
+    expect(reg.conceptGraph("ghost")).toEqual([]);
+    expect(reg.listMisconceptions("ghost")).toEqual([]);
   });
 });

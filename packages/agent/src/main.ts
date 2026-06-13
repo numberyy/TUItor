@@ -105,6 +105,12 @@ export type SnapshotReader = (
   nowMs: number,
 ) => Promise<DispatchResponse>;
 
+// The decay opener's near-term window + cap: a Concept leads the opener only if its most fragile card
+// is predicted to drop within DECAY_WINDOW_DAYS, and at most DECAY_MAX of them, so the block stays
+// bounded and honest (a fortnight-out card is not "decaying soon").
+const DECAY_WINDOW_DAYS = 7;
+const DECAY_MAX = 5;
+
 // Fetch the learner-profile snapshot the frozen context is built from, ONCE at session start
 // (ADR-0011: the snapshot is frozen for the session — mastery changes arrive as Digest deltas, they
 // never edit the cached prefix). Small by construction: the due-review count plus per-Concept
@@ -153,6 +159,33 @@ export async function fetchProfileSnapshot(read: SnapshotReader, nowMs: number):
     if (struggles.length > 0) {
       lines.push("Recently struggled (revisit these, don't re-teach from zero):");
       for (const s of struggles) lines.push(`- ${s.prompt} (graded ${s.grade})`);
+    }
+  }
+  // Decay-aware openers (v0.4 exit #3): the Concepts in this Track whose recall is predicted to fade,
+  // soonest first — so the tutor opens by resurfacing what is actually decaying and CITES the real
+  // number (retention now, days until it drops below threshold), not vibes. The daemon sorts by
+  // soonest drop then concept id ASC and pins every prediction to the wake `nowMs`, and the numbers are
+  // formatted at fixed precision here, so the block is byte-stable in the frozen prefix (ADR-0011).
+  // Concept ids + numbers only — no taint. WINDOW + CAP: only Concepts whose most fragile card drops
+  // within the next week (or is already below) lead the opener, and at most DECAY_MAX of them — so a
+  // well-mastered, recently-reviewed Concept (whose card still drops ~stability days out) is NOT framed
+  // as "decaying", and the block stays bounded in the frozen prefix like recentStruggles' LIMIT. An
+  // empty (or all-far-future) forecast omits the block (a degrade, never a crash).
+  const decayRes = await read("decayForecast", {}, nowMs);
+  if (decayRes.result.outcome === "ok") {
+    const forecast = (
+      decayRes.result.value as {
+        forecast: { concept: string; retention: number; dropInDays: number }[];
+      }
+    ).forecast;
+    const decaying = forecast.filter((f) => f.dropInDays <= DECAY_WINDOW_DAYS).slice(0, DECAY_MAX);
+    if (decaying.length > 0) {
+      lines.push("Decaying soon (revisit before they slip; cite the number):");
+      for (const f of decaying) {
+        lines.push(
+          `- ${f.concept}: retention ${Math.round(f.retention * 100)}%, drops below threshold in ${f.dropInDays.toFixed(1)}d`,
+        );
+      }
     }
   }
   return lines.join("\n");

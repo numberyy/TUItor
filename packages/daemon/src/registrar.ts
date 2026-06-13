@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import {
   type ArtifactRef,
+  type FsrsState,
   type GraderType,
   type Item,
   type ItemBody,
@@ -11,7 +12,7 @@ import {
   type Refusal,
   type Signal,
 } from "@tuitor/schemas";
-import { gradeFromOutcome, newCardState, retrievability, schedule } from "./fsrs";
+import { gradeFromOutcome, newCardState, predictedDropMs, retrievability, schedule } from "./fsrs";
 import { offloadingMetrics } from "./metrics";
 
 // The Registrar (CONTEXT; doc 6 §1): the one module that owns all learner-memory writes
@@ -60,6 +61,34 @@ export type Mastery = {
   coverage: number;
   retention: number | undefined;
   mastery: number | undefined;
+};
+
+// One Concept's decay forecast (v0.4 exit #3; decay-aware planning). Concept id + NUMBERS only — no
+// label/text, so the route carries no taint seam (exactly like Mastery). Every field is about the
+// Concept's SOONEST-dropping (most fragile) Item, so the card is internally coherent: `retention` is
+// THAT Item's current recall, `stability` its FSRS stability, `dropInDays` days-from-now until it
+// falls below the threshold (0 when already below). The most fragile card drives the Concept's risk.
+// All clock-relative numbers are pinned to the forecast's nowMs.
+export type ConceptDecay = {
+  concept: string;
+  retention: number;
+  stability: number;
+  dropInDays: number;
+};
+
+// One Concept on the open learner-model screen (D-9; v0.4). The renderer paints this — so unlike
+// ConceptDecay it carries the Concept's LABEL and its prereq labels (text for the eyes). `mastery` is
+// mastery()'s headline (coverage × retention); `stability`/`dropInDays` are the soonest-dropping
+// Item's (decayForecast's), undefined when the Concept has no attempted evidence yet (unexplored,
+// never a fake 0). `prereqs` are the Concept's prerequisite ids (resolved to labels for display by the
+// caller).
+export type ConceptNode = {
+  id: string;
+  label: string;
+  mastery: number | undefined;
+  stability: number | undefined;
+  dropInDays: number | undefined;
+  prereqs: string[];
 };
 
 export type SessionRow = {
@@ -1108,6 +1137,106 @@ export class Registrar {
     const rs = attempted.map((i) => retrievability(i.fsrs, nowMs) ?? 0);
     const retention = rs.reduce((a, b) => a + b, 0) / rs.length;
     return { concept, coverage, retention, mastery: coverage * retention };
+  }
+
+  // Decay-aware planning (v0.4 exit #3): for each Concept in a Track that has scheduled+attempted
+  // evidence, when does it next slip below `threshold` recall? Concept ids + NUMBERS only — no
+  // label/text, so no taint seam (like mastery). Each Concept's `dropInDays` is its SOONEST-dropping
+  // Item's (the most fragile card sets the Concept's risk), computed from the stored stability via the
+  // pure FSRS-6 inversion (predictedDropMs) — no scheduler mutation, no network. Concepts with no
+  // attempted evidence are OMITTED (nothing to forecast), never a fake 0. Sorted by soonest drop, then
+  // concept id ASC as the total tiebreaker — so a wake snapshot built from this stays byte-stable in
+  // the frozen prefix (ADR-0011) even when two Concepts drop on the same tick.
+  decayForecast(track: string, threshold = 0.9, nowMs = this.clock()): ConceptDecay[] {
+    const concepts = this.db
+      .query<{ id: string }, [string]>("SELECT id FROM concepts WHERE track_id = ? ORDER BY id")
+      .all(track);
+    const out: ConceptDecay[] = [];
+    for (const { id } of concepts) {
+      const items = this.db
+        .query<ItemRow, [string]>(
+          `SELECT i.* FROM items i
+           JOIN item_concepts ic ON ic.item_id = i.id
+           WHERE ic.concept_id = ? AND i.status = 'scheduled' AND i.fsrs IS NOT NULL
+           ORDER BY i.rowid`,
+        )
+        .all(id)
+        .map((r) => this.rowToItem(r))
+        .filter((i) => this.attemptCount(i.id) > 0 && i.fsrs !== undefined);
+      if (items.length === 0) continue;
+      // The Concept's most fragile card: the smallest predicted drop-ms drives its risk. A card with
+      // no drop prediction (no lastReview — can't happen here, attempted ⇒ reviewed) is skipped.
+      let soonest: { state: FsrsState; dropMs: number } | undefined;
+      for (const i of items) {
+        const fsrs = i.fsrs;
+        if (!fsrs) continue;
+        const dropMs = predictedDropMs(fsrs, threshold, nowMs);
+        if (dropMs === undefined) continue;
+        if (!soonest || dropMs < soonest.dropMs) soonest = { state: fsrs, dropMs };
+      }
+      if (!soonest) continue;
+      out.push({
+        concept: id,
+        // The fragile Item's OWN current recall — paired with ITS drop time below, so "retention X%,
+        // drops in Yd" is one coherent card about one Item, never a concept-average recall reported
+        // next to a single card's drop (which read as self-contradictory, e.g. "94%, drops in 0.0d").
+        retention: retrievability(soonest.state, nowMs) ?? 0,
+        stability: soonest.state.stability,
+        dropInDays: Math.max(0, (soonest.dropMs - nowMs) / 86_400_000),
+      });
+    }
+    return out.sort((a, b) => a.dropInDays - b.dropInDays || (a.concept < b.concept ? -1 : 1));
+  }
+
+  // The open learner-model screen (D-9; v0.4): every Concept in a Track with its mastery picture and
+  // decay numbers, plus its prerequisite Concept ids — what `tuitor model` paints. Reuses mastery()
+  // for coverage/retention/mastery and decayForecast() for the soonest-dropping Item's stability/drop,
+  // so the screen and the agent's planner read the SAME numbers. Concepts in upsertConcept order (rowid
+  // ASC) for a stable screen; prereqs in concept_edges insert order.
+  //
+  // HONESTY NOTE (ADR-0020): this returns Concept LABELS — text-bearing learner memory — but it is a
+  // DISPLAY-ONLY read: the renderer/CLI paints it on the model screen and it is NEVER loaded into an
+  // agent session, so ADR-0020 memory-out propagation does not apply (mirrors subjectOverview's posture
+  // — no session in the request, no taint seam). If this were ever fed into a session, the route would
+  // need a taintConsumed seam resolving each Concept by id (provenanceOfConceptIds already exists).
+  conceptGraph(track: string, nowMs = this.clock()): ConceptNode[] {
+    const concepts = this.db
+      .query<{ id: string; label: string }, [string]>(
+        "SELECT id, label FROM concepts WHERE track_id = ? ORDER BY rowid",
+      )
+      .all(track);
+    const decay = new Map(this.decayForecast(track, 0.9, nowMs).map((d) => [d.concept, d]));
+    return concepts.map((c) => {
+      const m = this.mastery(c.id, nowMs);
+      const d = decay.get(c.id);
+      const prereqs = this.db
+        .query<{ prereq_id: string }, [string]>(
+          "SELECT prereq_id FROM concept_edges WHERE concept_id = ? ORDER BY rowid",
+        )
+        .all(c.id)
+        .map((e) => e.prereq_id);
+      return {
+        id: c.id,
+        label: c.label,
+        mastery: m.mastery,
+        stability: d?.stability,
+        dropInDays: d?.dropInDays,
+        prereqs,
+      };
+    });
+  }
+
+  // The Track's misconception vocabulary (plans/11 §5) for the open learner-model screen — the tags the
+  // tutor has named, label + description, label ASC for a stable screen. DISPLAY-ONLY, same honesty note
+  // as conceptGraph: descriptions are text-bearing, but the model screen never loads them into a session,
+  // so no taint seam (mirror subjectOverview). Feeding these into a session would need a taint seam keyed
+  // on the misconceptions' birth_session.
+  listMisconceptions(track: string): { label: string; description: string }[] {
+    return this.db
+      .query<{ label: string; description: string }, [string]>(
+        "SELECT label, description FROM misconceptions WHERE track_id = ? ORDER BY label",
+      )
+      .all(track);
   }
 
   // Record-shaped struggle (v0.2; doc 6 §4: "the Registrar derives record-shaped struggle —
