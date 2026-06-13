@@ -114,7 +114,10 @@ export const TUTORING_TOOLS: TutoringTool[] = [
   tool({
     method: "mount",
     description:
-      "Mount an Artifact (Prefab or Scene) on the Canvas at a placement — this is what the learner actually sees. Once you have mounted the thing for them to read and attempt, your turn is done: stop and let them engage. Do not keep mounting more widgets in the same turn.",
+      "Mount an Artifact on the Canvas — what the learner sees. Two kinds matter. A `scene` is a PASSIVE display (boxes, styled text, annotated code, tables — read-only; nothing to answer). A `prefab` is an INTERACTIVE widget the learner acts on. To make the learner ANSWER, you MUST mount a prefab — a scene that says 'choose an answer' shows no options, so nothing is selectable. Interactive prefabs and their props: " +
+      'quiz → {kind:"prefab",name:"quiz",props:{item,activity,prompt,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}],mode:{format:"mcq",options:["…","…"],answerIndex:0}}} (use mode:{format:"short"} for a typed answer); ' +
+      'flashcard → {kind:"prefab",name:"flashcard",props:{item,activity,front,back,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}]}}. ' +
+      "hints MUST be the full 3-level ladder (levels 1,2,3) — reuse the exact id, activity, prompt, options AND hints you gave the Item in propose. Once the learner has something to attempt, your turn is done: stop.",
     params: z.object({ handle: z.string(), artifact: MountArtifact, placement: Placement }),
     toMove: (a) => move("mount", { ...a }),
   }),

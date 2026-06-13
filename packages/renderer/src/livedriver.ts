@@ -115,11 +115,11 @@ export class LiveDriver {
       // mount carries base (-1) or no step, so a normal live mount stays at base.
       const { renderable } = this.shell.mountScene(op.artifact.scene, gate, op.step, op.placement);
       this.mounted.set(op.handle, renderable);
-      // A Scene walkthrough is interactive (next/prev, gate affordances), so a keyboard learner can
-      // drive it the moment it lands — focus it (F-FOCUS). opentui 0.4.1 has no Tab traversal, so the
-      // driver hands focus to the freshest interactive mount; the host's Tab cycles it back to the footer.
+      // A Scene walkthrough is interactive (next/prev, gate affordances). Track it as the Tab target
+      // (F-FOCUS) so the host's Tab hands focus to it — but do NOT steal focus on mount. The footer
+      // input stays the default text target (the learner types to the tutor; Tab drives a widget).
+      // Auto-focusing on mount is what made the footer un-typeable until the learner clicked it.
       this.activeInteractive = renderable;
-      this.shell.focus(renderable.id);
       return;
     }
     // A Generated Component (M5; v0.3 prereqs §2): the daemon already cleared the mount at Dispatch (the
@@ -148,12 +148,12 @@ export class LiveDriver {
     const resolved = resolveArtifact(op.artifact);
     const { renderable } = resolved.mountOn(this.shell, op.placement);
     this.mounted.set(op.handle, renderable);
-    // Focus the most-recently-mounted INTERACTIVE artifact so a keyboard learner can answer it without
-    // a mouse click (F-FOCUS) — opentui 0.4.1 autofocuses only on mouse-click. A passive display
-    // (markdown, the status bar, a run-output card, a Floor) never steals focus from a live widget.
+    // Track the most-recently-mounted INTERACTIVE artifact as the Tab target (F-FOCUS), but do NOT
+    // steal focus on mount: the footer input is the default text target so the learner can always type
+    // to the tutor; Tab hands focus to the live widget to answer it. (A passive display — markdown, the
+    // status bar, a run-output card, a Floor — never becomes the Tab target.)
     if (resolved.interactive) {
       this.activeInteractive = renderable;
-      this.shell.focus(renderable.id);
     }
   }
 
@@ -223,8 +223,8 @@ export class LiveDriver {
     // runs admission. A Generated Component is interactive by nature — focus it so a keyboard learner
     // can drive it (F-FOCUS), unless it floored.
     if (host.isFloored()) return;
+    // Track as the Tab target, but keep the footer the default focus (see applyMount — no focus steal).
     this.activeInteractive = renderable;
-    this.shell.focus(renderable.id);
     this.client
       .call({ method: "recordComponentMount", params: { id } })
       .catch((e) => process.stderr.write(`recordComponentMount failed for ${id}: ${String(e)}\n`));

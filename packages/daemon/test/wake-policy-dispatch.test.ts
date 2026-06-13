@@ -225,4 +225,53 @@ describe("struggle composition flows into pushed Digests", () => {
     expect(got).toHaveLength(1);
     expect(got[0]?.struggle?.wrongStreaks).toEqual([{ item: "i", streak: 2 }]);
   });
+
+  test("a learner's quiz answer (renderer record) wakes the agent; the agent's own record does not", () => {
+    const d = new Dispatch(openDb(":memory:"));
+    const call = setupSession(d);
+    call(
+      "propose",
+      {
+        proposal: {
+          id: "i",
+          graderType: "deterministic",
+          prompt: "Which?",
+          body: MCQ,
+          hints: HINTS,
+          artifactRef: REF,
+          conceptLinks: ["c1"],
+          activityId: "a1",
+        },
+        session: "s",
+      },
+      2000,
+    );
+    const attempt = (correct: boolean) => ({
+      kind: "attempted" as const,
+      item: "i",
+      activity: "a1",
+      response: "x",
+      outcome: { adapter: "deterministic" as const, correct },
+      hintsUsed: 0,
+      context: "lesson" as const,
+    });
+    const got: Digest[] = [];
+    d.subscribe("s", (dg) => got.push(dg));
+    // The AGENT recording an attempt must NOT wake itself (it has a `record` tool) — no quiz_answered.
+    call("record", { signal: attempt(true), session: "s" }, 2100, "agent");
+    // The LEARNER answering an interactive quiz (renderer caller) emits a coalesced quiz_answered…
+    call("record", { signal: attempt(false), session: "s" }, 2200, "renderer");
+    // …flushed when the learner then types (immediate wake). Exactly one quiz_answered rides through:
+    // the renderer answer, never the agent's own record.
+    call(
+      "emitEvent",
+      { event: { kind: "learner_message", atMs: 3000, text: "why?" } },
+      3000,
+      "renderer",
+    );
+    const answered = got
+      .flatMap((dg) => dg.summaries)
+      .filter((s) => s.startsWith("quiz i answered"));
+    expect(answered).toEqual(["quiz i answered incorrectly"]);
+  });
 });

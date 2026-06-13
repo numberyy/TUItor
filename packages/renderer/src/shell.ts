@@ -2,11 +2,14 @@ import {
   BoxRenderable,
   type CliRenderer,
   decodePasteBytes,
+  fg,
   InputRenderable,
   InputRenderableEvents,
   type PasteEvent,
   type Renderable,
   ScrollBoxRenderable,
+  type StyledText,
+  TextRenderable,
 } from "@opentui/core";
 import type { Manifest } from "@tuitor/schemas";
 import { Placement, type Scene } from "@tuitor/schemas";
@@ -359,9 +362,26 @@ export class Shell {
     const trimmed = text.trim();
     if (trimmed.length === 0) return;
     if (this.input) this.input.value = "";
+    // Echo the learner's message into the transcript so the conversation is visible from their side.
+    // The agent's prose mounts as a markdown card (main.ts); without this the learner's own turns
+    // never appeared on screen — the chat looked one-sided.
+    this.appendLearnerLine(trimmed);
     void this.client.call({
       method: "emitEvent",
       params: { event: { kind: "learner_message", atMs, text: trimmed } },
     });
+  }
+
+  // Append the learner's own message to the transcript floor as a chat line ("you › …"). A plain
+  // TextRenderable in the scrolling transcript, styled via the theme — not a daemon mount, so it
+  // carries no handle and never round-trips; it is the local echo of what the learner just sent.
+  private appendLearnerLine(text: string): void {
+    const line = new TextRenderable(this.renderer, {
+      wrapMode: "word",
+      width: "100%",
+      flexShrink: 0,
+      content: { chunks: [fg(theme.accent)("you › "), fg(theme.text)(text)] } as StyledText,
+    });
+    this.transcript.add(line);
   }
 }

@@ -1509,6 +1509,25 @@ export class Dispatch {
           if (sink) this.pendingPushes.push(() => sink(op));
         }
       }
+      // A deterministic-graded attempt the LEARNER just made (a renderer-caller record from an
+      // interactive quiz/flashcard prefab) is answered the instant it lands, so emit a quiz_answered
+      // event: the agent wakes (coalesced) on the learner's answer instead of only on a typed message
+      // or the idle tick. Without this the `record` only updated memory and the quiz_answered wake
+      // economy had no producer (the agent never learned the learner responded). Gated to the renderer
+      // caller so the agent's OWN records (it has a `record` tool) never wake it in a loop. A judge-
+      // graded attempt defers correctness, so it emits nothing here (its grade rides grade-on-reconnect).
+      // Staged like emitEvent — the digest push flushes only after the transaction commits.
+      if (req.method === "record" && session && req.caller === "renderer") {
+        const sig = (p.data as { signal: Signal }).signal;
+        if (sig.kind === "attempted" && sig.outcome.adapter === "deterministic") {
+          this.ingestEvent(session, {
+            kind: "quiz_answered",
+            atMs: this.now,
+            item: sig.item,
+            correct: sig.outcome.correct,
+          });
+        }
+      }
     }
     return result.ok
       ? okResponse(req, result.value)

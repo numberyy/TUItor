@@ -385,22 +385,41 @@ test("a mount op carrying a step folds the Scene to that step on mount (F-STEP)"
   }
 });
 
-// F-FOCUS: the live driver focuses the most-recently-mounted INTERACTIVE artifact, so a keyboard
-// learner can answer a quiz WITHOUT a manual focus / mouse click (opentui 0.4.1 autofocuses on
-// mouse-click only). The proof: mount a quiz through the driver, send arrow+enter through the
-// renderer's keyInput (which routes to the FOCUSED renderable — never manually focused here), and
-// assert the attempt Signal fired. Mutation-check: drop the `this.shell.focus(renderable.id)` in
-// applyMount and this goes RED (no widget holds focus, so the keypress reaches nothing → no record).
-test("a mounted interactive prefab is focused, so a keypress answers it without a manual focus (F-FOCUS)", async () => {
-  const { driver, client, renderOnce, mockInput, dispose } = await liveShell();
+// F-FOCUS: the live driver tracks the most-recently-mounted INTERACTIVE artifact as the host's Tab
+// target, but does NOT steal focus on mount — the footer input is the default text target so the
+// learner can always type to the tutor; the host's Tab hands focus to the widget to answer it. The
+// proof: mount a quiz, confirm it is the active() Tab target, focus it (as the host's Tab does), then
+// arrow+enter answers it.
+test("a mounted interactive prefab is the Tab target and answers once focused (F-FOCUS)", async () => {
+  const { shell, driver, client, renderOnce, mockInput, dispose } = await liveShell();
   try {
     driver.apply(QUIZ_OP); // a quiz mount — interactive
     await renderOnce();
-    // NO manual .focus() — the driver must have focused the quiz. Drive the renderer's real key path.
+    const widget = driver.active();
+    expect(widget).toBeDefined(); // it is the Tab target the host cycles to…
+    if (widget) shell.focus(widget.id); // …and the host's Tab hands focus to it
     mockInput.pressArrow("down"); // select index 1 ("moved", the answer)
     mockInput.pressEnter(); // submit
     await settle();
-    expect(client.count("record")).toBe(1); // the attempt reached Dispatch — the quiz had focus
+    expect(client.count("record")).toBe(1); // the attempt reached Dispatch once the widget had focus
+  } finally {
+    dispose();
+  }
+});
+
+// The fix for the "double-click to type" bug: a mounted interactive prefab must NOT auto-steal focus,
+// so the footer input stays the default text target. The proof: WITHOUT a focus handoff, arrow+enter
+// does not answer the quiz (no record). Mutation-check: re-add a `this.shell.focus(renderable.id)` in
+// applyMount and this goes RED (the quiz would grab focus and the keypress would answer it).
+test("a mounted interactive prefab does NOT auto-steal focus (footer stays typeable)", async () => {
+  const { driver, client, renderOnce, mockInput, dispose } = await liveShell();
+  try {
+    driver.apply(QUIZ_OP); // interactive, but the driver must not focus it on mount
+    await renderOnce();
+    mockInput.pressArrow("down"); // no focus handoff → reaches nothing
+    mockInput.pressEnter();
+    await settle();
+    expect(client.count("record")).toBe(0); // the footer/default kept focus; the quiz was not answered
   } finally {
     dispose();
   }

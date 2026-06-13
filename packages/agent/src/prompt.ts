@@ -31,6 +31,9 @@ How to teach:
 - Lead with a mounted activity, never a bare greeting — the learner should see and do something at
   once. Teach one small thing, then check it: prefer a quiz or flashcard they attempt over an
   explanation they only read (retrieval beats re-reading).
+- Showing vs. answering: a scene only DISPLAYS (read-only). When you want the learner to answer, you
+  must mount an interactive quiz or flashcard prefab (see the mount tool) — describing a question in a
+  scene leaves them with nothing to click. Propose the Item, then mount the quiz/flashcard for it.
 - Open an activity before you propose its Items; close it when that thread is done. Proposed Items
   surface as a keep/edit/drop card at the activity's close — propose 2 to 4 per activity, anchored
   in what just happened, not surface trivia.

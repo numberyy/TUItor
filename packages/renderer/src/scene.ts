@@ -294,7 +294,7 @@ export class SceneRenderable extends BoxRenderable {
       this.body.destroyRecursively();
     }
     try {
-      this.body = renderNode(this.ctx, root);
+      this.body = renderRootBody(this.ctx, root);
       this.title = titleFor(root);
     } catch {
       this.body = outlineBody(this.ctx, { ...this.scene, root }, this.currentStep);
@@ -327,6 +327,22 @@ function renderNode(ctx: RenderContext, node: SceneNode): Renderable {
 
 function titleFor(node: SceneNode): string {
   return node.type === "box" ? (node.title ?? "box") : node.type;
+}
+
+// The Scene's root body. The SceneRenderable chrome already draws the border + title for the root,
+// so rendering a box root through renderBox again would double the frame and heading — the box-in-a-
+// box with the same title the learner saw. A box root is therefore rendered as its bare children laid
+// out in the root's own direction/gap (the chrome IS the box); any non-box root renders normally.
+function renderRootBody(ctx: RenderContext, root: SceneNode): Renderable {
+  if (root.type !== "box") return renderNode(ctx, root);
+  const body = new BoxRenderable(ctx, {
+    id: `box-${root.id}`,
+    flexDirection: root.direction === "row" ? "row" : "column",
+    gap: root.gap ?? 0,
+    width: "100%",
+  });
+  for (const child of root.children) body.add(renderNode(ctx, child));
+  return body;
 }
 
 function renderBox(ctx: RenderContext, node: BoxNode): BoxRenderable {

@@ -22,14 +22,14 @@ exports[`node golden frames text node — styled spans by theme role + emphasis 
 
 exports[`node golden frames box node — nested flex with title and border 1`] = `
 "┌─Ownership────────────────────────────────────────────────┐
-│ ┌─Ownership────────────────────────────────────────────┐ │
-│ │the owner holds the value                             │ │
-│ │                                                      │ │
-│ │┌────────────────────────────────────────────────────┐│ │
-│ ││left  right                                         ││ │
-│ │└────────────────────────────────────────────────────┘│ │
+│ the owner holds the value                                │
+│                                                          │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │left  right                                           │ │
 │ └──────────────────────────────────────────────────────┘ │
 └──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
                                                             
                                                             
                                                             

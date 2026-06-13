@@ -92,6 +92,14 @@ const SCRIPT = [
     ],
   },
   {
+    // The learner answering the mounted quiz (a renderer-caller record) now wakes the agent with a
+    // coalesced quiz_answered burst (mechanical_burst) — the answer-wake the daemon emits. The agent
+    // simply acknowledges it (no move); consuming this step without a ScriptError proves the answer
+    // reached it. Without this step the script would diverge on the burst that precedes "got it".
+    match: { reason: "mechanical_burst", summaryIncludes: ["answered correctly"] },
+    moves: [],
+  },
+  {
     match: { reason: "learner_message", summaryIncludes: ["got it"] },
     moves: [
       {
@@ -221,18 +229,19 @@ test("a scripted-agent live session: seed wakes the agent, the quiz push renders
     const screen = (grid?.rows ?? []).map((row) => row.map((c) => c.char).join("")).join("\n");
     expect(screen).toContain(QUIZ_PROPS.prompt);
 
-    // F-FOCUS: when the quiz mounts the live driver focuses it (the freshest interactive artifact), so
-    // the footer input no longer holds focus — a keyboard learner can answer the quiz directly.
+    // F-FOCUS: the footer input is the DEFAULT text target — when the quiz mounts it does NOT steal
+    // focus, so a keyboard learner can always type to the tutor (the fix for the "double-click to type"
+    // bug; the live driver only tracks the quiz as the Tab target).
+    expect(live.shell.input?.focused).toBe(true);
+    // Tab hands focus to the live widget (the quiz) so the learner can answer it (opentui 0.4.1 has no
+    // Tab traversal — live.ts drives it). The live key handler is on the renderer's keyInput.
+    setup.mockInput.pressTab();
+    await setup.renderOnce();
     expect(live.shell.input?.focused).toBe(false);
-    // Tab cycles focus back to the footer input (opentui 0.4.1 has no Tab traversal — live.ts drives
-    // it). The live key handler is on the renderer's keyInput; drive it through the mock.
+    // Tab again cycles focus back to the footer input (the default text target).
     setup.mockInput.pressTab();
     await setup.renderOnce();
     expect(live.shell.input?.focused).toBe(true);
-    // Tab again hands focus back to the live widget (the quiz), so the learner can answer it.
-    setup.mockInput.pressTab();
-    await setup.renderOnce();
-    expect(live.shell.input?.focused).toBe(false);
 
     // The learner attempts the quiz: submit the (correct) MCQ choice. The quiz prefab is the second
     // child mounted on the transcript; drive its key handler directly (selection defaults to index 0,
