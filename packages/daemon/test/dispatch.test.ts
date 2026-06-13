@@ -558,3 +558,26 @@ describe("Playback replay (timed feed for UI iteration, step 5)", () => {
 test("the Registrar is exported from the package barrel", () => {
   expect(typeof Registrar).toBe("function");
 });
+
+describe("upsertConcept resolves the Track from the session when none is given (live-tutor path)", () => {
+  test("a Concept upserted with no `track` attaches to the session's Track", () => {
+    const { db, d } = mk();
+    const S = "s1";
+    const ctx = (m: string, p: unknown, t: number, id: string) => d.handle(req(m, p, t, id, S));
+    ctx("openTrack", { id: "t", topic: "Rust", session: S }, 1000, "0");
+    ctx("openSession", { id: S, track: "t" }, 1001, "1");
+    // The live tutor never names the Track slug (it cannot know it); omitting `track` must resolve
+    // it from the session, not fail the FK with an invented id.
+    const r = ctx(
+      "upsertConcept",
+      { id: "c", label: "Ownership", prereqs: [], session: S },
+      1002,
+      "2",
+    );
+    expect(r.result.outcome).toBe("ok");
+    const row = db
+      .query<{ track_id: string }, [string]>("SELECT track_id FROM concepts WHERE id = ?")
+      .get("c");
+    expect(row?.track_id).toBe("t");
+  });
+});

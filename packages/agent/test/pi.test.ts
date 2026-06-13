@@ -25,6 +25,7 @@ import {
   compact,
   createPiSession,
   ensureContextFits,
+  inTurnToolTail,
 } from "../src/index";
 
 // The pi adapter tests, driven by pi 0.79.1's *faux provider* — a fake model that returns scripted
@@ -454,5 +455,34 @@ describe("wake-loop — tutor turns accumulate into the conversation", () => {
     accumulateTutorTurn(conversation, session.getLastAssistantText());
     expect(conversation.at(-1)).toEqual({ kind: "tutor", text: "here is the lesson" });
     session.dispose();
+  });
+});
+
+describe("inTurnToolTail — the current wake's tool calls/results ride along so the model sees its own progress", () => {
+  // The context hook fires on every step of the agentic loop and returns the assembled context.
+  // Without the in-turn tool tail the model never sees the moves it already made this wake and
+  // loops forever (re-issuing the same call). Only the CURRENT wake's tail is carried — earlier
+  // wakes stay summarized by their Digests (ADR-0011), so the cached prefix never grows with raw logs.
+  type Msg = Parameters<typeof inTurnToolTail>[0][number];
+  const m = (role: string): Msg => ({ role, content: [] }) as unknown as Msg;
+
+  test("returns the messages after the last user (Digest) prompt — the current turn's tool tail", () => {
+    const msgs = [
+      m("user"), // an earlier wake's digest
+      m("assistant"),
+      m("toolResult"),
+      m("user"), // THIS wake's digest
+      m("assistant"), // openActivity call
+      m("toolResult"),
+    ] as Parameters<typeof inTurnToolTail>[0];
+    expect(inTurnToolTail(msgs).map((x) => (x as { role: string }).role)).toEqual([
+      "assistant",
+      "toolResult",
+    ]);
+  });
+
+  test("is empty on the first LLM call of a wake (no tool calls yet)", () => {
+    const msgs = [m("user")] as Parameters<typeof inTurnToolTail>[0];
+    expect(inTurnToolTail(msgs)).toEqual([]);
   });
 });

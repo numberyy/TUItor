@@ -83,6 +83,18 @@ function liveDeps(now: () => number = Date.now): FlowDeps {
 // initial learner_message that wakes the agent immediately (doc 6 §4) so a fresh `learn` opens with
 // the topic; resume omits it (warm restores the canvas via late-attach, cold's recap is the daemon's).
 // On teardown the renderer closes; the daemon keeps running and the agent stops on session close.
+// Screen mode for a live session. Default is alternate-screen: the whole tutoring UI (transcript,
+// mounted lesson widgets, input, status footer) lives in one managed buffer, which is the robust
+// mode for a widget-rich TUI — mounted scenes render in the viewport instead of being squeezed into
+// the pinned footer region. Opt into split-footer (real terminal scrollback above a thin pinned
+// footer) with TUITOR_SCREEN_MODE=split-footer; it suits a chat-only flow but does not lay out tall
+// mounted widgets well yet.
+function screenModeFromEnv(
+  env: Record<string, string | undefined>,
+): "alternate-screen" | "split-footer" {
+  return env.TUITOR_SCREEN_MODE === "split-footer" ? "split-footer" : "alternate-screen";
+}
+
 async function runLiveSession(
   conn: Conn,
   session: string,
@@ -119,7 +131,7 @@ export async function runLearn(
   await learn(caller, topic, { ...deps, sessionId: () => session });
   // Seed the agent with the topic so a fresh lesson opens on it (the simpler honest path of design
   // §4: an initial learner_message, immediate-wake, over carrying the topic on the session).
-  await runLiveSession(conn, session, `Teach me ${topic}`);
+  await runLiveSession(conn, session, `Teach me ${topic}`, { mode: screenModeFromEnv(env) });
   disconnect(conn);
 }
 
@@ -139,7 +151,7 @@ export async function runResume(
   // Resume the live session on the Session the daemon decided (warm re-attaches the same Session;
   // cold opened a fresh one inside the route — both carry it as `plan.session`). Warm's canvas comes
   // back via the late-attach snapshot; cold's recap is seeded daemon-side, so resume seeds no message.
-  await runLiveSession(conn, plan.session, undefined);
+  await runLiveSession(conn, plan.session, undefined, { mode: screenModeFromEnv(env) });
   disconnect(conn);
 }
 

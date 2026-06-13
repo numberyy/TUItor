@@ -541,3 +541,35 @@ describe("Deletion cascades are real (roadmap/01: forget is a DELETE, not a tomb
     }
   });
 });
+
+describe("openActivity is idempotent and refuses a reused id (no raw UNIQUE error leaks to a caller)", () => {
+  test("re-opening the already-open activity is an idempotent ok, never a thrown UNIQUE error", () => {
+    const { reg } = setup();
+    expect(reg.openActivity("a1", "sess", "quiz").ok).toBe(true);
+    // A model (or any caller) that re-issues the same openActivity must be steered, not trapped by a
+    // raw SQLite UNIQUE error surfacing as an unrecoverable "internal error" it then retries forever.
+    expect(reg.openActivity("a1", "sess", "quiz").ok).toBe(true);
+  });
+
+  test("opening a fresh id while one is open closes the first and opens the second", () => {
+    const { reg, db } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    expect(reg.openActivity("a2", "sess", "quiz").ok).toBe(true);
+    const open = db
+      .query<{ id: string }, []>("SELECT id FROM activities WHERE closed_ms IS NULL")
+      .all();
+    expect(open.map((r) => r.id)).toEqual(["a2"]);
+  });
+
+  test("reusing a CLOSED activity id is a clean Refusal naming the alternative, not an internal error", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    reg.openActivity("a2", "sess", "quiz"); // closes a1
+    const res = reg.openActivity("a1", "sess", "quiz"); // a1 exists but is now closed
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.refusal.refused).toBe("openActivity");
+      expect(res.refusal.permitted[0]?.method).toBe("openActivity");
+    }
+  });
+});

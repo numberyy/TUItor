@@ -387,7 +387,7 @@ const ROUTES = {
       kind: z.string(),
       episode: z.string().optional(),
     }),
-    handle: ({ reg }, p) => ok(reg.openActivity(p.id, p.session, p.kind, p.episode)),
+    handle: ({ reg }, p) => reg.openActivity(p.id, p.session, p.kind, p.episode),
   }),
   closeActivity: route({
     params: z.object({ id: z.string() }),
@@ -397,11 +397,23 @@ const ROUTES = {
     params: z.object({
       id: z.string(),
       label: z.string(),
-      track: z.string(),
+      // Optional: a Concept authored mid-session belongs to the session's own Track, so the tutor
+      // need not (and cannot reliably) name the Track slug — it is resolved from the session here.
+      // The CLI's syllabus path still passes `track` explicitly; that wins when present.
+      track: z.string().optional(),
       prereqs: z.array(z.string()),
       session: z.string(),
     }),
-    handle: ({ reg }, p) => reg.upsertConcept(p.id, p.label, p.track, p.prereqs, p.session, false),
+    handle: ({ reg }, p) => {
+      const track = p.track ?? reg.trackOfSession(p.session);
+      if (!track) {
+        return refuseResult(
+          "upsertConcept",
+          `session ${p.session} has no Track to attach the Concept to`,
+        );
+      }
+      return reg.upsertConcept(p.id, p.label, track, p.prereqs, p.session, false);
+    },
   }),
   propose: route({
     params: z.object({ proposal: ItemProposalSchema, session: z.string() }),

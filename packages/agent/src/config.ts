@@ -23,11 +23,12 @@ export const CODEX_PROVIDER = "openai-codex";
 // under the API-key `openai` provider, not this OAuth one. Override with TUITOR_AGENT_MODEL.
 export const DEFAULT_CODEX_MODEL = "gpt-5.5";
 
-// Reasoning effort (pi's "thinking level") for reasoning-capable models. The tutor runs at `high`
-// by default — the pedagogy work (composing scenes, judging struggle, choosing the next move) wants
-// depth over latency. pi clamps it to the model's supported levels and maps it to the provider's
-// reasoning-effort param (gpt-5.x → OpenAI reasoning effort). Override via TUITOR_AGENT_REASONING_EFFORT.
-export const DEFAULT_REASONING_EFFORT = "high";
+// Reasoning effort (pi's "thinking level") for reasoning-capable models. Default `low` keeps the
+// first teaching turn fast during development/dogfooding; the pedagogy work (composing scenes,
+// judging struggle, choosing the next move) can be raised to `high` for depth over latency via
+// TUITOR_AGENT_REASONING_EFFORT. pi clamps it to the model's supported levels and maps it to the
+// provider's reasoning-effort param (gpt-5.x → OpenAI reasoning effort).
+export const DEFAULT_REASONING_EFFORT = "low";
 const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high"] as const;
 
 // The fixed-rubric judge model (v0.2; prerequisites §3). A haiku-class model — the judge grades

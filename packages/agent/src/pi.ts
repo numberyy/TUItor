@@ -1,5 +1,6 @@
 import {
   AuthStorage,
+  type ContextEvent,
   type CreateAgentSessionResult,
   createAgentSession,
   DefaultResourceLoader,
@@ -139,11 +140,31 @@ export function tutorContextExtension(
   budgetTokens: number,
 ): (pi: ExtensionAPI) => void {
   return (pi) => {
-    pi.on("context", () => {
+    pi.on("context", (event) => {
       const { messages } = assemble(frozen, conversation, budgetTokens);
-      return { messages: messages.map(toPiMessage) };
+      // Carry the CURRENT wake's tool calls + results — everything pi has accumulated in its live
+      // transcript since the last user (Digest) prompt — appended after the assembled context.
+      // Without this the model never sees its own in-turn moves (the context hook fires on every
+      // step of the agentic loop and otherwise returns the same static array each time), so it
+      // cannot tell it already opened an activity and loops forever re-issuing the same call. The
+      // tool messages are pi's own AgentMessages, returned verbatim so tool-call/result ids stay
+      // linked for the provider. Cross-turn memory stays the Digests (ADR-0011) — earlier wakes'
+      // tool logs are deliberately NOT carried, so the cached prefix never grows with raw tool
+      // history; only the in-flight turn's tail rides along.
+      return { messages: [...messages.map(toPiMessage), ...inTurnToolTail(event.messages)] };
     });
   };
+}
+
+// The trailing messages in pi's live transcript after the last user (Digest) prompt: the assistant
+// tool-call + tool-result messages of the in-flight wake. Empty on the first LLM call of a wake (no
+// tool calls yet). Returned as pi's own AgentMessages so the provider keeps tool ids linked.
+export function inTurnToolTail(messages: ContextEvent["messages"]): ContextEvent["messages"] {
+  let lastUser = -1;
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?.role === "user") lastUser = i;
+  }
+  return messages.slice(lastUser + 1);
 }
 
 // The loud budget guard for the live path. pi *swallows* errors thrown inside its `context` hook

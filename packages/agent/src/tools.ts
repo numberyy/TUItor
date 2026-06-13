@@ -82,8 +82,9 @@ const ItemProposal = z.object({
 export const TUTORING_TOOLS: TutoringTool[] = [
   tool({
     method: "openActivity",
-    description: "Open a teaching activity; its proposed Items surface for ratify at its close.",
-    params: z.object({ id: z.string(), kind: z.string(), episode: z.string().optional() }),
+    description:
+      "Open ONE teaching activity (a short id + a kind like 'lesson' or 'quiz') for the move you are about to make, then mount into it. Open at most one per turn — you never need an activity merely to think, and you must not pre-open a series of them. Its proposed Items surface for ratify at its close. The episode is the session's own — you do not name it.",
+    params: z.object({ id: z.string(), kind: z.string() }),
     toMove: (a) => move("openActivity", { ...a }),
   }),
   tool({
@@ -94,11 +95,11 @@ export const TUTORING_TOOLS: TutoringTool[] = [
   }),
   tool({
     method: "upsertConcept",
-    description: "Create or update a Concept node and its prerequisite edges (DAG-enforced).",
+    description:
+      "Create or update a Concept node and its prerequisite edges (DAG-enforced). The Concept attaches to the current lesson's Track automatically; prereqs name other Concept ids.",
     params: z.object({
       id: z.string(),
       label: z.string(),
-      track: z.string(),
       prereqs: z.array(z.string()),
     }),
     toMove: (a) => move("upsertConcept", { ...a }),
@@ -112,7 +113,8 @@ export const TUTORING_TOOLS: TutoringTool[] = [
   }),
   tool({
     method: "mount",
-    description: "Mount an Artifact (Prefab or Scene) on the Canvas at a placement.",
+    description:
+      "Mount an Artifact (Prefab or Scene) on the Canvas at a placement — this is what the learner actually sees. Once you have mounted the thing for them to read and attempt, your turn is done: stop and let them engage. Do not keep mounting more widgets in the same turn.",
     params: z.object({ handle: z.string(), artifact: MountArtifact, placement: Placement }),
     toMove: (a) => move("mount", { ...a }),
   }),

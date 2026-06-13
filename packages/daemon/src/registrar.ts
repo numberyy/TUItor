@@ -259,8 +259,24 @@ export class Registrar {
 
   // Opening a new Activity auto-closes the previous open one in the session (no orphans). The
   // Activity belongs to the session's Episode (CONTEXT) — defaulted here so Items proposed in it
-  // anchor to a real Episode without the caller having to thread an episode id.
-  openActivity(id: string, session: string, kind: string, episode?: string): void {
+  // anchor to a real Episode without the caller having to thread an episode id. A re-open of the
+  // activity that is already open is an idempotent no-op (a model that re-issues openActivity is
+  // steered, not trapped — never a raw UNIQUE-constraint exception leaking back as "internal
+  // error"); a collision with an already-used id is a clean Refusal naming the alternative.
+  openActivity(id: string, session: string, kind: string, episode?: string): Result<void> {
+    const existing = this.db
+      .query<{ session_id: string; closed_ms: number | null }, [string]>(
+        "SELECT session_id, closed_ms FROM activities WHERE id = ?",
+      )
+      .get(id);
+    if (existing) {
+      if (existing.session_id === session && existing.closed_ms === null) return ok(undefined);
+      return refuse(
+        "openActivity",
+        `activity id ${id} is already in use; open a new activity with a fresh id, or mount into / close the current one`,
+        [{ method: "openActivity", description: "open with a new, unused activity id" }],
+      );
+    }
     this.db.transaction(() => {
       const prev = this.db
         .query<{ id: string }, [string]>(
@@ -274,6 +290,7 @@ export class Registrar {
         )
         .run(id, session, episode ?? this.episodeOf(session), kind, this.clock());
     })();
+    return ok(undefined);
   }
 
   closeActivity(id: string): void {

@@ -73,6 +73,7 @@ export {
   buildTutoringToolDefs,
   createPiSession,
   type EmitMove,
+  inTurnToolTail,
   type PiSessionDeps,
   type TurnUsage,
   tutorContextExtension,
