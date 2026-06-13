@@ -12,30 +12,31 @@
     },
     "packages/agent": {
       "name": "@tuitor/agent",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "tuitor-judge": "./src/judge.ts",
       },
       "dependencies": {
         "@anthropic-ai/sdk": "0.91.1",
+        "@earendil-works/pi-ai": "0.79.1",
         "@earendil-works/pi-coding-agent": "0.79.1",
         "@tuitor/schemas": "workspace:*",
         "typebox": "1.1.38",
         "zod": "4.4.3",
       },
       "devDependencies": {
-        "@earendil-works/pi-ai": "0.79.1",
         "@tuitor/daemon": "workspace:*",
       },
     },
     "packages/cli": {
       "name": "@tuitor/cli",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "tuitor": "./src/index.ts",
       },
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.29.0",
+        "@tuitor/agent": "workspace:*",
         "@tuitor/daemon": "workspace:*",
         "@tuitor/schemas": "workspace:*",
         "zod": "4.4.3",
@@ -43,7 +44,7 @@
     },
     "packages/daemon": {
       "name": "@tuitor/daemon",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "tuitord": "./src/main.ts",
       },
@@ -57,7 +58,7 @@
     },
     "packages/renderer": {
       "name": "@tuitor/renderer",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "@opentui/core": "0.4.1",
         "@tuitor/daemon": "workspace:*",
@@ -66,7 +67,7 @@
     },
     "packages/schemas": {
       "name": "@tuitor/schemas",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "zod": "4.4.3",
       },

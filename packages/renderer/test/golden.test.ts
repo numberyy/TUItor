@@ -172,7 +172,7 @@ goldenSuite("editor-blank", editorPrefab, {
   shape: "fill_in_blank" as const,
   source: "const n = 2 + 3;",
   language: "js" as const,
-  region: [12, 13] as [number, number],
+  region: { start: 12, end: 13 },
 });
 
 goldenSuite("output", outputPrefab, {

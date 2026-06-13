@@ -13,6 +13,23 @@ import { z } from "zod";
 export const DEFAULT_MODEL = "claude-sonnet-4-5";
 export const DEFAULT_PROVIDER = "anthropic";
 
+// The OpenAI Codex provider id (pi's built-in `openai-codex`, served over the ChatGPT backend).
+// Selected via TUITOR_AGENT_PROVIDER=openai-codex; auth is OAuth via AuthStorage (a `tuitor login`
+// credential), not an API-key env var — so this provider is absent from API_KEY_ENV by design.
+export const CODEX_PROVIDER = "openai-codex";
+
+// The default Codex model: `gpt-5.5` (the strongest id pi 0.79.1's OAuth `openai-codex` provider
+// registers — alongside `gpt-5.3-codex-spark`, `gpt-5.4`, `gpt-5.4-mini`). The gpt-5.1 ids live only
+// under the API-key `openai` provider, not this OAuth one. Override with TUITOR_AGENT_MODEL.
+export const DEFAULT_CODEX_MODEL = "gpt-5.5";
+
+// Reasoning effort (pi's "thinking level") for reasoning-capable models. The tutor runs at `high`
+// by default — the pedagogy work (composing scenes, judging struggle, choosing the next move) wants
+// depth over latency. pi clamps it to the model's supported levels and maps it to the provider's
+// reasoning-effort param (gpt-5.x → OpenAI reasoning effort). Override via TUITOR_AGENT_REASONING_EFFORT.
+export const DEFAULT_REASONING_EFFORT = "high";
+const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high"] as const;
+
 // The fixed-rubric judge model (v0.2; prerequisites §3). A haiku-class model — the judge grades
 // against a pre-authored rubric, a cheaper task than tutoring, and the confidence floor catches its
 // uncertainty (a guessing judge defers to the learner, never corrupts scheduling). Side work runs
@@ -24,16 +41,40 @@ export const DEFAULT_JUDGE_MODEL = "claude-haiku-4-5-20251001";
 // never silently truncates. Documented default; env-overridable for a longer-context model.
 export const DEFAULT_CONTEXT_BUDGET = 150_000;
 
-const ProviderModelConfig = z.object({
+// How the main loop authenticates. `apiKey` providers (anthropic) read a key from the env and hand
+// it to pi in-memory; `oauth` providers (openai-codex) carry no key — pi reads a stored OAuth token
+// from AuthStorage at call time and refreshes it. The shape is discriminated so a missing
+// ANTHROPIC_API_KEY can never masquerade as a configured codex session, and so the pi adapter
+// branches on `auth` rather than sniffing the provider string. `apiKey` is present only on the
+// apiKey shape; OAuth carries no secret in this object at all (local-first).
+const ReasoningEffort = z.enum(REASONING_EFFORTS);
+export type ReasoningEffort = z.infer<typeof ReasoningEffort>;
+const ApiKeyConfig = z.object({
+  auth: z.literal("apiKey"),
   provider: z.string(),
   model: z.string(),
   apiKey: z.string(),
   contextBudget: z.number().int().positive(),
+  reasoningEffort: ReasoningEffort.optional(),
 });
+const OAuthConfig = z.object({
+  auth: z.literal("oauth"),
+  provider: z.string(),
+  model: z.string(),
+  contextBudget: z.number().int().positive(),
+  reasoningEffort: ReasoningEffort.optional(),
+});
+const ProviderModelConfig = z.discriminatedUnion("auth", [ApiKeyConfig, OAuthConfig]);
 export type ProviderModelConfig = z.infer<typeof ProviderModelConfig>;
 
-// The provider's API-key env var, by provider. Only Anthropic in v0.1's single-model loop;
-// adding a provider adds a row, never a new code path.
+// The API-key-bearing variant. The judge is always this shape (readJudgeConfig resolves a key), so
+// the Anthropic judge takes it directly and reads `apiKey` without a discriminant check.
+export type ApiKeyConfig = z.infer<typeof ApiKeyConfig>;
+
+// The provider's API-key env var, by provider. Anthropic is the v0.1 single-model loop; the
+// openai-codex provider is deliberately absent — its auth is OAuth (a `tuitor login` credential),
+// not a key — so resolveKey/judgeConfigured treat it as "no key var registered", never throwing for
+// a missing one. Adding a key-based provider adds a row; adding an OAuth one does not.
 const API_KEY_ENV: Record<string, string> = {
   anthropic: "ANTHROPIC_API_KEY",
 };
@@ -60,20 +101,47 @@ function resolveKey(env: Record<string, string | undefined>, provider: string): 
   return apiKey;
 }
 
-// Read the provider/model config for the main tutoring loop.
+// Read the provider/model config for the main tutoring loop. The Codex provider resolves WITHOUT an
+// API-key env var — its token is an OAuth credential pi reads from AuthStorage at call time (written
+// by `tuitor login`), so this returns the `oauth` shape with no secret and never throws on a missing
+// ANTHROPIC_API_KEY. Every other provider keeps the loud-at-startup key resolution.
 export function readProviderConfig(env: Record<string, string | undefined>): ProviderModelConfig {
   const provider = env.TUITOR_AGENT_PROVIDER ?? DEFAULT_PROVIDER;
-  const model = env.TUITOR_AGENT_MODEL ?? DEFAULT_MODEL;
-  const apiKey = resolveKey(env, provider);
   const budgetRaw = env.TUITOR_AGENT_CONTEXT_BUDGET;
   const contextBudget = budgetRaw ? Number.parseInt(budgetRaw, 10) : DEFAULT_CONTEXT_BUDGET;
-  return ProviderModelConfig.parse({ provider, model, apiKey, contextBudget });
+  if (provider === CODEX_PROVIDER) {
+    const model = env.TUITOR_AGENT_MODEL ?? DEFAULT_CODEX_MODEL;
+    const reasoningEffort = env.TUITOR_AGENT_REASONING_EFFORT ?? DEFAULT_REASONING_EFFORT;
+    return ProviderModelConfig.parse({
+      auth: "oauth",
+      provider,
+      model,
+      contextBudget,
+      reasoningEffort,
+    });
+  }
+  const model = env.TUITOR_AGENT_MODEL ?? DEFAULT_MODEL;
+  const apiKey = resolveKey(env, provider);
+  // Reasoning effort is opt-in for key-based providers (left unset = the model's own default; the
+  // field is then absent, not undefined); the Codex tutor loop defaults it to `high` above.
+  const reasoningEffort = env.TUITOR_AGENT_REASONING_EFFORT;
+  return ProviderModelConfig.parse({
+    auth: "apiKey",
+    provider,
+    model,
+    apiKey,
+    contextBudget,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  });
 }
 
 // Is a judge configured? The judge runs ONLY when an API key is present (prerequisites §3): tuitord
 // supervises tuitor-judge only when this returns true, so a keyless deployment never spawns it and
 // every explain-back simply defers to the learner (review never waits on a model). Reads the same
-// provider key var as the tutor — the judge is the same provider, a cheaper model.
+// provider key var as the tutor — the judge is the same provider, a cheaper model. The Codex
+// provider has no key var registered, so a codex-only deployment returns false here cleanly: nothing
+// tries to spawn the Anthropic judge (this task leaves the judge Anthropic-only; codex is the tutor
+// loop only).
 export function judgeConfigured(env: Record<string, string | undefined>): boolean {
   const provider = env.TUITOR_JUDGE_PROVIDER ?? env.TUITOR_AGENT_PROVIDER ?? DEFAULT_PROVIDER;
   const keyVar = API_KEY_ENV[provider];
@@ -84,11 +152,12 @@ export function judgeConfigured(env: Record<string, string | undefined>): boolea
 // model by default (DEFAULT_JUDGE_MODEL), env-overridable via TUITOR_JUDGE_MODEL. The context budget
 // is irrelevant to the judge (it grades one explanation per call, no append-only conversation), so
 // the tutor default is reused unchanged. Fails loud on a missing key, like the tutor config.
-export function readJudgeConfig(env: Record<string, string | undefined>): ProviderModelConfig {
+export function readJudgeConfig(env: Record<string, string | undefined>): ApiKeyConfig {
   const provider = env.TUITOR_JUDGE_PROVIDER ?? env.TUITOR_AGENT_PROVIDER ?? DEFAULT_PROVIDER;
   const model = env.TUITOR_JUDGE_MODEL ?? DEFAULT_JUDGE_MODEL;
   const apiKey = resolveKey(env, provider);
-  return ProviderModelConfig.parse({
+  return ApiKeyConfig.parse({
+    auth: "apiKey",
     provider,
     model,
     apiKey,

@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { JudgeRequest } from "@tuitor/schemas";
-import type { ProviderModelConfig } from "./config";
+import type { ApiKeyConfig } from "./config";
 import { buildJudgePrompt, type JudgePort } from "./judge-port";
 
 // The model-backed JudgePort (prerequisites §3): one Messages API call per JudgeRequest against a
@@ -12,7 +12,7 @@ import { buildJudgePrompt, type JudgePort } from "./judge-port";
 export class AnthropicJudge implements JudgePort {
   private readonly client: Anthropic;
 
-  constructor(private readonly config: ProviderModelConfig) {
+  constructor(private readonly config: ApiKeyConfig) {
     // The key is passed in-memory from env config and never written by us (local-first: the key
     // leaves the machine only as this provider call).
     this.client = new Anthropic({ apiKey: config.apiKey });

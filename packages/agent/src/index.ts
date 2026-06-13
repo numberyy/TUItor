@@ -9,6 +9,22 @@ export {
   runWakeLoop,
 } from "./client";
 export {
+  authStatus as codexAuthStatus,
+  type CodexAuthStatus,
+  codexAuthPath,
+  codexAuthStorage,
+  type DeviceCodeLogin,
+  defaultCodexHomeAuthPath,
+  importFromCodexHome,
+  logout as codexLogout,
+  mapCodexHomeCredential,
+  piDeviceCodeLogin,
+  runLogin as runCodexLogin,
+} from "./codex-auth";
+export {
+  type ApiKeyConfig,
+  CODEX_PROVIDER,
+  DEFAULT_CODEX_MODEL,
   DEFAULT_CONTEXT_BUDGET,
   DEFAULT_JUDGE_MODEL,
   DEFAULT_MODEL,

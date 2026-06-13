@@ -16,6 +16,21 @@ describe("zodToTypebox — every tutoring tool converts", () => {
       expect(() => zodToTypebox(t.params)).not.toThrow();
     });
   }
+
+  // Every advertised tool schema must be valid function-calling JSON Schema for ALL providers, not
+  // just Anthropic. OpenAI/Codex rejects positional-tuple `items` arrays (draft-04 tuples) with
+  // `invalid_function_parameters` — which silently breaks the whole agent loop on that provider.
+  // Guard against a tuple (or any array-valued `items`) sneaking back into a tool's params.
+  function hasArrayItems(node: unknown): boolean {
+    if (!node || typeof node !== "object") return false;
+    if (Array.isArray((node as { items?: unknown }).items)) return true;
+    return Object.values(node as Record<string, unknown>).some(hasArrayItems);
+  }
+  for (const t of TUTORING_TOOLS) {
+    test(`${t.method} schema is provider-portable (no positional-tuple items array)`, () => {
+      expect(hasArrayItems(zodToTypebox(t.params))).toBe(false);
+    });
+  }
 });
 
 describe("zodToTypebox — round-trips over the field kinds the tools use", () => {

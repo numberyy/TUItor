@@ -83,7 +83,7 @@ const PREDICT_BODY: ItemBody = {
 function props(
   shape: "predict_output" | "fix_this" | "fill_in_blank",
   source: string,
-  region?: [number, number],
+  region?: { start: number; end: number },
 ) {
   return {
     item: "ewi",
@@ -179,7 +179,7 @@ test("fill_in_blank: only the hole is editable; submit assembles prefix+hole+suf
   const client = new LocalDispatchClient(dispatch, "ew", clock);
   const mounted = await mountInteractive(
     editorPrefab,
-    props("fill_in_blank", "console.log(2 + 3);", [14, 15]),
+    props("fill_in_blank", "console.log(2 + 3);", { start: 14, end: 15 }),
     client,
   );
   const root = mounted.renderer.root.getRenderable("editor-ewi") as unknown as {

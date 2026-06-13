@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
+    "@tuitor/agent": "workspace:*",
     "@tuitor/daemon": "workspace:*",
     "@tuitor/schemas": "workspace:*",
     "zod": "4.4.3"

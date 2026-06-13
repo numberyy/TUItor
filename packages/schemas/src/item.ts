@@ -29,8 +29,10 @@ const ClozeBody = z.object({
 // drives and how execution grades it (plans/11 §4 code-task; doc 3 UX): predict_output runs
 // the read-only `starter` and compares the learner's predicted stdout to the actual run;
 // fix_this/fill_in_blank run the learner's edited source against `executionCheck`. For
-// fill_in_blank `region` (additive) marks the single editable hole as a [start,end] character
-// span into `starter`; absent (or for the other shapes) the whole source is editable.
+// fill_in_blank `region` (additive) marks the single editable hole as a `{start,end}` character
+// span into `starter`; absent (or for the other shapes) the whole source is editable. An object
+// (not a [start,end] tuple) so the tool schema stays valid for every provider — OpenAI-style
+// function calling rejects positional-tuple `items` arrays.
 export const CodeActivity = z.enum(["predict_output", "fix_this", "fill_in_blank"]);
 export type CodeActivity = z.infer<typeof CodeActivity>;
 const CodeTaskBody = z.object({
@@ -38,7 +40,9 @@ const CodeTaskBody = z.object({
   starter: z.string().optional(),
   executionCheck: z.string(),
   activity: CodeActivity.optional(),
-  region: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
+  region: z
+    .object({ start: z.number().int().nonnegative(), end: z.number().int().nonnegative() })
+    .optional(),
 });
 const FlashcardBody = z.object({
   format: z.literal("flashcard"),

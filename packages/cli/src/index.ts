@@ -4,6 +4,7 @@ import {
   OffloadingMetrics as OffloadingMetricsSchema,
   PROTOCOL_VERSION,
 } from "@tuitor/schemas";
+import { runLogin, runLoginFromCodex, runLogout, runWhoami } from "./auth";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
 import { runMcp } from "./mcp";
@@ -140,6 +141,10 @@ usage:
   tuitor learn "<topic>"   create or reopen a Track and begin a lesson
   tuitor                   resume your last Track (warm within ~4h, else a cold recap)
   tuitor stats             show your offloading-health numbers
+  tuitor login             sign in to Codex (ChatGPT) for the agent loop (browser approval)
+  tuitor login --from-codex import the Codex CLI's own login (~/.codex/auth.json)
+  tuitor logout            remove the stored Codex credential
+  tuitor whoami            show whether a Codex credential is present (never the token)
   tuitor mcp               run the experimental learner-model MCP server (stdio)
   tuitor ping              check that the daemon is up
   tuitor --help            show this message
@@ -158,6 +163,16 @@ if (import.meta.main) {
     await ping();
   } else if (cmd === "stats") {
     await runStats();
+  } else if (cmd === "login") {
+    if (process.argv[3] === "--from-codex") {
+      await runLoginFromCodex();
+    } else {
+      await runLogin();
+    }
+  } else if (cmd === "logout") {
+    runLogout();
+  } else if (cmd === "whoami") {
+    runWhoami();
   } else if (cmd === "mcp") {
     await runMcp();
   } else if (cmd === "learn") {

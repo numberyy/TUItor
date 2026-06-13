@@ -57,12 +57,12 @@ test("a code_task body accepts the additive activity + region fields", () => {
     starter: "console.log(2 + 3);",
     executionCheck: "true",
     activity: "predict_output",
-    region: [12, 13],
+    region: { start: 12, end: 13 },
   });
   expect(body.format).toBe("code_task");
   if (body.format === "code_task") {
     expect(body.activity).toBe("predict_output");
-    expect(body.region).toEqual([12, 13]);
+    expect(body.region).toEqual({ start: 12, end: 13 });
   }
 });
 
@@ -79,6 +79,6 @@ test("an unknown code activity refuses", () => {
 
 test("a negative region bound refuses", () => {
   expect(() =>
-    ItemBody.parse({ format: "code_task", executionCheck: "true", region: [-1, 3] }),
+    ItemBody.parse({ format: "code_task", executionCheck: "true", region: { start: -1, end: 3 } }),
   ).toThrow();
 });

@@ -10,6 +10,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { DispatchResponse } from "@tuitor/schemas";
+import { codexAuthStorage } from "./codex-auth";
 import type { ProviderModelConfig } from "./config";
 import {
   type AssembledMessage,
@@ -40,7 +41,9 @@ import { zodToTypebox } from "./typebox";
 //      the harness-layer source of truth; these two records are intentionally separate (doc 6 §3).
 //
 // Provider/model config is env-driven (config.ts); exactly one model runs in this loop
-// (ADR-0011). The API key is passed to pi in-memory and never written by us.
+// (ADR-0011). For an apiKey provider the key is passed to pi in-memory and never written by us; for
+// an OAuth provider (openai-codex) pi reads the token from the auth.json `tuitor login` wrote and
+// refreshes it in place (codex-auth.ts) — either way no secret outlives the provider call by our hand.
 
 // How a tutoring tool reaches the daemon: emit one Dispatch move as the agent caller, await its
 // response. In production this is the agent client's emitMove bound to the live connection; in
@@ -206,11 +209,17 @@ export function buildFrozenContext(profileSnapshot: string): FrozenContext {
 // JSONL lives under our data dir so a respawned agent warm-resumes from it. The API key is passed
 // in-memory via the provider call config and never written by us.
 export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentSessionResult> {
-  // The API key rides an in-memory runtime override — never written to auth.json (local-first;
-  // the key leaves the machine only as the provider call). ModelRegistry resolves the one model
-  // by provider+id from config (ADR-0011: exactly one model in this loop).
-  const authStorage = AuthStorage.inMemory();
-  authStorage.setRuntimeApiKey(deps.config.provider, deps.config.apiKey);
+  // Two auth seams, branched on the config's discriminant (config.ts). An `apiKey` provider
+  // (anthropic) rides an in-memory runtime override — never written to auth.json (local-first; the
+  // key leaves the machine only as the provider call). An `oauth` provider (openai-codex) reads its
+  // token from the persistent auth.json that `tuitor login` wrote: pi's AuthStorage holds the OAuth
+  // credential and refreshes it in place on expiry, so no secret is held by us at all. The faux test
+  // path (deps.model injected) never reaches a provider call, so either storage works there.
+  const authStorage =
+    deps.config.auth === "oauth" ? codexAuthStorage(deps.dataDir) : AuthStorage.inMemory();
+  if (deps.config.auth === "apiKey") {
+    authStorage.setRuntimeApiKey(deps.config.provider, deps.config.apiKey);
+  }
   const modelRegistry = ModelRegistry.create(authStorage);
   const model = deps.model ?? modelRegistry.find(deps.config.provider, deps.config.model);
   if (!model) {
@@ -256,6 +265,10 @@ export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentS
     noTools: "builtin",
     excludeTools: PI_CODING_TOOLS,
     customTools: buildTutoringToolDefs(deps.emit),
+    // Reasoning effort (the Codex tutor defaults to "high", config.ts). pi clamps it to the model's
+    // supported thinking levels and maps it to the provider's reasoning-effort param; omitted →
+    // pi uses the model's own default. The faux test model ignores it.
+    ...(deps.config.reasoningEffort ? { thinkingLevel: deps.config.reasoningEffort } : {}),
     authStorage,
     modelRegistry,
     resourceLoader,

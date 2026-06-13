@@ -43,7 +43,7 @@ export type EditorProps = {
   source: string;
   language: "js" | "ts";
   // fill_in_blank only: the [start,end] character span of `source` that is the editable hole.
-  region?: [number, number];
+  region?: { start: number; end: number };
   // Warm-resume restore: the in-progress editor text (ADR-0013), re-seeded on re-mount.
   restore?: { text?: string };
 };
@@ -112,12 +112,12 @@ class EditorRenderable extends BoxRenderable {
     const inRange =
       props.shape === "fill_in_blank" &&
       region !== undefined &&
-      region[0] >= 0 &&
-      region[1] >= region[0] &&
-      region[1] <= props.source.length;
-    this.prefix = inRange ? props.source.slice(0, region[0]) : "";
-    this.suffix = inRange ? props.source.slice(region[1]) : "";
-    const hole = inRange ? props.source.slice(region[0], region[1]) : props.source;
+      region.start >= 0 &&
+      region.end >= region.start &&
+      region.end <= props.source.length;
+    this.prefix = inRange && region ? props.source.slice(0, region.start) : "";
+    this.suffix = inRange && region ? props.source.slice(region.end) : "";
+    const hole = inRange && region ? props.source.slice(region.start, region.end) : props.source;
 
     if (props.shape === "predict_output") {
       // Read-only source above the prediction input.

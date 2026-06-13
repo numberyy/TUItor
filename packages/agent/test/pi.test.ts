@@ -36,6 +36,7 @@ import {
 const PROVIDER = "faux";
 const MODEL = "faux-1";
 const CONFIG: ProviderModelConfig = {
+  auth: "apiKey",
   provider: PROVIDER,
   model: MODEL,
   apiKey: "not-used-by-faux",
@@ -317,6 +318,7 @@ describe("pi adapter — config model resolution", () => {
     await expect(
       createPiSession({
         config: {
+          auth: "apiKey",
           provider: "anthropic",
           model: "does-not-exist-xyz",
           apiKey: "x",
