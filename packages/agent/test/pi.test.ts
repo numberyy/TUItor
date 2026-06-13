@@ -1,0 +1,321 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type FauxResponseFactory,
+  fauxAssistantMessage,
+  fauxText,
+  fauxToolCall,
+  registerFauxProvider,
+} from "@earendil-works/pi-ai";
+import type { DispatchMove, EmitMove, ProviderModelConfig } from "../src/index";
+import {
+  assertContextFits,
+  buildFrozenContext,
+  ContextBudgetError,
+  createPiSession,
+} from "../src/index";
+
+// The pi adapter tests, driven by pi 0.79.1's *faux provider* — a fake model that returns scripted
+// assistant turns with no network call. This is the zero-token path the test mandate names: the
+// whole adapter (tool registration, the typebox tool seam, the ContextAssembler context hook, the
+// pi session file) runs against a real AgentSession with no API call. The faux model is injected
+// via PiSessionDeps.model; production resolves the one model from env config instead (ADR-0011).
+
+const PROVIDER = "faux";
+const MODEL = "faux-1";
+const CONFIG: ProviderModelConfig = {
+  provider: PROVIDER,
+  model: MODEL,
+  apiKey: "not-used-by-faux",
+  contextBudget: 150_000,
+};
+
+let dir: string;
+let reg: ReturnType<typeof registerFauxProvider>;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "tuitor-pi-"));
+  reg = registerFauxProvider({
+    provider: PROVIDER,
+    api: "anthropic-messages",
+    models: [{ id: MODEL, contextWindow: 200_000, maxTokens: 4096 }],
+  });
+});
+
+afterEach(() => {
+  reg.unregister();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// Stand up a faux-backed pi session with a recording emit. The emit records every Dispatch move
+// and answers with a caller-supplied response (a Refusal by default), so a tutoring tool round-
+// trips exactly as it would against the live daemon — without one.
+function makeSession(opts?: {
+  budget?: number;
+  conversation?: unknown[];
+  respond?: (m: DispatchMove) => unknown;
+}) {
+  const emitted: DispatchMove[] = [];
+  const emit: EmitMove = async (move) => {
+    emitted.push(move);
+    const result = opts?.respond?.(move) ?? {
+      outcome: "refusal",
+      refusal: {
+        refused: move.call.method,
+        reason: "no attempt yet",
+        permitted: [{ method: "hint", description: "level 1" }],
+      },
+    };
+    return { protocolVersion: 1, callId: "c", elapsedMs: 0, result } as Awaited<
+      ReturnType<EmitMove>
+    >;
+  };
+  const frozen = buildFrozenContext("learner: fresh");
+  return {
+    emitted,
+    create: () =>
+      createPiSession({
+        config: { ...CONFIG, contextBudget: opts?.budget ?? CONFIG.contextBudget },
+        dataDir: dir,
+        emit,
+        frozen,
+        conversation: (opts?.conversation ?? []) as never,
+        model: reg.getModel(MODEL),
+      }),
+  };
+}
+
+describe("pi adapter — only tutoring tools are exposed", () => {
+  test("the model sees the tutoring tools and none of pi's coding tools", async () => {
+    reg.setResponses([fauxAssistantMessage([fauxText("ok")])]);
+    const { create } = makeSession();
+    const { session } = await create();
+    const active = session.getActiveToolNames();
+    expect(active).toContain("mayReveal");
+    expect(active).toContain("propose");
+    expect(active).toContain("ratify");
+    // Pi's coding tools are excluded outright — never advertised to the model.
+    for (const coding of ["read", "bash", "edit", "write", "grep", "find", "ls"]) {
+      expect(active).not.toContain(coding);
+    }
+    expect(session.getAllTools().map((t) => t.name)).not.toContain("bash");
+    session.dispose();
+  });
+});
+
+describe("pi adapter — a tutoring tool round-trips a Dispatch move", () => {
+  test("a tool call emits the move and the Refusal is handed back to the model", async () => {
+    // Turn 1: the model calls mayReveal. Turn 2: it stops with text (no tool) so the loop ends.
+    reg.setResponses([
+      fauxAssistantMessage([fauxToolCall("mayReveal", { item: "i1" })]),
+      fauxAssistantMessage([fauxText("taking the hint instead")]),
+    ]);
+    const { create, emitted } = makeSession();
+    const { session } = await create();
+    await session.prompt("just tell me");
+    expect(emitted).toEqual([
+      { kind: "dispatch", call: { method: "mayReveal", params: { item: "i1" } } },
+    ]);
+    // The Refusal reached the model as a tool result; the model continued (the second turn ran).
+    expect(session.getLastAssistantText()).toContain("taking the hint");
+    session.dispose();
+  });
+
+  test("a tool call with arguments the Zod checkpoint rejects emits no move", async () => {
+    // The faux model calls ratify with a bad verdict; the Zod parse in callTool rejects it, so the
+    // tool returns a validation error to the model and no move reaches the daemon.
+    reg.setResponses([
+      fauxAssistantMessage([fauxToolCall("ratify", { item: "i1", verdict: "definitely" })]),
+      fauxAssistantMessage([fauxText("corrected")]),
+    ]);
+    const { create, emitted } = makeSession();
+    const { session } = await create();
+    await session.prompt("ratify it");
+    expect(emitted).toHaveLength(0);
+    session.dispose();
+  });
+});
+
+describe("pi adapter — the ContextAssembler is wired as the context hook", () => {
+  test("the provider sees exactly the assembled layout (frozen prefix, snapshot, Digest)", async () => {
+    let seen: { role: string; content: string }[] | null = null;
+    const factory: FauxResponseFactory = (ctx) => {
+      seen = ctx.messages.map((m) => ({
+        role: m.role,
+        content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+      }));
+      return fauxText("ok") as never;
+    };
+    reg.setResponses([factory]);
+    const conversation = [
+      {
+        kind: "digest",
+        digest: {
+          version: 1,
+          session: "s",
+          reason: "learner_message",
+          summaries: ["MARK borrow"],
+          masteryDeltas: [{ concept: "closures", from: 0.4, to: 0.6 }],
+        },
+      },
+    ];
+    const { create } = makeSession({ conversation });
+    const { session } = await create();
+    await session.prompt("hi");
+    expect(seen).not.toBeNull();
+    const rows = seen as unknown as { role: string; content: string }[];
+    // The pedagogy prompt is the frozen-prefix head (folded to a [system] block).
+    expect(rows[0]?.content).toContain("[system]");
+    expect(rows[0]?.content).toContain("patient tutor");
+    // The session-stable profile snapshot follows.
+    expect(rows[1]?.content).toContain("Learner profile (snapshot)");
+    expect(rows[1]?.content).toContain("learner: fresh");
+    // The Digest was injected on the cache-safe path with its mastery delta.
+    const joined = rows.map((r) => r.content).join("\n");
+    expect(joined).toContain("MARK borrow");
+    expect(joined).toContain("closures 0.4→0.6");
+    session.dispose();
+  });
+
+  test("the budget guard fires loud via the wake-boundary pre-check (assertContextFits)", () => {
+    // pi swallows errors thrown inside its context hook, so the loud budget failure lives at the
+    // wake boundary: assertContextFits() throws ContextBudgetError (naming compact()) BEFORE the
+    // model is prompted. A budget of 1 cannot fit the frozen prefix.
+    const deps = {
+      config: { ...CONFIG, contextBudget: 1 },
+      dataDir: dir,
+      emit: (async () => ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      })) as never,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [] as never,
+    };
+    let err: unknown;
+    try {
+      assertContextFits(deps);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(ContextBudgetError);
+    expect((err as Error).message).toContain("compact()");
+  });
+
+  test("assertContextFits passes when the context is within budget", () => {
+    const deps = {
+      config: CONFIG,
+      dataDir: dir,
+      emit: (async () => ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      })) as never,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [] as never,
+    };
+    expect(() => assertContextFits(deps)).not.toThrow();
+  });
+});
+
+describe("pi adapter — session files for warm-resume", () => {
+  test("a pi session JSONL is written under the data dir (the warm-resume record)", async () => {
+    reg.setResponses([fauxAssistantMessage([fauxText("ok")])]);
+    const { create } = makeSession();
+    const { session } = await create();
+    await session.prompt("hi");
+    expect(session.sessionFile).toBeDefined();
+    // The session dir exists under our data dir, holding the model-layer record (ADR-0017).
+    const sessionDir = join(dir, "pi-sessions");
+    const files = readdirSync(sessionDir, { recursive: true }) as string[];
+    expect(files.some((f) => f.endsWith(".jsonl"))).toBe(true);
+    session.dispose();
+  });
+});
+
+describe("pi adapter — the injected clock advances per wake, not per move", () => {
+  // runPiAgent stamps every Dispatch move with the wake's timestamp (one prompt = one wake),
+  // so two tool calls in a single turn carry the SAME nowMs, and the next wake advances it.
+  // This mirrors the scripted adapter (clock() once per turn) so the two adapters journal a
+  // consistent, replay-honest cadence — not the old per-move counter that misrepresented timing.
+  test("two moves in one wake share a timestamp; a second wake advances it", async () => {
+    // Wake 1: the model calls two tools, then stops. Wake 2: one tool, then stops.
+    reg.setResponses([
+      fauxAssistantMessage([
+        fauxToolCall("mayReveal", { item: "a" }),
+        fauxToolCall("mayReveal", { item: "b" }),
+      ]),
+      fauxAssistantMessage([fauxText("done wake 1")]),
+      fauxAssistantMessage([fauxToolCall("mayReveal", { item: "c" })]),
+      fauxAssistantMessage([fauxText("done wake 2")]),
+    ]);
+
+    // Replicate runPiAgent's clock wiring exactly: a per-wake counter read by `monotonic`,
+    // advanced once per prompt (per wake).
+    let wake = 0;
+    const monotonic = () => wake;
+    const stamps: number[] = [];
+    const emit: EmitMove = async (move) => {
+      stamps.push(monotonic());
+      return {
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: {
+          outcome: "refusal",
+          refusal: { refused: move.call.method, reason: "x", permitted: [] },
+        },
+      } as Awaited<ReturnType<EmitMove>>;
+    };
+    const { session } = await createPiSession({
+      config: CONFIG,
+      dataDir: dir,
+      emit,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [],
+      model: reg.getModel(MODEL),
+    });
+
+    wake += 1;
+    await session.prompt("wake one");
+    wake += 1;
+    await session.prompt("wake two");
+    session.dispose();
+
+    // Both moves emitted during wake 1 share timestamp 1; the wake-2 move is stamped 2. A
+    // per-move counter would have produced [1, 2, 3] instead.
+    expect(stamps).toEqual([1, 1, 2]);
+  });
+});
+
+describe("pi adapter — config model resolution", () => {
+  test("an unresolvable model fails loud (no faux model injected, registry has no match)", async () => {
+    const emit: EmitMove = async () =>
+      ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      }) as never;
+    const frozen = buildFrozenContext("x");
+    await expect(
+      createPiSession({
+        config: {
+          provider: "anthropic",
+          model: "does-not-exist-xyz",
+          apiKey: "x",
+          contextBudget: 1000,
+        },
+        dataDir: dir,
+        emit,
+        frozen,
+        conversation: [],
+        // no model injected → must resolve via registry, which has no such model → loud throw.
+      }),
+    ).rejects.toThrow(/model not found/);
+  });
+});

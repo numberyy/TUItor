@@ -1,0 +1,153 @@
+import {
+  ArtifactRef,
+  GraderType,
+  HintLadder,
+  ItemBody,
+  MountArtifact,
+  Placement,
+  Signal,
+} from "@tuitor/schemas";
+import { z } from "zod";
+import type { DispatchMove } from "./port";
+
+// The tutoring tools (CONTEXT: AgentPort; doc 6 §6 "tools (thin shims over Dispatch)"). The
+// closed set of moves the tutor can make, each a thin shim over one Dispatch method. They are
+// defined in *our* vocabulary as Zod schemas; the pi adapter advertises them to the model by
+// converting each schema to typebox at the seam (typebox.ts) — pi's coding tools are never
+// registered (createAgentSession runs with noTools:"all"), so the model sees only these.
+//
+// A tool's job is purely to *name a Dispatch move*: validate the model's arguments against the
+// Zod schema (the checkpoint — a payload pi's typebox might wave through is still rejected here
+// before any move is emitted) and return the DispatchMove the agent client will send over the
+// socket as the `agent` caller. Pedagogy lives in the Registrar's preconditions, not here: a
+// tool never decides whether a reveal is allowed — it asks, and the Registrar answers with a
+// Refusal carrying permitted alternatives (CONTEXT: Refusal). `mayReveal`/`nextHintLevel` are
+// the gate *queries*; the escalation state is server-side.
+
+// One tutoring tool: a Dispatch method name, an LLM-facing description, the Zod schema its
+// arguments must satisfy, and the mapping from validated args to the Dispatch move's params.
+// A tool never names the session; the agent client fills it in from the connection for the
+// moves whose params carry a `session` key (mirroring the renderer split), exactly as a move
+// never names wire framing.
+export type TutoringTool = {
+  method: string;
+  description: string;
+  params: z.ZodTypeAny;
+  toMove: (args: unknown) => DispatchMove;
+};
+
+// Define a tool with its parameter type inferred locally, then erase the generic so the array can
+// hold tools of different param shapes. The erasure is sound: callTool always parses through
+// `params` before invoking `toMove`, so `toMove` only ever sees a validated value of its own type.
+function tool<P>(t: {
+  method: string;
+  description: string;
+  params: z.ZodType<P>;
+  toMove: (args: P) => DispatchMove;
+}): TutoringTool {
+  return t as TutoringTool;
+}
+
+// A Dispatch move over a method + params, in the shape port.ts defines. The session is added by
+// the agent client from the connection (client.ts), never by the tool.
+function move(method: string, params: Record<string, unknown>): DispatchMove {
+  return { kind: "dispatch", call: { method, params } };
+}
+
+// The ItemProposal the propose route validates (mirrors daemon dispatch.ts's ItemProposalSchema,
+// kept in our schemas' vocabulary so the model fills the same shape the Registrar stores under).
+const ItemProposal = z.object({
+  id: z.string(),
+  graderType: GraderType,
+  prompt: z.string(),
+  body: ItemBody,
+  hints: HintLadder,
+  artifactRef: ArtifactRef,
+  conceptLinks: z.array(z.string()),
+  activityId: z.string(),
+});
+
+// The closed tutoring-tool set. Each entry's Zod params match its Dispatch route exactly, minus
+// the connection-supplied `session` (the agent client fills it in). These are precisely the moves
+// the scripted fixture arc exercises (open/close Activity, propose, mount, mayReveal,
+// nextHintLevel, ratify, schedule, record, upsertConcept) — the pi adapter advertises the same
+// set the deterministic adapter drives, so both AgentPort implementations speak one vocabulary.
+export const TUTORING_TOOLS: TutoringTool[] = [
+  tool({
+    method: "openActivity",
+    description: "Open a teaching activity; its proposed Items surface for ratify at its close.",
+    params: z.object({ id: z.string(), kind: z.string(), episode: z.string().optional() }),
+    toMove: (a) => move("openActivity", { ...a }),
+  }),
+  tool({
+    method: "closeActivity",
+    description: "Close an activity; surfaces its proposed Items as a keep/edit/drop ratify card.",
+    params: z.object({ id: z.string() }),
+    toMove: (a) => move("closeActivity", { ...a }),
+  }),
+  tool({
+    method: "upsertConcept",
+    description: "Create or update a Concept node and its prerequisite edges (DAG-enforced).",
+    params: z.object({
+      id: z.string(),
+      label: z.string(),
+      track: z.string(),
+      prereqs: z.array(z.string()),
+    }),
+    toMove: (a) => move("upsertConcept", { ...a }),
+  }),
+  tool({
+    method: "propose",
+    description:
+      "Propose a reviewable Item. It stays a proposal until ratified; it never schedules unratified.",
+    params: z.object({ proposal: ItemProposal }),
+    toMove: (a) => move("propose", { ...a }),
+  }),
+  tool({
+    method: "mount",
+    description: "Mount an Artifact (Prefab or Scene) on the Canvas at a placement.",
+    params: z.object({ handle: z.string(), artifact: MountArtifact, placement: Placement }),
+    toMove: (a) => move("mount", { ...a }),
+  }),
+  tool({
+    method: "mayReveal",
+    description:
+      "Ask whether the answer may be revealed. Refused with permitted alternatives if no attempt landed yet.",
+    params: z.object({ item: z.string() }),
+    toMove: (a) => move("mayReveal", { ...a }),
+  }),
+  tool({
+    method: "nextHintLevel",
+    description: "Ask for the next permitted hint level (server-side escalation state).",
+    params: z.object({ item: z.string() }),
+    toMove: (a) => move("nextHintLevel", { ...a }),
+  }),
+  tool({
+    method: "ratify",
+    description: "Ratify a proposed Item (keep/edit/dropped). Only ratified Items may schedule.",
+    params: z.object({ item: z.string(), verdict: z.enum(["kept", "edited", "dropped"]) }),
+    toMove: (a) => move("ratify", { ...a }),
+  }),
+  tool({
+    method: "schedule",
+    description: "Schedule a ratified Item into the review queue.",
+    params: z.object({ item: z.string() }),
+    toMove: (a) => move("schedule", { ...a }),
+  }),
+  tool({
+    method: "record",
+    description: "Record a pedagogical Signal (attempt, hint taken, reveal, ratify, grade).",
+    params: z.object({ signal: Signal }),
+    toMove: (a) => move("record", { ...a }),
+  }),
+];
+
+// Validate the model's tool-call arguments against the tool's Zod schema and produce the
+// Dispatch move. This is the runtime checkpoint the typebox seam is structure-only about: a
+// malformed payload refuses cleanly here (a thrown ZodError the adapter converts), it never
+// reaches Dispatch as a half-formed move. The session is NOT added here — the agent client adds
+// it from the connection onto every emitted move.
+export function callTool(t: TutoringTool, args: unknown): DispatchMove {
+  const parsed = t.params.parse(args);
+  return t.toMove(parsed);
+}

@@ -1,0 +1,123 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`markdown renders CJK and emoji deterministically 1`] = `
+"所有権                                  
+Rust では値が 移動 します 🦀 — borrow   
+で借用。                                
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`quiz renders CJK + emoji options deterministically 1`] = `
+"┌─quiz─────────────────────────────────┐
+│ 次のうち正しいのは？ 🤔              │
+│ ● コピー                             │
+│ ○ 移動 🦀                            │
+│ ○ 借用                               │
+│                                      │
+│ [h] hint                             │
+│ [enter] submit  [h] hint  [r] reveal │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`overlong markdown wraps within the surface width 1`] = `
+"word word word word word word word word 
+word word word word word word word word 
+word word word word word word word word 
+word word word word word word word word 
+word word word word word word word word 
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`overlong flashcard back wraps inside the card 1`] = `
+"┌─flashcard────────────────────────────┐
+│ long?                                │
+│ [h] hint                             │
+│ [space] flip  [h] hint  [r] reveal   │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`quiz with exactly two options (the schema minimum) 1`] = `
+"┌─quiz─────────────────────────────────┐
+│ True or false?                       │
+│ ● true                               │
+│ ○ false                              │
+│                                      │
+│ [h] hint                             │
+│ [enter] submit  [h] hint  [r] reveal │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`quiz with many options renders all of them 1`] = `
+"┌─quiz─────────────────────────────────┐
+│ Pick one of many:                    │
+│ ● option 1                           │
+│ ○ option 2                           │
+│ ○ option 3                           │
+│ ○ option 4                           │
+│ ○ option 5                           │
+│ ○ option 6                           │
+│ ○ option 7                           │
+│ ○ option 8                           │
+│                                      │
+│ [h] hint                             │
+│ [enter] submit  [h] hint  [r] reveal │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+"
+`;

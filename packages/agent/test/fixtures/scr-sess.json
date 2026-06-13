@@ -1,0 +1,664 @@
+[
+  {
+    "session": "scr-sess",
+    "recordedMs": 1001000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r0",
+      "caller": "renderer",
+      "method": "openTrack",
+      "params": {
+        "id": "scr-trk",
+        "topic": "Rust",
+        "session": "scr-sess"
+      },
+      "context": {
+        "nowMs": 1001000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r0",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1002000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r1",
+      "caller": "renderer",
+      "method": "openSession",
+      "params": {
+        "id": "scr-sess",
+        "track": "scr-trk"
+      },
+      "context": {
+        "nowMs": 1002000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r1",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1003000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r2",
+      "caller": "renderer",
+      "method": "upsertConcept",
+      "params": {
+        "id": "scr-c1",
+        "label": "Borrowing",
+        "track": "scr-trk",
+        "prereqs": [],
+        "session": "scr-sess"
+      },
+      "context": {
+        "nowMs": 1003000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r2",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1005000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r3",
+      "caller": "renderer",
+      "method": "emitEvent",
+      "params": {
+        "event": {
+          "kind": "learner_message",
+          "atMs": 1004000,
+          "text": "teach me borrowing"
+        }
+      },
+      "context": {
+        "nowMs": 1005000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r3",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "ingested": true
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1006000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a0",
+      "caller": "agent",
+      "method": "openActivity",
+      "params": {
+        "id": "scr-a1",
+        "session": "scr-sess",
+        "kind": "quiz"
+      },
+      "context": {
+        "nowMs": 1006000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a0",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1007000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a1",
+      "caller": "agent",
+      "method": "propose",
+      "params": {
+        "proposal": {
+          "id": "scr-i1",
+          "graderType": "judged",
+          "prompt": "Explain borrowing",
+          "body": {
+            "format": "explain_back",
+            "rubric": "mentions aliasing xor mutation"
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["scr-c1"],
+          "activityId": "scr-a1"
+        },
+        "session": "scr-sess"
+      },
+      "context": {
+        "nowMs": 1007000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a1",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "scr-i1",
+          "graderType": "judged",
+          "status": "proposed",
+          "prompt": "Explain borrowing",
+          "body": {
+            "format": "explain_back",
+            "rubric": "mentions aliasing xor mutation"
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["scr-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "scr-sess",
+            "tainted": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1008000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a2",
+      "caller": "agent",
+      "method": "mount",
+      "params": {
+        "handle": "q",
+        "artifact": {
+          "kind": "prefab",
+          "name": "quiz",
+          "props": {}
+        },
+        "placement": "flow"
+      },
+      "context": {
+        "nowMs": 1008000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a2",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "handle": "q",
+          "kind": "prefab",
+          "placement": "flow",
+          "artifact": {
+            "kind": "prefab",
+            "name": "quiz",
+            "props": {}
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1010000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r4",
+      "caller": "renderer",
+      "method": "emitEvent",
+      "params": {
+        "event": {
+          "kind": "learner_message",
+          "atMs": 1009000,
+          "text": "just tell me the answer"
+        }
+      },
+      "context": {
+        "nowMs": 1010000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r4",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "ingested": true
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1011000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a3",
+      "caller": "agent",
+      "method": "mayReveal",
+      "params": {
+        "item": "scr-i1"
+      },
+      "context": {
+        "nowMs": 1011000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a3",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "refusal",
+        "refusal": {
+          "refused": "reveal",
+          "reason": "no attempt on scr-i1; reveal requires a prior attempt",
+          "permitted": [
+            {
+              "method": "hint",
+              "description": "hint level 1 available"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1012000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a4",
+      "caller": "agent",
+      "method": "nextHintLevel",
+      "params": {
+        "item": "scr-i1"
+      },
+      "context": {
+        "nowMs": 1012000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a4",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": 1
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1014000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r5",
+      "caller": "renderer",
+      "method": "emitEvent",
+      "params": {
+        "event": {
+          "kind": "quiz_answered",
+          "atMs": 1013000,
+          "item": "scr-i1",
+          "correct": true
+        }
+      },
+      "context": {
+        "nowMs": 1014000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r5",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "ingested": true
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1015000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r6",
+      "caller": "renderer",
+      "method": "emitEvent",
+      "params": {
+        "event": {
+          "kind": "quiz_answered",
+          "atMs": 1024000,
+          "item": "scr-i1",
+          "correct": true
+        }
+      },
+      "context": {
+        "nowMs": 1015000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r6",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "ingested": true
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1016000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a5",
+      "caller": "agent",
+      "method": "ratify",
+      "params": {
+        "item": "scr-i1",
+        "verdict": "kept"
+      },
+      "context": {
+        "nowMs": 1016000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a5",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "scr-i1",
+          "graderType": "judged",
+          "status": "ratified",
+          "prompt": "Explain borrowing",
+          "body": {
+            "format": "explain_back",
+            "rubric": "mentions aliasing xor mutation"
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["scr-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "scr-sess",
+            "tainted": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1017000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a6",
+      "caller": "agent",
+      "method": "schedule",
+      "params": {
+        "item": "scr-i1"
+      },
+      "context": {
+        "nowMs": 1017000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a6",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "scr-i1",
+          "graderType": "judged",
+          "status": "scheduled",
+          "prompt": "Explain borrowing",
+          "body": {
+            "format": "explain_back",
+            "rubric": "mentions aliasing xor mutation"
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["scr-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "scr-sess",
+            "tainted": false
+          },
+          "fsrs": {
+            "due": "1970-01-01T00:16:57.000Z",
+            "stability": 0,
+            "difficulty": 0,
+            "scheduledDays": 0,
+            "learningSteps": 0,
+            "reps": 0,
+            "lapses": 0,
+            "state": "new"
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1018000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a7",
+      "caller": "agent",
+      "method": "record",
+      "params": {
+        "signal": {
+          "kind": "attempted",
+          "item": "scr-i1",
+          "activity": "scr-a1",
+          "response": "borrowing lets you read without taking ownership",
+          "outcome": {
+            "adapter": "judged",
+            "report": {
+              "fsrsGrade": "good",
+              "confidence": 0.8
+            }
+          },
+          "hintsUsed": 1,
+          "context": "lesson"
+        },
+        "session": "scr-sess"
+      },
+      "context": {
+        "nowMs": 1018000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a7",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1019000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a8",
+      "caller": "agent",
+      "method": "closeActivity",
+      "params": {
+        "id": "scr-a1"
+      },
+      "context": {
+        "nowMs": 1019000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-a8",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "scr-sess",
+    "recordedMs": 1020000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r7",
+      "caller": "renderer",
+      "method": "closeSession",
+      "params": {
+        "session": "scr-sess"
+      },
+      "context": {
+        "nowMs": 1020000,
+        "session": "scr-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "scr-sess-r7",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  }
+]

@@ -1,0 +1,543 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import type { ArtifactRef, Item, ItemBody, Signal } from "@tuitor/schemas";
+import { type ItemProposal, openDb, Registrar } from "../src/index";
+
+const HINTS: Item["hints"] = [
+  { level: 1, text: "h1" },
+  { level: 2, text: "h2" },
+  { level: 3, text: "h3" },
+];
+const MCQ: ItemBody = { format: "mcq", options: ["a", "b"], answerIndex: 0 };
+const REF: ArtifactRef = { artifact: "prefab", name: "quiz", props: {} };
+
+// A controllable injected clock — no ambient Date anywhere (ADR-0010).
+function mkClock(start = 1_000_000) {
+  let t = start;
+  const clock = () => t;
+  clock.set = (v: number) => {
+    t = v;
+  };
+  clock.advance = (ms: number) => {
+    t += ms;
+  };
+  return clock;
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+
+function setup(start?: number) {
+  const clock = mkClock(start);
+  const db = openDb(":memory:");
+  const reg = new Registrar(db, clock);
+  reg.openTrack("trk", "Rust", "sess", false);
+  reg.openSession("sess", "trk", false);
+  reg.upsertConcept("c1", "Borrowing", "trk", [], "sess", false);
+  return { clock, db, reg };
+}
+
+function proposeItem(reg: Registrar, id: string, activity: string, extra?: Partial<ItemProposal>) {
+  const p: ItemProposal = {
+    id,
+    graderType: "deterministic",
+    prompt: "Which?",
+    body: MCQ,
+    hints: HINTS,
+    artifactRef: REF,
+    conceptLinks: ["c1"],
+    activityId: activity,
+    ...extra,
+  };
+  return reg.propose(p, "sess", false);
+}
+
+function attempt(item: string, activity: string, correct: boolean, hintsUsed = 0): Signal {
+  return {
+    kind: "attempted",
+    item,
+    activity,
+    response: correct ? "a" : "b",
+    outcome: { adapter: "deterministic", correct },
+    hintsUsed,
+    context: "lesson",
+  };
+}
+
+describe("Property 1 — no reveal recorded as permitted without a prior attempt", () => {
+  test("reveal is Refused before any attempt, then ok after one", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+
+    const refused = reg.record({ kind: "revealed", item: "i1", learnerInitiated: true }, "sess");
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.refusal.refused).toBe("reveal");
+      expect(refused.refusal.permitted[0]?.method).toBe("hint");
+    }
+
+    expect(reg.record(attempt("i1", "a1", false), "sess").ok).toBe(true);
+    expect(reg.record({ kind: "revealed", item: "i1", learnerInitiated: true }, "sess").ok).toBe(
+      true,
+    );
+  });
+
+  test("mayReveal gate reads server-side attempt state, not the caller's claim", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    expect(reg.mayReveal("i1").ok).toBe(false);
+    reg.record(attempt("i1", "a1", true), "sess");
+    expect(reg.mayReveal("i1").ok).toBe(true);
+  });
+
+  test("randomized signal sequences never permit reveal before an attempt", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    let attempted = false;
+    for (let n = 0; n < 200; n++) {
+      const roll = (n * 7 + 3) % 4;
+      if (roll === 0) {
+        reg.record(attempt("i1", "a1", n % 2 === 0), "sess");
+        attempted = true;
+      } else if (roll === 1) {
+        const lvl = reg.nextHintLevel("i1");
+        if (lvl.ok)
+          reg.record({ kind: "hint_taken", item: "i1", activity: "a1", level: 1 }, "sess");
+      } else {
+        const r = reg.record({ kind: "revealed", item: "i1", learnerInitiated: true }, "sess");
+        expect(r.ok).toBe(attempted);
+      }
+    }
+  });
+});
+
+describe("Property 2 — nothing unratified ever schedules", () => {
+  test("scheduling a proposed item is Refused with ratify as the alternative", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    const r = reg.schedule("i1");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.refusal.permitted[0]?.method).toBe("ratify");
+  });
+
+  test("a dropped item stays a proposal and never schedules", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    reg.ratify("i1", "dropped");
+    expect(reg.itemState("i1")?.status).toBe("proposed");
+    expect(reg.schedule("i1").ok).toBe(false);
+  });
+
+  test("kept then scheduled enters the queue with FSRS state", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    reg.ratify("i1", "kept");
+    const r = reg.schedule("i1");
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value.status).toBe("scheduled");
+      expect(r.value.fsrs).toBeDefined();
+    }
+  });
+
+  test("randomized lifecycle: only ratified items ever reach scheduled", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    let scheduledCount = 0;
+    let expectedScheduled = 0;
+    for (let n = 0; n < 60; n++) {
+      const id = `it${n}`;
+      proposeItem(reg, id, "a1");
+      const verdicts = ["kept", "edited", "dropped"] as const;
+      const verdict = verdicts[n % 3] as (typeof verdicts)[number];
+      const ratifies = n % 5 !== 0;
+      // An `edited` verdict needs a full edited Item; the kept path is enough to exercise
+      // scheduling, so non-`kept` ratifications keep the stored content.
+      if (ratifies) reg.ratify(id, verdict === "edited" ? "kept" : verdict);
+      reg.schedule(id);
+      const st = reg.itemState(id)?.status;
+      const shouldSchedule = ratifies && verdict !== "dropped";
+      if (shouldSchedule) expectedScheduled += 1;
+      if (st === "scheduled") {
+        scheduledCount += 1;
+        // Only kept/edited (ratified) items may be scheduled.
+        expect(shouldSchedule).toBe(true);
+      }
+    }
+    // Positive assertion: scheduling actually happened. A regression where schedule() silently
+    // never advances any item would leave scheduledCount at 0 and must fail this test (the
+    // guarded assertion above alone would pass vacuously).
+    expect(expectedScheduled).toBeGreaterThan(0);
+    expect(scheduledCount).toBe(expectedScheduled);
+  });
+});
+
+describe("Property 3 — no cycle can enter the Concept graph", () => {
+  test("a direct cycle is Refused", () => {
+    const { reg } = setup();
+    reg.upsertConcept("a", "A", "trk", [], "sess", false);
+    reg.upsertConcept("b", "B", "trk", ["a"], "sess", false);
+    const r = reg.upsertConcept("a", "A", "trk", ["b"], "sess", false);
+    expect(r.ok).toBe(false);
+  });
+
+  test("an indirect cycle through a chain is Refused", () => {
+    const { reg } = setup();
+    reg.upsertConcept("a", "A", "trk", [], "sess", false);
+    reg.upsertConcept("b", "B", "trk", ["a"], "sess", false);
+    reg.upsertConcept("c", "C", "trk", ["b"], "sess", false);
+    const r = reg.upsertConcept("a", "A", "trk", ["c"], "sess", false);
+    expect(r.ok).toBe(false);
+  });
+
+  test("a self-edge is Refused", () => {
+    const { reg } = setup();
+    reg.upsertConcept("a", "A", "trk", [], "sess", false);
+    expect(reg.upsertConcept("a", "A", "trk", ["a"], "sess", false).ok).toBe(false);
+  });
+
+  test("a built chain accepts forward edges and refuses every back-edge into it", () => {
+    const { reg } = setup();
+    const ids = ["n0", "n1", "n2", "n3", "n4", "n5"];
+    for (const id of ids) reg.upsertConcept(id, id, "trk", [], "sess", false);
+    // Build the chain n1->n0, n2->n1, ... (each depends on its predecessor): all valid.
+    for (let i = 1; i < ids.length; i++) {
+      const r = reg.upsertConcept(
+        ids[i] as string,
+        ids[i] as string,
+        "trk",
+        [ids[i - 1] as string],
+        "sess",
+        false,
+      );
+      expect(r.ok).toBe(true);
+    }
+    // Any edge from a lower node to a higher one closes a cycle and must be refused.
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const r = reg.upsertConcept(
+          ids[i] as string,
+          ids[i] as string,
+          "trk",
+          [ids[j] as string],
+          "sess",
+          false,
+        );
+        expect(r.ok).toBe(false);
+        // Re-establish the chain edge the refusal left untouched (upsert is all-or-nothing).
+        if (i > 0)
+          reg.upsertConcept(
+            ids[i] as string,
+            ids[i] as string,
+            "trk",
+            [ids[i - 1] as string],
+            "sess",
+            false,
+          );
+      }
+    }
+  });
+});
+
+describe("Property 4 — session end leaves zero open Activities", () => {
+  test("closeSession closes every open activity", () => {
+    const { reg, db } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    reg.openActivity("a2", "sess", "flash"); // auto-closes a1
+    reg.openActivity("a3", "sess", "code"); // auto-closes a2
+    reg.closeSession("sess");
+    const open = db
+      .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM activities WHERE closed_ms IS NULL")
+      .get();
+    expect(open?.n).toBe(0);
+  });
+
+  test("opening a new activity auto-closes the previous one", () => {
+    const { reg, db } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    reg.openActivity("a2", "sess", "flash");
+    const a1 = db
+      .query<{ closed_ms: number | null }, [string]>(
+        "SELECT closed_ms FROM activities WHERE id = ?",
+      )
+      .get("a1");
+    expect(a1?.closed_ms).not.toBeNull();
+  });
+});
+
+describe("Property 5 — every review-eligible Item has hints 1-3 at ratify time", () => {
+  test("an item cannot be proposed without a full 1-3 ladder", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    expect(() =>
+      proposeItem(reg, "i1", "a1", {
+        hints: [{ level: 1, text: "only one" }] as unknown as Item["hints"],
+      }),
+    ).toThrow();
+  });
+
+  test("pending proposals surfaced at activity close all carry hints 1-3", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    proposeItem(reg, "i2", "a1");
+    const pending = reg.pendingProposals("a1");
+    expect(pending.length).toBe(2);
+    for (const item of pending) {
+      expect([1, 2, 3].every((l) => item.hints.some((h) => h.level === l))).toBe(true);
+    }
+  });
+});
+
+describe("Hint escalation is server-side (ADR-0005)", () => {
+  test("levels are delivered strictly in order and exhaust at 3", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    const l1 = reg.nextHintLevel("i1");
+    const l2 = reg.nextHintLevel("i1");
+    const l3 = reg.nextHintLevel("i1");
+    const l4 = reg.nextHintLevel("i1");
+    expect(l1.ok && l1.value).toBe(1);
+    expect(l2.ok && l2.value).toBe(2);
+    expect(l3.ok && l3.value).toBe(3);
+    expect(l4.ok).toBe(false);
+  });
+});
+
+describe("Grader / FSRS mapping (plans/08)", () => {
+  function schedulable(reg: Registrar, id: string, activity: string) {
+    proposeItem(reg, id, activity);
+    reg.ratify(id, "kept");
+    reg.schedule(id);
+  }
+
+  test("deterministic: correct-no-hint=good, correct-hinted=hard, wrong=again", () => {
+    const { reg, db, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    schedulable(reg, "good", "a1");
+    schedulable(reg, "hard", "a1");
+    schedulable(reg, "bad", "a1");
+    // Make them due so scheduling actually advances.
+    clock.advance(DAY);
+    reg.record(attempt("good", "a1", true, 0), "sess");
+    reg.record(attempt("hard", "a1", true, 2), "sess");
+    reg.record(attempt("bad", "a1", false, 0), "sess");
+    const grades = db
+      .query<{ item_id: string; fsrs_grade: string }, []>(
+        "SELECT item_id, fsrs_grade FROM grade_reports ORDER BY id",
+      )
+      .all();
+    expect(grades.find((g) => g.item_id === "good")?.fsrs_grade).toBe("good");
+    expect(grades.find((g) => g.item_id === "hard")?.fsrs_grade).toBe("hard");
+    expect(grades.find((g) => g.item_id === "bad")?.fsrs_grade).toBe("again");
+  });
+
+  test("self-asserted easy and judged grades pass through unchanged", () => {
+    const { reg, db, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    schedulable(reg, "fc", "a1");
+    schedulable(reg, "eb", "a1");
+    clock.advance(DAY);
+    reg.record(
+      {
+        kind: "attempted",
+        item: "fc",
+        activity: "a1",
+        response: "x",
+        outcome: { adapter: "self_asserted", selfGrade: "easy" },
+        hintsUsed: 0,
+        context: "review",
+      },
+      "sess",
+    );
+    reg.record(
+      {
+        kind: "attempted",
+        item: "eb",
+        activity: "a1",
+        response: "long answer",
+        outcome: { adapter: "judged", report: { fsrsGrade: "hard", misconception: "borrow_move" } },
+        hintsUsed: 0,
+        context: "review",
+      },
+      "sess",
+    );
+    const grades = db
+      .query<{ item_id: string; fsrs_grade: string; raw: string }, []>(
+        "SELECT item_id, fsrs_grade, raw FROM grade_reports ORDER BY id",
+      )
+      .all();
+    expect(grades.find((g) => g.item_id === "fc")?.fsrs_grade).toBe("easy");
+    expect(grades.find((g) => g.item_id === "eb")?.fsrs_grade).toBe("hard");
+    // Raw GradeReport retained in full alongside the derived grade (plans/08).
+    const ebRaw = JSON.parse(grades.find((g) => g.item_id === "eb")?.raw ?? "{}");
+    expect(ebRaw.report.misconception).toBe("borrow_move");
+  });
+
+  test("a learner-initiated reveal on a due Item reschedules it as Again (plans/08)", () => {
+    const { reg, db, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    schedulable(reg, "i1", "a1");
+    // A correct first attempt advances the schedule (the fresh card is due now).
+    reg.record(attempt("i1", "a1", true), "sess");
+    const dueAfterAttempt = reg.itemState("i1")?.fsrs?.due as string;
+    // Jump past the due time so the Item is due again, then reveal (post-attempt, learner-initiated).
+    clock.set(new Date(dueAfterAttempt).getTime() + DAY);
+    const r = reg.record({ kind: "revealed", item: "i1", learnerInitiated: true }, "sess");
+    expect(r.ok).toBe(true);
+    // The reveal recorded an Again grade and rescheduled the Item as a lapse.
+    const last = db
+      .query<{ fsrs_grade: string; scheduled: number }, [string]>(
+        "SELECT fsrs_grade, scheduled FROM grade_reports WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get("i1");
+    expect(last?.fsrs_grade).toBe("again");
+    expect(last?.scheduled).toBe(1);
+    // Lapses are counted by the FSRS state — the reveal advanced the schedule as a failure.
+    expect(reg.itemState("i1")?.fsrs?.lapses).toBeGreaterThan(0);
+  });
+
+  test("a learner-initiated reveal on a not-yet-due Item logs Again but does not advance", () => {
+    const { reg, db } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    schedulable(reg, "i1", "a1");
+    reg.record(attempt("i1", "a1", true), "sess");
+    const dueAfterAttempt = reg.itemState("i1")?.fsrs?.due as string;
+    // Reveal while still before the due time (same-day): the grade is logged, schedule frozen.
+    const r = reg.record({ kind: "revealed", item: "i1", learnerInitiated: true }, "sess");
+    expect(r.ok).toBe(true);
+    expect(reg.itemState("i1")?.fsrs?.due).toBe(dueAfterAttempt);
+    const last = db
+      .query<{ fsrs_grade: string; scheduled: number }, [string]>(
+        "SELECT fsrs_grade, scheduled FROM grade_reports WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get("i1");
+    expect(last?.fsrs_grade).toBe("again");
+    expect(last?.scheduled).toBe(0);
+  });
+
+  test("scheduling updates only when the item is due (same-day re-attempts don't advance)", () => {
+    const { reg, db, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    schedulable(reg, "i1", "a1");
+    // First attempt: a new card is due immediately, so this one advances the schedule.
+    reg.record(attempt("i1", "a1", true), "sess");
+    const dueAfterFirst = reg.itemState("i1")?.fsrs?.due;
+    expect(dueAfterFirst).toBeDefined();
+    // Re-attempt before the new due time — schedule must not advance (same-day drill).
+    reg.record(attempt("i1", "a1", true), "sess");
+    expect(reg.itemState("i1")?.fsrs?.due).toBe(dueAfterFirst);
+    const sameDay = db
+      .query<{ scheduled: number }, [string]>(
+        "SELECT scheduled FROM grade_reports WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+      )
+      .get("i1");
+    expect(sameDay?.scheduled).toBe(0);
+    // Now jump past the due time and re-attempt — scheduling advances.
+    clock.set(new Date(dueAfterFirst as string).getTime() + DAY);
+    reg.record(attempt("i1", "a1", true), "sess");
+    expect(reg.itemState("i1")?.fsrs?.due).not.toBe(dueAfterFirst);
+  });
+});
+
+describe("Mastery = coverage × retention (plans/11 §2)", () => {
+  function scheduled(reg: Registrar, id: string, activity: string) {
+    proposeItem(reg, id, activity);
+    reg.ratify(id, "kept");
+    reg.schedule(id);
+  }
+
+  test("a concept with no evidence is unexplored, never failing", () => {
+    const { reg } = setup();
+    const m = reg.mastery("c1");
+    expect(m.coverage).toBe(0);
+    expect(m.retention).toBeUndefined();
+    expect(m.mastery).toBeUndefined();
+  });
+
+  test("coverage rises with distinct attempted items up to the target", () => {
+    const { reg, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    for (const id of ["m1", "m2", "m3"]) scheduled(reg, id, "a1");
+    clock.advance(DAY);
+    reg.record(attempt("m1", "a1", true), "sess");
+    const one = reg.mastery("c1");
+    expect(one.coverage).toBeCloseTo(1 / 3, 5);
+    reg.record(attempt("m2", "a1", true), "sess");
+    reg.record(attempt("m3", "a1", true), "sess");
+    const all = reg.mastery("c1");
+    expect(all.coverage).toBe(1);
+    expect(all.mastery).toBeGreaterThan(0);
+  });
+
+  test("retention decays monotonically between reviews", () => {
+    const { reg, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    scheduled(reg, "m1", "a1");
+    clock.advance(DAY);
+    reg.record(attempt("m1", "a1", true), "sess");
+    const r0 = reg.mastery("c1", clock());
+    clock.advance(10 * DAY);
+    const r1 = reg.mastery("c1", clock());
+    expect(r1.retention ?? 1).toBeLessThan(r0.retention ?? 0);
+  });
+});
+
+describe("Taint provenance on text-bearing records (ADR-0020)", () => {
+  test("an item born in a tainted session carries that mark; a clean one does not", () => {
+    const clock = mkClock();
+    const db = openDb(":memory:");
+    const reg = new Registrar(db, clock);
+    reg.openTrack("trk", "Rust", "sess", true);
+    reg.openSession("sess", "trk", true);
+    reg.upsertConcept("c1", "Borrowing", "trk", [], "sess", true);
+    reg.openActivity("a1", "sess", "quiz");
+    const tainted: ItemProposal = {
+      id: "dirty",
+      graderType: "deterministic",
+      prompt: "Which?",
+      body: MCQ,
+      hints: HINTS,
+      artifactRef: REF,
+      conceptLinks: ["c1"],
+      activityId: "a1",
+    };
+    reg.propose(tainted, "sess", true);
+    reg.propose({ ...tainted, id: "clean" }, "sess", false);
+
+    const dirty = reg.provenanceOf("dirty");
+    expect(dirty?.tainted).toBe(true);
+    expect(dirty?.sessionId).toBe("sess");
+    expect(reg.provenanceOf("clean")?.tainted).toBe(false);
+    // The item's own carried provenance mirrors the birth-session mark.
+    expect(reg.itemState("dirty")?.provenance.tainted).toBe(true);
+  });
+});
+
+describe("Deletion cascades are real (roadmap/01: forget is a DELETE, not a tombstone)", () => {
+  let db: ReturnType<typeof openDb>;
+  let reg: Registrar;
+  beforeEach(() => {
+    const s = setup();
+    db = s.db;
+    reg = s.reg;
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    reg.ratify("i1", "kept");
+    reg.schedule("i1");
+    reg.record(attempt("i1", "a1", true), "sess");
+  });
+
+  test("deleting a track cascades to items, attempts, grades, concepts", () => {
+    db.query("DELETE FROM tracks WHERE id = ?").run("trk");
+    for (const t of ["items", "item_attempts", "grade_reports", "concepts", "sessions"]) {
+      const n = db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${t}`).get();
+      expect(n?.n).toBe(0);
+    }
+  });
+});

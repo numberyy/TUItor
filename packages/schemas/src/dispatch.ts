@@ -1,0 +1,108 @@
+import { z } from "zod";
+
+// The Dispatch envelope (doc 6 §3): the single typed front door. Every call from every
+// client rides a request envelope and gets a response envelope back — full envelopes
+// both directions, caller identity, timing. The clock and any randomness are injected
+// through the request context; harness logic never reads them ambiently (ADR-0010).
+// A mismatched protocol version fails parse, so the handshake refuses the connection.
+
+export const PROTOCOL_VERSION = 1 as const;
+
+export const Caller = z.enum(["renderer", "agent", "conductor", "mcp"]);
+export type Caller = z.infer<typeof Caller>;
+
+// Injected ambient state. `nowMs` is the only clock; `seed` the only randomness source.
+// `session` is the calling session — the Journal partition key and the Taint subject. It
+// rides the context, not the params: it is ambient to the connection, like the clock, and
+// the same for every call in a session (a record's birth-session in params is data, a
+// separate thing). Absent only for pre-session calls (none in v0.1).
+export const DispatchContext = z.object({
+  nowMs: z.number().int().nonnegative(),
+  seed: z.number().int().optional(),
+  session: z.string().optional(),
+});
+export type DispatchContext = z.infer<typeof DispatchContext>;
+
+export const DispatchRequest = z.object({
+  protocolVersion: z.literal(PROTOCOL_VERSION),
+  callId: z.string(),
+  caller: Caller,
+  method: z.string(),
+  params: z.unknown(),
+  context: DispatchContext,
+});
+export type DispatchRequest = z.infer<typeof DispatchRequest>;
+
+// A permitted alternative the Registrar offers when it refuses (e.g. "hint level 1").
+export const PermittedAlternative = z.object({
+  method: z.string(),
+  description: z.string(),
+});
+export type PermittedAlternative = z.infer<typeof PermittedAlternative>;
+
+// The Registrar saying no, helpfully (CONTEXT: Refusal). A Refusal is correct behavior,
+// not an error — a structured return value carrying what was refused, why, and the
+// permitted alternatives that steer the caller.
+export const Refusal = z.object({
+  refused: z.string(),
+  reason: z.string(),
+  permitted: z.array(PermittedAlternative),
+});
+export type Refusal = z.infer<typeof Refusal>;
+
+// An internal error: a thrown failure on the call path that is NOT a pedagogical Refusal —
+// a SQLite write error, a corrupt stored record, a programming bug. It must never be dressed
+// as a Refusal (CONTEXT: a Refusal is correct behavior, the teaching rules saying no, never
+// an error): a caller that treats a lost DB write as "the rules said no" follows a permitted
+// alternative and the real failure is silently swallowed. So internal errors get their own
+// outcome — loud, journaled, carrying no permitted alternatives. Additive (the third outcome
+// variant); the protocol version is unchanged because every prior reader still parses ok and
+// refusal, and a reader that does not know `error` fails its discriminated parse loudly rather
+// than mistaking the failure for pedagogy.
+export const InternalError = z.object({
+  message: z.string(),
+});
+export type InternalError = z.infer<typeof InternalError>;
+
+export const DispatchResponse = z.object({
+  protocolVersion: z.literal(PROTOCOL_VERSION),
+  callId: z.string(),
+  // Reserved for response latency; intentionally always 0 in v0.1. Real wall-clock elapsed is
+  // an ambient read that would break byte-identical verification replay (ADR-0010), so it is
+  // not measured — the request's injected `nowMs` is the only timing carrier (the Journal
+  // stamps `recordedMs` from it). Do not wire UI or perf logic onto this field; it is a
+  // placeholder for a future deterministic measure, not a latency.
+  elapsedMs: z.number().nonnegative(),
+  result: z.discriminatedUnion("outcome", [
+    z.object({ outcome: z.literal("ok"), value: z.unknown() }),
+    z.object({ outcome: z.literal("refusal"), refusal: Refusal }),
+    z.object({ outcome: z.literal("error"), error: InternalError }),
+  ]),
+});
+export type DispatchResponse = z.infer<typeof DispatchResponse>;
+
+// Why a session became tainted, journaled alongside the sticky flag (ADR-0020; doc 6 §7).
+// `paste` and `ingestion` are caller-driven causes; `memory_out` is the back-door cause —
+// a Dispatch read loaded a tainted-origin record into the session, with zero caller
+// cooperation. `records` names what carried it in (the offending item/concept ids), so the
+// review UI can say why a clean-looking session is tainted.
+export const TaintCause = z.object({
+  origin: z.enum(["paste", "ingestion", "memory_out"]),
+  detail: z.string(),
+  records: z.array(z.string()).optional(),
+});
+export type TaintCause = z.infer<typeof TaintCause>;
+
+// The large-paste heuristic (roadmap 01 taint plumbing; ADR-0020): a single input chunk this
+// many characters or longer is treated as a candidate paste of outside material, prompting
+// "treat as untrusted? [y/N]". An accident-prevention heuristic, not a security boundary — the
+// real boundary is the learner's answer. The boundary is inclusive: a chunk of exactly this
+// length triggers the prompt (pinned by a test). Shared here so the renderer and its tests read
+// one constant, not a magic number each.
+export const PASTE_HEURISTIC_CHARS = 200;
+
+// Is `text` a large-paste candidate by the heuristic? Pure and clock-free; the prompt and the
+// taintSession call are the renderer's, the threshold is here.
+export function isLargePaste(text: string, boundary = PASTE_HEURISTIC_CHARS): boolean {
+  return text.length >= boundary;
+}

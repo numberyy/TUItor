@@ -1,0 +1,207 @@
+import {
+  BoxRenderable,
+  bold,
+  dim,
+  fg,
+  type KeyEvent,
+  type RenderContext,
+  type StyledText,
+  TextRenderable,
+} from "@opentui/core";
+import type { AttemptContext, HintLadder } from "@tuitor/schemas";
+import type { DispatchClient } from "../client";
+import { type PrefabDef, prefabManifest } from "../prefab";
+import { theme } from "../theme";
+import { hintAffordance } from "./hint";
+
+// Flashcard Prefab: front shown, the learner recalls, then flips ([space]/[enter]) to check
+// against the back and self-grades (again/hard/good/easy). Self-grading is the self-asserted
+// Grader adapter (CONTEXT: Grader) — the learner's own verdict becomes the attempt outcome;
+// the Registrar maps it to FSRS. [h] escalates the pre-authored hint ladder, [r] asks to
+// reveal (gated server-side: reveal-before-attempt is Refused and rendered verbatim).
+
+export type FlashcardProps = {
+  item: string;
+  activity: string;
+  front: string;
+  back: string;
+  context: AttemptContext;
+  hints: HintLadder;
+};
+
+const GRADES = ["again", "hard", "good", "easy"] as const;
+
+export const flashcardPrefab: PrefabDef<FlashcardProps> = {
+  manifest: prefabManifest({
+    name: "flashcard",
+    description: "A two-sided recall card: a prompt to recall, then its answer to self-grade.",
+    propsSchema: {
+      type: "object",
+      properties: { item: { type: "string" }, front: { type: "string" }, back: { type: "string" } },
+      required: ["item", "front", "back"],
+    },
+    events: [
+      { name: "attempted", payloadSchema: { type: "object" } },
+      { name: "hint_taken", payloadSchema: { type: "object" } },
+      { name: "revealed", payloadSchema: { type: "object" } },
+    ],
+  }),
+  mount({ ctx, props, client }) {
+    return new FlashcardRenderable(ctx, props, client);
+  },
+};
+
+class FlashcardRenderable extends BoxRenderable {
+  private flipped = false;
+  private graded = false;
+  private hintsUsed = 0;
+  private busy = false;
+  private readonly faceLine: TextRenderable;
+  private readonly statusLine: TextRenderable;
+  private readonly hint;
+
+  constructor(
+    ctx: RenderContext,
+    private readonly props: FlashcardProps,
+    private readonly client: DispatchClient,
+  ) {
+    super(ctx, {
+      id: `flashcard-${props.item}`,
+      border: true,
+      borderColor: theme.border,
+      title: "flashcard",
+      titleColor: theme.title,
+      flexDirection: "column",
+      width: "100%",
+      paddingLeft: 1,
+      paddingRight: 1,
+      focusable: true,
+    });
+    this.faceLine = new TextRenderable(ctx, { wrapMode: "word", content: this.renderFace() });
+    this.add(this.faceLine);
+    this.hint = hintAffordance({
+      ctx,
+      client,
+      item: props.item,
+      activity: props.activity,
+      hints: props.hints,
+    });
+    this.add(this.hint.view);
+    this.statusLine = new TextRenderable(ctx, { content: this.renderStatus() });
+    this.add(this.statusLine);
+    this.onKeyDown = (k) => this.handleKey(k);
+  }
+
+  private renderFace(): StyledText {
+    if (!this.flipped) {
+      return { chunks: [bold(fg(theme.text)(this.props.front))] } as StyledText;
+    }
+    return {
+      chunks: [
+        dim(this.props.front),
+        fg(theme.text)("\n"),
+        fg(theme.accent)("→ "),
+        fg(theme.text)(this.props.back),
+      ],
+    } as StyledText;
+  }
+
+  private renderStatus(): StyledText {
+    if (this.graded) return { chunks: [fg(theme.muted)("graded")] } as StyledText;
+    if (!this.flipped) {
+      return { chunks: [dim("[space] flip  [h] hint  [r] reveal")] } as StyledText;
+    }
+    return { chunks: [dim("grade: [1] again  [2] hard  [3] good  [4] easy")] } as StyledText;
+  }
+
+  private handleKey(k: KeyEvent): void {
+    if (this.busy || this.graded) return;
+    if (!this.flipped) {
+      if (k.name === "space" || k.name === "return") {
+        this.flipped = true;
+        this.faceLine.content = this.renderFace();
+        this.statusLine.content = this.renderStatus();
+        return;
+      }
+      if (k.name === "h") {
+        this.hintsUsed += 1;
+        void this.run(() => this.hint.request());
+        return;
+      }
+      if (k.name === "r") {
+        void this.run(() => this.reveal());
+        return;
+      }
+      return;
+    }
+    const grade = { "1": "again", "2": "hard", "3": "good", "4": "easy" }[k.name];
+    if (grade) void this.run(() => this.grade(grade as (typeof GRADES)[number]));
+  }
+
+  // Run one async action with the busy latch and a loud failure surface. `busy` is set before the
+  // await and always cleared in `finally`, so a rejected Dispatch call can never wedge the widget;
+  // the rejection is shown on the status line, never swallowed by the `void` at the call site.
+  private async run(action: () => Promise<void>): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await action();
+    } catch (e) {
+      this.statusLine.content = {
+        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
+      } as StyledText;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // Self-grading submits exactly one self-asserted attempt; `graded`/`busy` latch it so a
+  // double-press of the same grade key fires the Signal once. Runs inside `run` (busy + failure).
+  private async grade(selfGrade: (typeof GRADES)[number]): Promise<void> {
+    await this.client.call({
+      method: "record",
+      params: {
+        signal: {
+          kind: "attempted",
+          item: this.props.item,
+          activity: this.props.activity,
+          response: selfGrade,
+          outcome: { adapter: "self_asserted", selfGrade },
+          hintsUsed: this.hintsUsed,
+          context: this.props.context,
+        },
+        session: undefined,
+      },
+    });
+    this.graded = true;
+    this.statusLine.content = {
+      chunks: [fg(theme.correct)(`graded: ${selfGrade}`)],
+    } as StyledText;
+  }
+
+  // Runs inside `run`, which owns the busy latch and surfaces any thrown failure.
+  private async reveal(): Promise<void> {
+    const res = (await this.client.call({ method: "mayReveal", params: { item: this.props.item } }))
+      .result;
+    if (res.outcome === "refusal") {
+      this.statusLine.content = { chunks: [fg(theme.muted)(res.refusal.reason)] } as StyledText;
+      return;
+    }
+    // An internal error is a real failure, not a Refusal — surface it, never flip on it.
+    if (res.outcome === "error") {
+      this.statusLine.content = {
+        chunks: [fg(theme.wrong)(`reveal failed: ${res.error.message}`)],
+      } as StyledText;
+      return;
+    }
+    this.flipped = true;
+    this.faceLine.content = this.renderFace();
+    await this.client.call({
+      method: "record",
+      params: {
+        signal: { kind: "revealed", item: this.props.item, learnerInitiated: true },
+        session: undefined,
+      },
+    });
+  }
+}

@@ -1,0 +1,323 @@
+import { describe, expect, test } from "bun:test";
+import type { DispatchContext, TaintCause } from "@tuitor/schemas";
+import { Dispatch, openDb, Registrar } from "../src/index";
+import { HINTS, MCQ, REF, req } from "./helpers";
+
+function mk() {
+  const db = openDb(":memory:");
+  return { db, d: new Dispatch(db) };
+}
+
+const ctx = (nowMs: number, session?: string): DispatchContext => ({ nowMs, session });
+
+// Open a session with one item born in it. `tainted` controls the session/item birth taint.
+function sessionWithItem(reg: Registrar, session: string, itemId: string, tainted: boolean) {
+  reg.openTrack("t", "Rust", session, tainted);
+  reg.openSession(session, "t", tainted);
+  reg.upsertConcept("c", "Borrow", "t", [], session, tainted);
+  reg.openActivity(`${session}-a`, session, "quiz");
+  reg.propose(
+    {
+      id: itemId,
+      graderType: "deterministic",
+      prompt: "Which?",
+      body: MCQ,
+      hints: HINTS,
+      artifactRef: REF,
+      conceptLinks: ["c"],
+      activityId: `${session}-a`,
+    },
+    session,
+    tainted,
+  );
+}
+
+describe("Taint stickiness (ADR-0020 §1)", () => {
+  test("an explicit taintSession marks the session and reads back tainted", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 1);
+    reg.openTrack("t", "Rust", "s", false);
+    reg.openSession("s", "t", false);
+    expect(d.sessionTainted("s")).toBe(false);
+    d.taintSession("s", { origin: "paste", detail: "big paste" }, ctx(10));
+    expect(d.sessionTainted("s")).toBe(true);
+  });
+
+  test("removal can't untaint: there is no clear path — taint only ever sets", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 1);
+    reg.openTrack("t", "Rust", "s", false);
+    reg.openSession("s", "t", false);
+    d.taintSession("s", { origin: "ingestion", detail: "pdf" }, ctx(10));
+    // No API clears it; a second call cannot lower it.
+    d.taintSession("s", { origin: "paste", detail: "noise" }, ctx(20));
+    expect(d.sessionTainted("s")).toBe(true);
+  });
+
+  test("tainting an already-tainted session is idempotent and preserves the original cause", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 1);
+    reg.openTrack("t", "Rust", "s", false);
+    reg.openSession("s", "t", false);
+    const first: TaintCause = { origin: "ingestion", detail: "the original pdf" };
+    d.taintSession("s", first, ctx(10));
+    d.taintSession("s", { origin: "paste", detail: "a later paste" }, ctx(20));
+    // Exactly one taint row is journaled, and it carries the first cause.
+    const taintRows = db
+      .query<{ request: string }, [string]>(
+        "SELECT request FROM journal WHERE session_id = ? AND method = 'taintSession' ORDER BY id",
+      )
+      .all("s");
+    expect(taintRows.length).toBe(1);
+    const cause = (JSON.parse(taintRows[0]?.request ?? "{}").params as { cause: TaintCause }).cause;
+    expect(cause.detail).toBe("the original pdf");
+  });
+});
+
+describe("The taint cause's provenance appears in the Journal (ADR-0020 §1)", () => {
+  test("the journaled taint row carries origin, detail, and offending records", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 1);
+    reg.openTrack("t", "Rust", "s", false);
+    reg.openSession("s", "t", false);
+    d.taintSession("s", { origin: "paste", detail: "essay", records: ["src-1"] }, ctx(5));
+    const row = db
+      .query<{ request: string; response: string }, [string]>(
+        "SELECT request, response FROM journal WHERE session_id = ? AND method = 'taintSession'",
+      )
+      .get("s");
+    const cause = (JSON.parse(row?.request ?? "{}").params as { cause: TaintCause }).cause;
+    expect(cause.origin).toBe("paste");
+    expect(cause.records).toEqual(["src-1"]);
+    expect(JSON.parse(row?.response ?? "{}").result.value.tainted).toBe(true);
+  });
+});
+
+describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
+  test("a record written in a tainted session taints a fresh session that reads it", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    // Session A is tainted; it gives birth to an item.
+    sessionWithItem(reg, "A", "dirty", true);
+    // Fresh session B opens clean.
+    reg.openSession("B", "t", false);
+    expect(d.sessionTainted("B")).toBe(false);
+    // B reads the tainted-origin item through Dispatch — and becomes tainted, no cooperation.
+    const r = d.handle(req("itemState", { item: "dirty" }, 200, "rb", "B"));
+    expect(r.result.outcome).toBe("ok");
+    expect(d.sessionTainted("B")).toBe(true);
+  });
+
+  test("the propagation is checked at Dispatch before any tier logic — the journal shows the memory_out cause", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    sessionWithItem(reg, "A", "dirty", true);
+    reg.openSession("B", "t", false);
+    d.handle(req("itemState", { item: "dirty" }, 200, "rb", "B"));
+    const taint = db
+      .query<{ request: string }, [string]>(
+        "SELECT request FROM journal WHERE session_id = ? AND method = 'taintSession'",
+      )
+      .get("B");
+    const cause = (JSON.parse(taint?.request ?? "{}").params as { cause: TaintCause }).cause;
+    expect(cause.origin).toBe("memory_out");
+    expect(cause.records).toContain("A");
+  });
+
+  test("reading a clean record never taints", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    sessionWithItem(reg, "A", "clean", false);
+    reg.openSession("B", "t", false);
+    d.handle(req("itemState", { item: "clean" }, 200, "rb", "B"));
+    expect(d.sessionTainted("B")).toBe(false);
+  });
+
+  test("a read returning a mix of clean and tainted-origin records still taints", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    // Two items on the same activity, one tainted at birth, one clean, both scheduled-due.
+    reg.openTrack("t", "Rust", "A", false);
+    reg.openSession("A", "t", false);
+    reg.upsertConcept("c", "Borrow", "t", [], "A", false);
+    reg.openActivity("a", "A", "quiz");
+    const propose = (id: string, tainted: boolean) =>
+      reg.propose(
+        {
+          id,
+          graderType: "deterministic",
+          prompt: "Which?",
+          body: MCQ,
+          hints: HINTS,
+          artifactRef: REF,
+          conceptLinks: ["c"],
+          activityId: "a",
+        },
+        "A",
+        tainted,
+      );
+    propose("clean", false);
+    propose("dirty", true);
+    for (const id of ["clean", "dirty"]) {
+      reg.ratify(id, "kept");
+      reg.schedule(id);
+    }
+    reg.openSession("B", "t", false);
+    // dueReviews returns both items; the mix must still taint B.
+    const r = d.handle(req("dueReviews", { nowMs: 10 ** 13 }, 200, "due", "B"));
+    expect(r.result.outcome).toBe("ok");
+    expect(d.sessionTainted("B")).toBe(true);
+  });
+
+  test("memory-out taint is itself sticky and idempotent across repeated reads", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    sessionWithItem(reg, "A", "dirty", true);
+    reg.openSession("B", "t", false);
+    d.handle(req("itemState", { item: "dirty" }, 200, "r1", "B"));
+    d.handle(req("itemState", { item: "dirty" }, 300, "r2", "B"));
+    const rows = db
+      .query<{ n: number }, [string]>(
+        "SELECT COUNT(*) AS n FROM journal WHERE session_id = ? AND method = 'taintSession'",
+      )
+      .get("B");
+    expect(rows?.n).toBe(1); // tainted once, not on every read
+  });
+
+  test("numbers carry no taint: a mastery read of a tainted-origin concept never taints", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    sessionWithItem(reg, "A", "dirty", true);
+    reg.openSession("B", "t", false);
+    // mastery returns only numbers (coverage/retention) — no text-bearing record, no taint.
+    d.handle(req("mastery", { concept: "c" }, 200, "m", "B"));
+    expect(d.sessionTainted("B")).toBe(false);
+  });
+});
+
+// Seed one Item, born in `session`, walked all the way to `scheduled` so it is due now and
+// surfaces in review/recap. `tainted` controls the session/item birth taint. The Item links a
+// Concept on the same Track so the Track-scoped recap/due query finds it.
+function seedScheduled(
+  reg: Registrar,
+  track: string,
+  session: string,
+  itemId: string,
+  tainted: boolean,
+) {
+  reg.openTrack(track, "Rust", session, tainted);
+  reg.openSession(session, track, tainted);
+  reg.upsertConcept("c", "Borrow", track, [], session, tainted);
+  reg.openActivity(`${session}-a`, session, "quiz");
+  reg.propose(
+    {
+      id: itemId,
+      graderType: "deterministic",
+      prompt: "Which?",
+      body: MCQ,
+      hints: HINTS,
+      artifactRef: REF,
+      conceptLinks: ["c"],
+      activityId: `${session}-a`,
+    },
+    session,
+    tainted,
+  );
+  reg.ratify(itemId, "kept");
+  reg.schedule(itemId);
+}
+
+describe("Memory-out taint through the Conductor and resume (ADR-0020 §4, finding)", () => {
+  // ADR-0020 names "review judging" and "cold-resume seeds" as loads that must taint the
+  // reading session. These are the paths a tainted Track's Items actually surface in v0.1
+  // (offline review and the cold-resume recap), and the Conductor pulls the due Items via the
+  // Registrar internally — so the propagation must cover what the session consumed, not just
+  // what a route's response literally carries. Each case taints with ZERO caller cooperation.
+
+  test("an offline review of a tainted-origin Item taints the reviewing session", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    // A tainted session births a scheduled (due) Item.
+    seedScheduled(reg, "t", "A", "dirty", true);
+    // A fresh clean Review session B starts a review — far-future clock so the Item is due.
+    reg.openSession("B", "t", false);
+    expect(d.sessionTainted("B")).toBe(false);
+    const started = d.handle(req("startReview", {}, 10 ** 13, "sr", "B"));
+    expect(started.result.outcome).toBe("ok");
+    // startReview returns only a count, yet B has consumed the tainted due queue — B is tainted.
+    expect(d.sessionTainted("B")).toBe(true);
+  });
+
+  test("reviewNext mounting a tainted-origin Item taints the reviewing session", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    seedScheduled(reg, "t", "A", "dirty", true);
+    reg.openSession("B", "t", false);
+    d.handle(req("startReview", {}, 10 ** 13, "sr", "B"));
+    // Even if startReview's propagation were removed, next() surfaces the Item's prompt text.
+    const step = d.handle(req("reviewNext", {}, 10 ** 13, "rn", "B"));
+    expect(step.result.outcome).toBe("ok");
+    expect(d.sessionTainted("B")).toBe(true);
+  });
+
+  test("a cold-resume recap of a tainted-origin Item taints the resuming session", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    seedScheduled(reg, "t", "A", "dirty", true);
+    // resumeTrack composes a cold recap from the Track's due+recent Items (A is closed-less but
+    // far in the past relative to the resume clock, so the window has lapsed → cold).
+    reg.closeSession("A");
+    const plan = d.handle(req("resumeTrack", { track: "t", newSession: "B" }, 10 ** 13, "rt"));
+    expect(plan.result.outcome).toBe("ok");
+    // The fresh cold Session B was seeded with the tainted recap — it is tainted, no cooperation.
+    expect(d.sessionTainted("B")).toBe(true);
+  });
+
+  test("a clean Track's review never taints the reviewing session", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    seedScheduled(reg, "t", "A", "clean", false);
+    reg.openSession("B", "t", false);
+    d.handle(req("startReview", {}, 10 ** 13, "sr", "B"));
+    d.handle(req("reviewNext", {}, 10 ** 13, "rn", "B"));
+    expect(d.sessionTainted("B")).toBe(false);
+  });
+
+  test("the reviewing session's taint records the memory_out cause in the Journal", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    seedScheduled(reg, "t", "A", "dirty", true);
+    reg.openSession("B", "t", false);
+    d.handle(req("startReview", {}, 10 ** 13, "sr", "B"));
+    const taint = db
+      .query<{ request: string }, [string]>(
+        "SELECT request FROM journal WHERE session_id = ? AND method = 'taintSession'",
+      )
+      .get("B");
+    const cause = (JSON.parse(taint?.request ?? "{}").params as { cause: TaintCause }).cause;
+    expect(cause.origin).toBe("memory_out");
+    expect(cause.records).toContain("A");
+  });
+});
+
+describe("taintSession is routable over the wire (uniform seam)", () => {
+  test("a taintSession envelope marks the session and returns ok", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 1);
+    reg.openTrack("t", "Rust", "s", false);
+    reg.openSession("s", "t", false);
+    const r = d.handle(
+      req("taintSession", { session: "s", cause: { origin: "paste", detail: "x" } }, 5, "t0", "s"),
+    );
+    expect(r.result.outcome).toBe("ok");
+    expect(d.sessionTainted("s")).toBe(true);
+  });
+
+  test("a taintSession envelope with a malformed cause is Refused, never throws", () => {
+    const { d } = mk();
+    const r = d.handle(
+      req("taintSession", { session: "s", cause: { origin: "bogus" } }, 5, "t1", "s"),
+    );
+    expect(r.result.outcome).toBe("refusal");
+  });
+});

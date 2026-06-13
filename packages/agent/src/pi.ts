@@ -1,0 +1,224 @@
+import {
+  AuthStorage,
+  type CreateAgentSessionResult,
+  createAgentSession,
+  DefaultResourceLoader,
+  type ExtensionAPI,
+  getAgentDir,
+  ModelRegistry,
+  SessionManager,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import type { DispatchResponse } from "@tuitor/schemas";
+import type { ProviderModelConfig } from "./config";
+import {
+  type AssembledMessage,
+  assemble,
+  type ConversationEntry,
+  type FrozenContext,
+} from "./context";
+import type { DispatchMove } from "./port";
+import { PEDAGOGY_PROMPT } from "./prompt";
+import { callTool, TUTORING_TOOLS, type TutoringTool } from "./tools";
+import { zodToTypebox } from "./typebox";
+
+// The pi adapter (ADR-0002, ADR-0017; doc 6 §6): the AgentPort implementation backed by pi's
+// `createAgentSession`. It is the *only* module that imports pi. Three seams meet here, and
+// nowhere else:
+//   1. Tools: our Zod tutoring tools (tools.ts) become pi typebox ToolDefinitions; pi's own
+//      coding tools are never registered (noTools:"all"). A tool's execute validates the model's
+//      arguments Zod-side (the checkpoint), emits the Dispatch move through the injected `emit`,
+//      and hands the DispatchResponse back to the model as the tool result — so a Refusal reaches
+//      the model as a normal answer carrying its permitted alternatives.
+//   2. Context: the ContextAssembler (context.ts) owns the cache-safe message layout; pi's
+//      `context` hook is the one-line adapter that swaps pi's messages for ours (doc 6 §6). Our
+//      `system` injections render on the provider's cache-safe path (a leading system block;
+//      mid-conversation system blocks fold into text where the provider has no native slot — the
+//      designed text-block fallback).
+//   3. Session files: pi's SessionManager writes the model-layer JSONL under our data dir, so a
+//      respawned agent warm-resumes from it plus Registrar state (ADR-0017). The Journal stays
+//      the harness-layer source of truth; these two records are intentionally separate (doc 6 §3).
+//
+// Provider/model config is env-driven (config.ts); exactly one model runs in this loop
+// (ADR-0011). The API key is passed to pi in-memory and never written by us.
+
+// How a tutoring tool reaches the daemon: emit one Dispatch move as the agent caller, await its
+// response. In production this is the agent client's emitMove bound to the live connection; in
+// tests it is a recording stub — the seam never knows the difference, which is what makes the
+// adapter testable with zero processes.
+export type EmitMove = (move: DispatchMove) => Promise<DispatchResponse>;
+
+// pi's built-in tool names, excluded from a tutoring session so the model can never call them
+// (ADR-0002). This is the full built-in set pi advertises by default (read/bash/edit/write plus
+// the read-only extras), dropped from the registry; adding a future built-in adds a name here.
+const PI_CODING_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
+// Map one tutoring tool to a pi ToolDefinition. The parameters are converted to typebox at the
+// seam (typebox.ts); execute re-validates Zod-side (callTool) so a payload pi's typebox waved
+// through is still a clean refusal, emits the move, and renders the DispatchResponse back to the
+// model as text. A Refusal is returned as content, not thrown: the model must see it to follow
+// the permitted alternative (CONTEXT: Refusal is correct behavior, not an error).
+function toPiTool(t: TutoringTool, emit: EmitMove): ToolDefinition {
+  return {
+    name: t.method,
+    label: t.method,
+    description: t.description,
+    parameters: zodToTypebox(t.params),
+    async execute(_callId, params) {
+      let move: DispatchMove;
+      try {
+        move = callTool(t, params);
+      } catch (e) {
+        // The Zod checkpoint rejected the model's arguments. Hand the model the validation
+        // error as a tool result so it can correct itself — never crash the turn.
+        return {
+          content: [{ type: "text", text: `invalid arguments: ${(e as Error).message}` }],
+          details: undefined,
+        };
+      }
+      const response = await emit(move);
+      return {
+        content: [{ type: "text", text: JSON.stringify(response.result) }],
+        details: response,
+      };
+    },
+  } as ToolDefinition;
+}
+
+// Build the full tutoring tool set as pi ToolDefinitions. This is the only set the model sees;
+// pi's read/bash/edit/write are disabled at session creation.
+export function buildTutoringToolDefs(emit: EmitMove): ToolDefinition[] {
+  return TUTORING_TOOLS.map((t) => toPiTool(t, emit));
+}
+
+// The ContextAssembler bound as pi's `context` hook (doc 6 §6 "a one-line adapter over it"). On
+// every LLM call pi hands us its messages; we ignore them and return the assembler's exact array,
+// rebuilt from the frozen context + the conversation the adapter tracks. The frozen prefix stays
+// byte-identical across turns because FrozenContext never mutates (ADR-0011). Returning the
+// assembled messages — not editing pi's in place — is what keeps the cached prefix intact.
+export function tutorContextExtension(
+  frozen: FrozenContext,
+  conversation: ConversationEntry[],
+  budgetTokens: number,
+): (pi: ExtensionAPI) => void {
+  return (pi) => {
+    pi.on("context", () => {
+      const { messages } = assemble(frozen, conversation, budgetTokens);
+      return { messages: messages.map(toPiMessage) };
+    });
+  };
+}
+
+// The loud budget guard for the live path. pi *swallows* errors thrown inside its `context` hook
+// (it falls back to its own messages rather than propagating), so the budget check cannot rely on
+// the hook to fail loud — that would be exactly the silent degradation ADR-0011 forbids. Instead
+// the wake-loop caller invokes this before each `prompt()`: assemble() throws ContextBudgetError
+// (naming compact()) if the context would exceed the budget, and that throw propagates to the
+// caller, never into pi's swallowing hook. The context hook still re-assembles to produce the
+// messages; this is the duplicate-but-loud check that owns the failure.
+export function assertContextFits(deps: PiSessionDeps): void {
+  assemble(deps.frozen, deps.conversation, deps.config.contextBudget);
+}
+
+// Map one assembled message onto a pi UserMessage. v0.1 uses the text-block fallback uniformly:
+// our `system` role (the frozen prefix head and the appended Digest injections) has no native
+// mid-conversation slot on every provider, so it folds into a user block tagged `[system]`; an
+// `assistant` entry folds the same way tagged `[assistant]`. The timestamp is fixed at 0 so the
+// injected array is deterministic — the byte-identical-prefix guarantee lives in the assembler's
+// `prefix` (context.ts), not in pi's per-message timestamps. The native mid-conversation system
+// path is the v0.2 upgrade (doc 6 §6) once a provider that exposes it is wired.
+function toPiMessage(m: AssembledMessage): { role: "user"; content: string; timestamp: number } {
+  const text = m.role === "user" ? m.text : `[${m.role}]\n${m.text}`;
+  return { role: "user", content: text, timestamp: 0 };
+}
+
+// What the pi adapter needs from outside: the env-driven config, the data dir for session files,
+// and the emit callback that carries tutoring moves to the daemon. The frozen context + the
+// (mutable, append-only) conversation are the assembler's inputs; the adapter owns neither's
+// content, only their wiring into pi.
+export type PiSessionDeps = {
+  config: ProviderModelConfig;
+  dataDir: string;
+  emit: EmitMove;
+  frozen: FrozenContext;
+  conversation: ConversationEntry[];
+  // A model to use directly instead of resolving config.provider/model through the registry.
+  // Production omits it (the one model is env-config'd, ADR-0011); the zero-token test injects
+  // pi's faux model here so the whole adapter — tools, context hook, session files — runs with
+  // no API call. `unknown` keeps pi-ai out of this module's type surface; pi validates the model.
+  model?: unknown;
+};
+
+// The frozen context the assembler and pi both build from. The profile snapshot is captured once
+// at session start (ADR-0011); the tools are advertised to the assembler's prefix as name +
+// description + typebox schema, so the prefix reflects exactly what the model can call.
+export function buildFrozenContext(profileSnapshot: string): FrozenContext {
+  return {
+    systemPrompt: PEDAGOGY_PROMPT,
+    profileSnapshot,
+    tools: TUTORING_TOOLS.map((t) => ({
+      name: t.method,
+      description: t.description,
+      parameters: zodToTypebox(t.params),
+    })),
+  };
+}
+
+// Create the pi-backed AgentSession with our tutoring tools and model. pi's coding tools are
+// disabled (noTools:"all"); the model comes from env config (one model, ADR-0011); the session
+// JSONL lives under our data dir so a respawned agent warm-resumes from it. The API key is passed
+// in-memory via the provider call config and never written by us.
+export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentSessionResult> {
+  // The API key rides an in-memory runtime override — never written to auth.json (local-first;
+  // the key leaves the machine only as the provider call). ModelRegistry resolves the one model
+  // by provider+id from config (ADR-0011: exactly one model in this loop).
+  const authStorage = AuthStorage.inMemory();
+  authStorage.setRuntimeApiKey(deps.config.provider, deps.config.apiKey);
+  const modelRegistry = ModelRegistry.create(authStorage);
+  const model = deps.model ?? modelRegistry.find(deps.config.provider, deps.config.model);
+  if (!model) {
+    throw new Error(
+      `model not found: ${deps.config.provider}/${deps.config.model}. ` +
+        `Check TUITOR_AGENT_PROVIDER / TUITOR_AGENT_MODEL against the built-in model list.`,
+    );
+  }
+  // The resource loader carries our two layout inputs into pi: the pedagogy prompt as pi's
+  // system prompt (the frozen-prefix head — the rules live in the Registrar, not here), and the
+  // ContextAssembler bound as the `context` hook (extensionFactories) so every LLM call uses our
+  // exact cache-safe layout (doc 6 §6, ADR-0011). Disk discovery is off (noExtensions et al.) so
+  // a tutoring session loads no arbitrary project extension, skill, or context file — only our
+  // wiring. The conversation array is the assembler's append-only store; the adapter's caller
+  // appends learner/tutor turns and Digests to it.
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: deps.dataDir,
+    agentDir: getAgentDir(),
+    systemPrompt: deps.frozen.systemPrompt,
+    extensionFactories: [
+      tutorContextExtension(deps.frozen, deps.conversation, deps.config.contextBudget),
+    ],
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+  });
+  await resourceLoader.reload();
+  const sessionDir = `${deps.dataDir}/pi-sessions`;
+  return createAgentSession({
+    // pi owns Model<any>; keeping pi-ai out of our type surface means casting here at the one
+    // seam that talks to pi. The model is either pi's faux model (tests) or a ModelRegistry
+    // result (production) — both are pi Models, validated by createAgentSession.
+    model: model as NonNullable<Parameters<typeof createAgentSession>[0]>["model"],
+    // Disable pi's built-in coding tools and exclude them outright, so the model sees ONLY our
+    // tutoring tools (ADR-0002: "pi's coding tools not registered"). `noTools:"builtin"` keeps
+    // customTools active while suppressing read/bash/edit/write; excludeTools drops them from the
+    // registry entirely, including the extras (grep/find/ls), so none can ever be advertised.
+    noTools: "builtin",
+    excludeTools: PI_CODING_TOOLS,
+    customTools: buildTutoringToolDefs(deps.emit),
+    authStorage,
+    modelRegistry,
+    resourceLoader,
+    sessionManager: SessionManager.create(deps.dataDir, sessionDir),
+  });
+}

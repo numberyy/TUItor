@@ -1,0 +1,421 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`golden markdown @ 40 cols 1`] = `
+"Move semantics                          
+In Rust, ownership moves unless you     
+borrow.                                 
+• it is copied                          
+• it is moved                           
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden markdown @ 80 cols 1`] = `
+"Move semantics                                                                  
+In Rust, ownership moves unless you borrow.                                     
+• it is copied                                                                  
+• it is moved                                                                   
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden markdown @ 120 cols 1`] = `
+"Move semantics                                                                                                          
+In Rust, ownership moves unless you borrow.                                                                             
+• it is copied                                                                                                          
+• it is moved                                                                                                           
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden quiz-mcq @ 40 cols 1`] = `
+"┌─quiz─────────────────────────────────┐
+│ What happens when you pass a String  │
+│ by value?                            │
+│ ● copied                             │
+│ ○ moved                              │
+│ ○ borrowed                           │
+│                                      │
+│ [h] hint                             │
+│ [enter] submit  [h] hint  [r] reveal │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden quiz-mcq @ 80 cols 1`] = `
+"┌─quiz─────────────────────────────────────────────────────────────────────────┐
+│ What happens when you pass a String by value?                                │
+│ ● copied                                                                     │
+│ ○ moved                                                                      │
+│ ○ borrowed                                                                   │
+│                                                                              │
+│ [h] hint                                                                     │
+│ [enter] submit  [h] hint  [r] reveal                                         │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden quiz-mcq @ 120 cols 1`] = `
+"┌─quiz─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ What happens when you pass a String by value?                                                                        │
+│ ● copied                                                                                                             │
+│ ○ moved                                                                                                              │
+│ ○ borrowed                                                                                                           │
+│                                                                                                                      │
+│ [h] hint                                                                                                             │
+│ [enter] submit  [h] hint  [r] reveal                                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden quiz-short @ 40 cols 1`] = `
+"┌─quiz─────────────────────────────────┐
+│ Name the trait that makes a type     │
+│ copyable.                            │
+│ > ▏                                  │
+│ [h] hint                             │
+│ [enter] submit  [h] hint  [r] reveal │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden quiz-short @ 80 cols 1`] = `
+"┌─quiz─────────────────────────────────────────────────────────────────────────┐
+│ Name the trait that makes a type copyable.                                   │
+│ > ▏                                                                          │
+│ [h] hint                                                                     │
+│ [enter] submit  [h] hint  [r] reveal                                         │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden quiz-short @ 120 cols 1`] = `
+"┌─quiz─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Name the trait that makes a type copyable.                                                                           │
+│ > ▏                                                                                                                  │
+│ [h] hint                                                                                                             │
+│ [enter] submit  [h] hint  [r] reveal                                                                                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden flashcard @ 40 cols 1`] = `
+"┌─flashcard────────────────────────────┐
+│ What does \`move\` do to a binding?    │
+│ [h] hint                             │
+│ [space] flip  [h] hint  [r] reveal   │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden flashcard @ 80 cols 1`] = `
+"┌─flashcard────────────────────────────────────────────────────────────────────┐
+│ What does \`move\` do to a binding?                                            │
+│ [h] hint                                                                     │
+│ [space] flip  [h] hint  [r] reveal                                           │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden flashcard @ 120 cols 1`] = `
+"┌─flashcard────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ What does \`move\` do to a binding?                                                                                    │
+│ [h] hint                                                                                                             │
+│ [space] flip  [h] hint  [r] reveal                                                                                   │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden ratify @ 40 cols 1`] = `
+"┌─ratify───────────────────────────────┐
+│ Keep this as a review card?          │
+│ MCQ · What happens when you pass a   │
+│ String by value?                     │
+│ [k] keep  [e] edit  [d] drop         │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden ratify @ 80 cols 1`] = `
+"┌─ratify───────────────────────────────────────────────────────────────────────┐
+│ Keep this as a review card?                                                  │
+│ MCQ · What happens when you pass a String by value?                          │
+│ [k] keep  [e] edit  [d] drop                                                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden ratify @ 120 cols 1`] = `
+"┌─ratify───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Keep this as a review card?                                                                                          │
+│ MCQ · What happens when you pass a String by value?                                                                  │
+│ [k] keep  [e] edit  [d] drop                                                                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden status-bar @ 40 cols 1`] = `
+" move █████  borrow ██░░░  lifetimes    
+ ·····   │ due 7                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden status-bar @ 80 cols 1`] = `
+" move █████  borrow ██░░░  lifetimes ·····   │ due 7                            
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden status-bar @ 120 cols 1`] = `
+" move █████  borrow ██░░░  lifetimes ·····   │ due 7                                                                    
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden exit-ticket @ 40 cols 1`] = `
+"┌─exit ticket──────────────────────────┐
+│ One minute on what you just learned: │
+│ • What does move do?                 │
+│ • When is a value copied?            │
+│ [enter] finish                       │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden exit-ticket @ 80 cols 1`] = `
+"┌─exit ticket──────────────────────────────────────────────────────────────────┐
+│ One minute on what you just learned:                                         │
+│ • What does move do?                                                         │
+│ • When is a value copied?                                                    │
+│ [enter] finish                                                               │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden exit-ticket @ 120 cols 1`] = `
+"┌─exit ticket──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ One minute on what you just learned:                                                                                 │
+│ • What does move do?                                                                                                 │
+│ • When is a value copied?                                                                                            │
+│ [enter] finish                                                                                                       │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;

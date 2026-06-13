@@ -1,0 +1,823 @@
+import type { Database } from "bun:sqlite";
+import {
+  type ArtifactRef,
+  type GraderType,
+  type Item,
+  type ItemBody,
+  Item as ItemSchema,
+  type ItemStatus,
+  type Provenance,
+  type Refusal,
+  type Signal,
+} from "@tuitor/schemas";
+import { gradeFromOutcome, newCardState, retrievability, schedule } from "./fsrs";
+
+// The Registrar (CONTEXT; doc 6 §1): the one module that owns all learner-memory writes
+// and all academic rules. Lives in tuitord behind Dispatch. Pedagogy rules are
+// preconditions here, never prompts (ADR-0005): reveal requires a prior attempt, hint
+// escalation is server-side, nothing unratified ever schedules. A rule violation returns
+// a structured Refusal carrying permitted alternatives — never an exception.
+//
+// The clock is constructor-injected (ADR-0010): no ambient Date.now anywhere, so recorded
+// sessions replay byte-identically.
+
+export type Clock = () => number;
+
+export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal };
+
+function ok<T>(value: T): Result<T> {
+  return { ok: true, value };
+}
+function refuse<T>(
+  refused: string,
+  reason: string,
+  permitted: Refusal["permitted"] = [],
+): Result<T> {
+  return { ok: false, refusal: { refused, reason, permitted } };
+}
+
+// A proposed Item, before it is persisted (the agent authors content; the Registrar gates
+// and stores). Identity, status, provenance and FSRS state are owned by the Registrar.
+export type ItemProposal = {
+  id: string;
+  graderType: GraderType;
+  prompt: string;
+  body: ItemBody;
+  hints: Item["hints"];
+  artifactRef: ArtifactRef;
+  conceptLinks: string[];
+  activityId: string;
+};
+
+export type Mastery = {
+  concept: string;
+  coverage: number;
+  retention: number | undefined;
+  mastery: number | undefined;
+};
+
+export type SessionRow = {
+  id: string;
+  opened_ms: number;
+  closed_ms: number | null;
+  last_activity_ms: number;
+};
+
+type ItemRow = {
+  id: string;
+  session_id: string;
+  activity_id: string | null;
+  episode_id: string | null;
+  status: ItemStatus;
+  content: string;
+  fsrs: string | null;
+  birth_session: string;
+  tainted: number;
+};
+
+const COVERAGE_TARGET_N = 3;
+
+export class Registrar {
+  constructor(
+    private readonly db: Database,
+    private readonly clock: Clock,
+  ) {}
+
+  // --- Track / Session lifecycle ----------------------------------------------------
+
+  openTrack(id: string, topic: string, session: string, tainted: boolean): void {
+    this.db
+      .query(
+        "INSERT INTO tracks (id, topic, created_ms, birth_session, tainted) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(id, topic, this.clock(), session, tainted ? 1 : 0);
+  }
+
+  // Opening a Session also opens its Episode (CONTEXT: a Session maps to one Episode). The
+  // Episode is the durable diary moments anchor to; its id is derived from the session so the
+  // 1:1 is structural. Both rows write together so a Session always has its Episode.
+  openSession(id: string, track: string, tainted: boolean): void {
+    const now = this.clock();
+    this.db.transaction(() => {
+      this.db
+        .query(
+          "INSERT INTO sessions (id, track_id, opened_ms, last_activity_ms, tainted) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(id, track, now, now, tainted ? 1 : 0);
+      this.db
+        .query("INSERT INTO episodes (id, session_id, birth_session, tainted) VALUES (?, ?, ?, ?)")
+        .run(episodeIdOf(id), id, id, tainted ? 1 : 0);
+    })();
+  }
+
+  // The Episode a Session maps to (1:1). Read from the row so a session opened before this log
+  // existed returns null rather than a dangling FK.
+  private episodeOf(session: string): string | null {
+    return (
+      this.db
+        .query<{ id: string }, [string]>("SELECT id FROM episodes WHERE session_id = ?")
+        .get(session)?.id ?? null
+    );
+  }
+
+  // Append one Episode moment for a pedagogically meaningful Signal (doc 6 §1), returning its
+  // row id so a proposed Item can anchor to it. A no-op (returns null) if the session has no
+  // Episode. Carries birth-session provenance for taint (ADR-0020). Called only from inside an
+  // already-open transaction (propose()/record()), so it never opens its own.
+  private appendMoment(
+    session: string,
+    kind: string,
+    item: string | null,
+    tainted: boolean,
+  ): number | null {
+    const episode = this.episodeOf(session);
+    if (!episode) return null;
+    return (
+      this.db
+        .query<{ id: number }, [string, string, string, string | null, number, string, number]>(
+          `INSERT INTO episode_moments (episode_id, session_id, kind, item_id, recorded_ms, birth_session, tainted)
+           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        )
+        .get(episode, session, kind, item, this.clock(), session, tainted ? 1 : 0)?.id ?? null
+    );
+  }
+
+  // Stamp a Session's last-activity time from the injected clock. Dispatch calls this on every
+  // session-bearing request so the warm/cold resume decision (ADR-0013) is measured against
+  // real activity, not just open time. Bumps only forward and only an open Session — a closed
+  // Session's idle clock is frozen at its close. No-op on an unknown session.
+  touchSession(session: string): void {
+    // Read the injected clock once: under a stepping clock, two reads would write an older
+    // stamp than the guard compares against. One `now` keeps the stamp and the guard coherent.
+    const now = this.clock();
+    this.db
+      .query(
+        "UPDATE sessions SET last_activity_ms = ? WHERE id = ? AND closed_ms IS NULL AND last_activity_ms < ?",
+      )
+      .run(now, session, now);
+  }
+
+  // The most recent Session of a Track (by open time), or null if the Track has none. The warm/
+  // cold resume decision reads this row's open/close state and last-activity time.
+  latestSession(track: string): SessionRow | null {
+    return this.db
+      .query<SessionRow, [string]>(
+        "SELECT id, opened_ms, closed_ms, last_activity_ms FROM sessions WHERE track_id = ? ORDER BY opened_ms DESC, rowid DESC LIMIT 1",
+      )
+      .get(track);
+  }
+
+  // The Track a Session belongs to (CONTEXT: a Session belongs to exactly one Track, or to
+  // Review). Used to scope a Track resume's recap/review to that Track's Items. null for an
+  // unknown session (or a Review session, which carries no Track).
+  trackOfSession(session: string): string | null {
+    return (
+      this.db
+        .query<{ track_id: string | null }, [string]>("SELECT track_id FROM sessions WHERE id = ?")
+        .get(session)?.track_id ?? null
+    );
+  }
+
+  trackExists(track: string): boolean {
+    return (
+      this.db
+        .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM tracks WHERE id = ?")
+        .get(track)?.n === 1
+    );
+  }
+
+  // The most recently authored review-eligible Items (scheduled, FSRS-backed), newest first.
+  // The cold-resume recap composes from due + recent (ADR-0013): recent Items fill the recap
+  // when too few are actually due, so a returning learner always gets a retrieval bookend.
+  // `track` scopes to one Track (cold resume re-enters a Track, CONTEXT); omitted, it spans
+  // all Tracks (the cross-Track Review session). Items are Track-scoped through their Concepts
+  // (item_concepts -> concepts.track_id); an Item links ≥1 Concept, so the join is DISTINCT.
+  recentItems(limit: number, track?: string): Item[] {
+    if (limit <= 0) return [];
+    const rows = track
+      ? this.db
+          .query<ItemRow, [string, number]>(
+            `SELECT DISTINCT i.* FROM items i
+             JOIN item_concepts ic ON ic.item_id = i.id
+             JOIN concepts c ON c.id = ic.concept_id
+             WHERE c.track_id = ? AND i.status = 'scheduled' AND i.fsrs IS NOT NULL
+             ORDER BY i.rowid DESC LIMIT ?`,
+          )
+          .all(track, limit)
+      : this.db
+          .query<ItemRow, [number]>(
+            "SELECT * FROM items WHERE status = 'scheduled' AND fsrs IS NOT NULL ORDER BY rowid DESC LIMIT ?",
+          )
+          .all(limit);
+    return rows.map((r) => this.rowToItem(r));
+  }
+
+  // Session taint flag — sticky, owned here like all session state. Dispatch flips it
+  // (via taintSession or memory-out propagation) and journals the cause; the Registrar
+  // only stores the bit. Removal can't untaint (the context already absorbed the source),
+  // so this only ever sets, never clears.
+  sessionTainted(session: string): boolean {
+    const row = this.db
+      .query<{ tainted: number }, [string]>("SELECT tainted FROM sessions WHERE id = ?")
+      .get(session);
+    return row?.tainted === 1;
+  }
+
+  taintSession(session: string): void {
+    this.db.query("UPDATE sessions SET tainted = 1 WHERE id = ?").run(session);
+  }
+
+  // Session end closes every open Activity (flushing the ratify card for each) and stamps
+  // the session closed. No open Activity may survive a session end (invariant 4).
+  closeSession(session: string): void {
+    this.db.transaction(() => {
+      const open = this.db
+        .query<{ id: string }, [string]>(
+          "SELECT id FROM activities WHERE session_id = ? AND closed_ms IS NULL",
+        )
+        .all(session);
+      for (const a of open) this.closeActivityTx(a.id);
+      this.db.query("UPDATE sessions SET closed_ms = ? WHERE id = ?").run(this.clock(), session);
+    })();
+  }
+
+  // --- Activity lifecycle (plans/11 §3) ---------------------------------------------
+
+  // Opening a new Activity auto-closes the previous open one in the session (no orphans). The
+  // Activity belongs to the session's Episode (CONTEXT) — defaulted here so Items proposed in it
+  // anchor to a real Episode without the caller having to thread an episode id.
+  openActivity(id: string, session: string, kind: string, episode?: string): void {
+    this.db.transaction(() => {
+      const prev = this.db
+        .query<{ id: string }, [string]>(
+          "SELECT id FROM activities WHERE session_id = ? AND closed_ms IS NULL",
+        )
+        .all(session);
+      for (const a of prev) this.closeActivityTx(a.id);
+      this.db
+        .query(
+          "INSERT INTO activities (id, session_id, episode_id, kind, opened_ms) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(id, session, episode ?? this.episodeOf(session), kind, this.clock());
+    })();
+  }
+
+  closeActivity(id: string): void {
+    this.db.transaction(() => this.closeActivityTx(id))();
+  }
+
+  private closeActivityTx(id: string): void {
+    this.db.query("UPDATE activities SET closed_ms = ? WHERE id = ?").run(this.clock(), id);
+  }
+
+  // Proposed Items still awaiting their keep/edit/drop verdict, surfaced by the ratify
+  // card at Activity close (doc 6 §1). Returned as full Items so the card can show them.
+  pendingProposals(activityId: string): Item[] {
+    return this.db
+      .query<ItemRow, [string]>("SELECT * FROM items WHERE activity_id = ? AND status = 'proposed'")
+      .all(activityId)
+      .map((r) => this.rowToItem(r));
+  }
+
+  // --- Concept graph (plans/11 §1) --------------------------------------------------
+
+  // The agent proposes; the Registrar is the only writer. Edges are prerequisite
+  // relations; the graph is a DAG — a cycle-creating write is Refused mechanically.
+  upsertConcept(
+    id: string,
+    label: string,
+    track: string,
+    prereqs: string[],
+    session: string,
+    tainted: boolean,
+  ): Result<void> {
+    for (const p of prereqs) {
+      if (this.reaches(p, id, track)) {
+        return refuse(
+          "upsertConcept",
+          `prerequisite ${p} already depends on ${id}; edge would create a cycle`,
+          [{ method: "upsertConcept", description: "remove the cycle-creating prerequisite" }],
+        );
+      }
+    }
+    this.db.transaction(() => {
+      this.db
+        .query(
+          `INSERT INTO concepts (id, track_id, label, birth_session, tainted)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET label = excluded.label`,
+        )
+        .run(id, track, label, session, tainted ? 1 : 0);
+      this.db.query("DELETE FROM concept_edges WHERE concept_id = ?").run(id);
+      for (const p of prereqs) {
+        this.db.query("INSERT INTO concept_edges (concept_id, prereq_id) VALUES (?, ?)").run(id, p);
+      }
+    })();
+    return ok(undefined);
+  }
+
+  // Does `from` reach `to` by following prerequisite edges (from -> its prereqs)? Used to
+  // detect cycles before adding `id -> prereq`. Track-scoped graph (concepts are
+  // Track-scoped in v0.x).
+  private reaches(from: string, to: string, track: string): boolean {
+    if (from === to) return true;
+    const edges = this.db
+      .query<{ concept_id: string; prereq_id: string }, [string]>(
+        `SELECT e.concept_id, e.prereq_id FROM concept_edges e
+         JOIN concepts c ON c.id = e.concept_id WHERE c.track_id = ?`,
+      )
+      .all(track);
+    const adj = new Map<string, string[]>();
+    for (const e of edges) {
+      const list = adj.get(e.concept_id) ?? [];
+      list.push(e.prereq_id);
+      adj.set(e.concept_id, list);
+    }
+    const seen = new Set<string>();
+    const stack = [from];
+    while (stack.length) {
+      const node = stack.pop();
+      if (node === undefined || seen.has(node)) continue;
+      seen.add(node);
+      if (node === to) return true;
+      for (const next of adj.get(node) ?? []) stack.push(next);
+    }
+    return false;
+  }
+
+  // --- Item lifecycle: propose -> ratify -> schedule (doc 6 §1) ----------------------
+
+  // The agent authors content; the Registrar assigns identity, status, provenance. Every Item
+  // anchors to exactly one Episode moment (CONTEXT): proposing one appends an `item_proposed`
+  // moment to the session's Episode and stores its id as the Item's episodeAnchor, so reviews
+  // can later say "remember when…". The Item row carries the Episode id; the moment is the
+  // fine-grained anchor.
+  propose(proposal: ItemProposal, session: string, tainted: boolean): Result<Item> {
+    const activity = this.db
+      .query<{ episode_id: string | null }, [string]>(
+        "SELECT episode_id FROM activities WHERE id = ?",
+      )
+      .get(proposal.activityId);
+    if (!activity) {
+      return refuse("propose", `no such activity ${proposal.activityId}`);
+    }
+    // The Item's Episode is the Activity's (which is the session's Episode), so the anchor is a
+    // real Episode the moment lives in.
+    const episode = activity.episode_id ?? this.episodeOf(session);
+    return this.db.transaction(() => {
+      // Insert with a provisional episodeAnchor (the Episode id), then re-stamp the stored
+      // content with the moment id once the moment exists — the moment's item_id FK needs the
+      // Item row to exist first.
+      const provisional: Item = ItemSchema.parse({
+        version: 1,
+        id: proposal.id,
+        graderType: proposal.graderType,
+        status: "proposed",
+        prompt: proposal.prompt,
+        body: proposal.body,
+        hints: proposal.hints,
+        artifactRef: proposal.artifactRef,
+        conceptLinks: proposal.conceptLinks,
+        episodeAnchor: episode ?? proposal.activityId,
+        provenance: { sessionId: session, tainted },
+      });
+      this.db
+        .query(
+          `INSERT INTO items (id, session_id, activity_id, episode_id, status, content, fsrs, birth_session, tainted)
+           VALUES (?, ?, ?, ?, 'proposed', ?, NULL, ?, ?)`,
+        )
+        .run(
+          provisional.id,
+          session,
+          proposal.activityId,
+          episode,
+          JSON.stringify(provisional),
+          session,
+          tainted ? 1 : 0,
+        );
+      for (const c of provisional.conceptLinks) {
+        this.db
+          .query("INSERT OR IGNORE INTO item_concepts (item_id, concept_id) VALUES (?, ?)")
+          .run(provisional.id, c);
+      }
+      const moment = this.appendMoment(
+        session,
+        "item_proposed",
+        provisional.id,
+        tainted || this.sessionTainted(session),
+      );
+      const anchored: Item =
+        moment !== null ? { ...provisional, episodeAnchor: `moment:${moment}` } : provisional;
+      if (moment !== null) {
+        this.db
+          .query("UPDATE items SET content = ? WHERE id = ?")
+          .run(JSON.stringify(anchored), anchored.id);
+      }
+      return ok(anchored);
+    })();
+  }
+
+  // The learner's verdict at the ratify card. keep/edit -> ratified (schedulable);
+  // drop -> stays a proposal forever (it simply never schedules). An `edited` verdict must
+  // carry the full edited Item — without it the stored body would be silently ratified stale,
+  // which is the bug this guards (finding). Refuse loudly rather than keep the pre-edit body.
+  ratify(item: string, verdict: "kept" | "edited" | "dropped", edited?: Item): Result<Item> {
+    const row = this.itemRow(item);
+    if (!row) return refuse("ratify", `no such item ${item}`);
+    if (verdict === "dropped") {
+      // A dropped proposal remains proposed and never schedules; nothing else to do.
+      return ok(this.rowToItem(row));
+    }
+    if (verdict === "edited" && !edited) {
+      return refuse(
+        "ratify",
+        `an edited verdict on ${item} requires the full edited Item; none was supplied`,
+        [{ method: "ratify", description: "supply the edited Item, or keep the proposal as-is" }],
+      );
+    }
+    const stored = this.rowToItem(row);
+    const next: Item = edited
+      ? ItemSchema.parse({ ...edited, id: item, status: "ratified" })
+      : { ...stored, status: "ratified" };
+    this.db
+      .query("UPDATE items SET status = 'ratified', content = ? WHERE id = ?")
+      .run(JSON.stringify(next), item);
+    return ok(next);
+  }
+
+  // Enter the review schedule. Invariant (enforced in the same transaction boundary as
+  // the FSRS queue it gates): only a ratified Item may schedule — nothing unratified ever
+  // schedules.
+  schedule(item: string): Result<Item> {
+    const row = this.itemRow(item);
+    if (!row) return refuse("schedule", `no such item ${item}`);
+    if (row.status === "proposed") {
+      return refuse("schedule", `item ${item} is unratified; nothing unratified ever schedules`, [
+        { method: "ratify", description: "ratify the item (keep/edit) before scheduling" },
+      ]);
+    }
+    if (row.status === "scheduled") return ok(this.rowToItem(row));
+    const fsrs = newCardState(this.clock());
+    const next: Item = { ...this.rowToItem(row), status: "scheduled", fsrs };
+    this.db
+      .query("UPDATE items SET status = 'scheduled', content = ?, fsrs = ? WHERE id = ?")
+      .run(JSON.stringify(next), JSON.stringify(fsrs), item);
+    return ok(next);
+  }
+
+  // --- Gates (ADR-0005): server-side rule state ------------------------------------
+
+  // mayReveal: an answer may be revealed only after a prior attempt on that Item. The
+  // attempt fact is read from the server-side record, never from the caller's claim.
+  mayReveal(item: string): Result<true> {
+    const attempted = this.db
+      .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM item_attempts WHERE item_id = ?")
+      .get(item);
+    if (!attempted || attempted.n === 0) {
+      // The permitted alternative must be honest: offer the next hint only if one exists.
+      // Once the ladder is exhausted (peek > 3, nextHintLevel would itself refuse), the only
+      // honest action is to attempt the Item — so drop the hint alternative rather than
+      // advertise a nonexistent level 4.
+      const nextLevel = this.peekHintLevel(item);
+      const permitted: Refusal["permitted"] =
+        nextLevel <= 3
+          ? [{ method: "hint", description: `hint level ${nextLevel} available` }]
+          : [];
+      return refuse("reveal", `no attempt on ${item}; reveal requires a prior attempt`, permitted);
+    }
+    return ok(true);
+  }
+
+  // nextHintLevel: hints escalate in order; the level is derived from server-side state,
+  // not requested by the caller. Refuses past level 3.
+  nextHintLevel(item: string): Result<number> {
+    const level = this.peekHintLevel(item);
+    if (level > 3) {
+      return refuse("hint", `all hints (1-3) for ${item} already delivered`, [
+        { method: "reveal", description: "the full hint ladder is exhausted" },
+      ]);
+    }
+    this.db
+      .query(
+        `INSERT INTO hint_state (item_id, max_level) VALUES (?, ?)
+         ON CONFLICT(item_id) DO UPDATE SET max_level = ?`,
+      )
+      .run(item, level, level);
+    return ok(level);
+  }
+
+  private peekHintLevel(item: string): number {
+    const row = this.db
+      .query<{ max_level: number }, [string]>("SELECT max_level FROM hint_state WHERE item_id = ?")
+      .get(item);
+    return (row?.max_level ?? 0) + 1;
+  }
+
+  // --- Syllabus (plans/11 §1; CONTEXT) ----------------------------------------------
+
+  // The agent proposes the plan; the Registrar stores it. A re-propose is a revision (the
+  // schema carries reordered/removed, so revision is expected): it upserts per concept so the
+  // learner's prior consent (ratified) and per-concept progress (status) survive — only the
+  // position moves to the proposed order. "Where you are in a Track is the first entry that
+  // isn't done" (CONTEXT) must not be wiped by a routine re-propose. Concepts dropped from the
+  // proposal are removed; concepts still present keep their status/ratified bits.
+  proposeSyllabus(track: string, concepts: string[], session: string, tainted: boolean): void {
+    this.db.transaction(() => {
+      const keep = new Set(concepts);
+      const existing = this.db
+        .query<{ concept_id: string }, [string]>(
+          "SELECT concept_id FROM syllabus_entries WHERE track_id = ?",
+        )
+        .all(track)
+        .map((r) => r.concept_id);
+      for (const c of existing) {
+        if (!keep.has(c)) {
+          this.db
+            .query("DELETE FROM syllabus_entries WHERE track_id = ? AND concept_id = ?")
+            .run(track, c);
+        }
+      }
+      concepts.forEach((c, i) => {
+        this.db
+          .query(
+            `INSERT INTO syllabus_entries (track_id, concept_id, position, status, ratified, birth_session, tainted)
+             VALUES (?, ?, ?, 'untouched', 0, ?, ?)
+             ON CONFLICT(track_id, concept_id) DO UPDATE SET position = excluded.position`,
+          )
+          .run(track, c, i, session, tainted ? 1 : 0);
+      });
+    })();
+  }
+
+  // The learner's consent point (plans/11 §1): approve membership + order. Only ratified
+  // entries count as the plan.
+  ratifySyllabus(track: string, approved: string[]): void {
+    this.db.transaction(() => {
+      this.db.query("UPDATE syllabus_entries SET ratified = 0 WHERE track_id = ?").run(track);
+      approved.forEach((c, i) => {
+        this.db
+          .query(
+            "UPDATE syllabus_entries SET ratified = 1, position = ? WHERE track_id = ? AND concept_id = ?",
+          )
+          .run(i, track, c);
+      });
+    })();
+  }
+
+  progressSyllabus(track: string, concept: string, status: string): void {
+    this.db
+      .query("UPDATE syllabus_entries SET status = ? WHERE track_id = ? AND concept_id = ?")
+      .run(status, track, concept);
+  }
+
+  // --- Misconception vocabulary (plans/11 §5) ---------------------------------------
+
+  mintMisconception(
+    track: string,
+    label: string,
+    description: string,
+    session: string,
+    tainted: boolean,
+  ): void {
+    this.db
+      .query(
+        `INSERT INTO misconceptions (track_id, label, description, birth_session, tainted)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(track_id, label) DO UPDATE SET description = excluded.description`,
+      )
+      .run(track, label, description, session, tainted ? 1 : 0);
+  }
+
+  // --- record(signal): one transaction per Signal -----------------------------------
+
+  // Exactly one SQLite transaction per Signal, updating the Concept-graph-linked records,
+  // FSRS queue, and Episode/Activity log together (doc 6 §1). The Grader maps the outcome
+  // to a grade behind this seam; the raw GradeReport is retained in full alongside the
+  // derived FSRS grade (plans/08).
+  record(signal: Signal, session: string): Result<void> {
+    switch (signal.kind) {
+      case "attempted":
+        return this.recordAttempt(signal, session);
+      case "hint_taken":
+        // Escalation state already advanced by nextHintLevel; this is the delivery fact. It is
+        // a pedagogically meaningful moment, so it is logged to the Episode.
+        return this.db.transaction(() => {
+          this.appendMoment(session, "hint_taken", signal.item, this.sessionTainted(session));
+          return ok(undefined);
+        })();
+      case "revealed": {
+        const gate = this.mayReveal(signal.item);
+        if (!gate.ok) return gate;
+        return this.recordReveal(signal, session);
+      }
+      case "item_ratified": {
+        // The item_ratified Signal carries only a `diff` string for an edit (plans/10), which
+        // cannot reconstruct a full Item — applying it would silently ratify the stale pre-edit
+        // body. So the Signal path handles only keep/drop; an `edited` verdict is steered to the
+        // direct `ratify` call, which carries the full edited Item. The two paths must not
+        // diverge silently (finding): the Signal never stores an unapplied edit.
+        if (signal.decision.verdict === "edited") {
+          return refuse(
+            "item_ratified",
+            "an edited verdict cannot ride the item_ratified Signal (it carries only a diff, not the full Item); ratify the edited Item directly",
+            [{ method: "ratify", description: "call ratify(item, 'edited', editedItem) directly" }],
+          );
+        }
+        return this.db.transaction(() => {
+          const r = this.ratify(signal.item, signal.decision.verdict);
+          if (!r.ok) return { ok: false as const, refusal: r.refusal };
+          this.appendMoment(
+            session,
+            `item_${signal.decision.verdict}`,
+            signal.item,
+            this.sessionTainted(session),
+          );
+          return ok(undefined);
+        })();
+      }
+      case "syllabus_ratified":
+        this.ratifySyllabus(signal.track, signal.approved);
+        return ok(undefined);
+      case "syllabus_progressed":
+        this.progressSyllabus(signal.track, signal.concept, signal.status);
+        return ok(undefined);
+      case "exit_ticket_completed":
+        return ok(undefined);
+    }
+  }
+
+  private recordAttempt(
+    signal: Extract<Signal, { kind: "attempted" }>,
+    session: string,
+  ): Result<void> {
+    const row = this.itemRow(signal.item);
+    if (!row) return refuse("attempted", `no such item ${signal.item}`);
+    const now = this.clock();
+    const grade = gradeFromOutcome(signal.outcome, signal.hintsUsed);
+    const prev = row.fsrs ? (JSON.parse(row.fsrs) as Item["fsrs"]) : undefined;
+    // Same-day re-attempts are Activities, not reviews: scheduling updates only when the
+    // Item is due (plans/08). Drilling a fresh Item does not advance its schedule.
+    const due = prev !== undefined && new Date(prev.due).getTime() <= now;
+    return this.db.transaction(() => {
+      this.db
+        .query("INSERT INTO item_attempts (item_id, activity_id, attempted_ms) VALUES (?, ?, ?)")
+        .run(signal.item, signal.activity, now);
+      let scheduled = 0;
+      if (prev !== undefined && due) {
+        const next = schedule(prev, grade, now);
+        const item: Item = { ...this.rowToItem(row), fsrs: next };
+        this.db
+          .query("UPDATE items SET content = ?, fsrs = ? WHERE id = ?")
+          .run(JSON.stringify(item), JSON.stringify(next), signal.item);
+        scheduled = 1;
+      }
+      this.db
+        .query(
+          `INSERT INTO grade_reports (item_id, activity_id, recorded_ms, raw, fsrs_grade, scheduled)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(signal.item, signal.activity, now, JSON.stringify(signal.outcome), grade, scheduled);
+      // The attempt is an Episode moment, appended in the same transaction (doc 6 §1).
+      this.appendMoment(session, "attempted", signal.item, this.sessionTainted(session));
+      return ok(undefined);
+    })();
+  }
+
+  // A learner-initiated reveal is a scheduling-affecting offloading signal (doc 8): post-attempt
+  // (the gate guarantees a prior attempt) it maps to a deterministic Again lapse. Subject to the
+  // same due-only rule as a real attempt — drilling a not-yet-due Item then revealing does not
+  // advance its schedule. An agent-driven reveal (learnerInitiated false) is not the learner
+  // offloading, so it carries no grade. The FSRS update and the grade_report ride one transaction
+  // (doc 6 §1). Reveal carries no Activity (the Signal has none), so the grade_report's
+  // activity_id is null.
+  private recordReveal(
+    signal: Extract<Signal, { kind: "revealed" }>,
+    session: string,
+  ): Result<void> {
+    if (!signal.learnerInitiated) return ok(undefined);
+    const row = this.itemRow(signal.item);
+    if (!row) return refuse("revealed", `no such item ${signal.item}`);
+    const now = this.clock();
+    const prev = row.fsrs ? (JSON.parse(row.fsrs) as Item["fsrs"]) : undefined;
+    const due = prev !== undefined && new Date(prev.due).getTime() <= now;
+    return this.db.transaction(() => {
+      let scheduled = 0;
+      if (prev !== undefined && due) {
+        const next = schedule(prev, "again", now);
+        const item: Item = { ...this.rowToItem(row), fsrs: next };
+        this.db
+          .query("UPDATE items SET content = ?, fsrs = ? WHERE id = ?")
+          .run(JSON.stringify(item), JSON.stringify(next), signal.item);
+        scheduled = 1;
+      }
+      this.db
+        .query(
+          `INSERT INTO grade_reports (item_id, activity_id, recorded_ms, raw, fsrs_grade, scheduled)
+           VALUES (?, NULL, ?, ?, 'again', ?)`,
+        )
+        .run(signal.item, now, JSON.stringify({ reveal: true, learnerInitiated: true }), scheduled);
+      // The reveal is an Episode moment (the offloading fact), appended in the same transaction.
+      this.appendMoment(session, "revealed", signal.item, this.sessionTainted(session));
+      return ok(undefined);
+    })();
+  }
+
+  // --- Reads ------------------------------------------------------------------------
+
+  itemState(item: string): Item | undefined {
+    const row = this.itemRow(item);
+    return row ? this.rowToItem(row) : undefined;
+  }
+
+  // Items born in a Session that reached at least ratified (kept/edited), newest first. The
+  // exit ticket at a lesson session's close is composed from these — "what you just learned this
+  // sitting" (CONTEXT: exit ticket), the bookend to the cold-resume recap. A session where
+  // nothing was learned yields an empty list and thus an empty ticket, which is correct.
+  ratifiedItemsOfSession(session: string): Item[] {
+    return this.db
+      .query<ItemRow, [string]>(
+        "SELECT * FROM items WHERE session_id = ? AND status IN ('ratified', 'scheduled') ORDER BY rowid",
+      )
+      .all(session)
+      .map((r) => this.rowToItem(r));
+  }
+
+  // Review-eligible Items whose FSRS due time has arrived. Scheduled-only (unratified
+  // never schedules, so it never appears here). `track` scopes to one Track's due queue (a
+  // Track resume's recap, CONTEXT); omitted, it spans all Tracks (the cross-Track Review
+  // session, "Review spans all Tracks", CONTEXT). Items are Track-scoped through their
+  // Concepts. ORDER BY i.rowid makes the scan order explicit, not incidental rowid order, so
+  // the Conductor's interleave is replay-stable by guarantee, not by chance (ADR-0010).
+  dueReviews(nowMs = this.clock(), track?: string): Item[] {
+    const rows = track
+      ? this.db
+          .query<ItemRow, [string]>(
+            `SELECT DISTINCT i.* FROM items i
+             JOIN item_concepts ic ON ic.item_id = i.id
+             JOIN concepts c ON c.id = ic.concept_id
+             WHERE c.track_id = ? AND i.status = 'scheduled'
+             ORDER BY i.rowid`,
+          )
+          .all(track)
+      : this.db
+          .query<ItemRow, []>("SELECT * FROM items WHERE status = 'scheduled' ORDER BY rowid")
+          .all();
+    return rows
+      .map((r) => this.rowToItem(r))
+      .filter((i) => i.fsrs !== undefined && new Date(i.fsrs.due).getTime() <= nowMs);
+  }
+
+  // Mastery = coverage × retention (plans/11 §2), both FSRS-derived. Coverage = distinct
+  // ratified-and-attempted linked Items over target_n. Untested ≠ zero: a Concept with no
+  // evidence returns undefined mastery (rendered as unexplored, never failing).
+  mastery(concept: string, nowMs = this.clock()): Mastery {
+    const items = this.db
+      .query<ItemRow, [string]>(
+        `SELECT i.* FROM items i
+         JOIN item_concepts ic ON ic.item_id = i.id
+         WHERE ic.concept_id = ? AND i.status = 'scheduled' AND i.fsrs IS NOT NULL
+         ORDER BY i.rowid`,
+      )
+      .all(concept)
+      .map((r) => this.rowToItem(r));
+    const attempted = items.filter((i) => this.attemptCount(i.id) > 0);
+    if (attempted.length === 0) {
+      return { concept, coverage: 0, retention: undefined, mastery: undefined };
+    }
+    const coverage = Math.min(1, attempted.length / COVERAGE_TARGET_N);
+    const rs = attempted.map((i) => retrievability(i.fsrs, nowMs) ?? 0);
+    const retention = rs.reduce((a, b) => a + b, 0) / rs.length;
+    return { concept, coverage, retention, mastery: coverage * retention };
+  }
+
+  private attemptCount(item: string): number {
+    return (
+      this.db
+        .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM item_attempts WHERE item_id = ?")
+        .get(item)?.n ?? 0
+    );
+  }
+
+  // --- Internal helpers -------------------------------------------------------------
+
+  private itemRow(item: string): ItemRow | null {
+    return this.db.query<ItemRow, [string]>("SELECT * FROM items WHERE id = ?").get(item);
+  }
+
+  private rowToItem(row: ItemRow): Item {
+    const content = JSON.parse(row.content) as Item;
+    return ItemSchema.parse({ ...content, status: row.status });
+  }
+
+  provenanceOf(item: string): Provenance | undefined {
+    const row = this.itemRow(item);
+    if (!row) return undefined;
+    return { sessionId: row.birth_session, tainted: row.tainted === 1 };
+  }
+}
+
+// A Session maps to one Episode (CONTEXT). The Episode id is derived from the session id so the
+// 1:1 is structural and an Item proposed in a session can find its Episode without a lookup.
+function episodeIdOf(session: string): string {
+  return `episode:${session}`;
+}

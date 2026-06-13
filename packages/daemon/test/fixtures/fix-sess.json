@@ -1,0 +1,544 @@
+[
+  {
+    "session": "fix-sess",
+    "recordedMs": 1001000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-0",
+      "caller": "agent",
+      "method": "openTrack",
+      "params": {
+        "id": "fix-trk",
+        "topic": "Rust",
+        "session": "fix-sess"
+      },
+      "context": {
+        "nowMs": 1001000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-0",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1002000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-1",
+      "caller": "agent",
+      "method": "openSession",
+      "params": {
+        "id": "fix-sess",
+        "track": "fix-trk"
+      },
+      "context": {
+        "nowMs": 1002000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-1",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1003000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-2",
+      "caller": "agent",
+      "method": "upsertConcept",
+      "params": {
+        "id": "fix-c1",
+        "label": "Borrowing",
+        "track": "fix-trk",
+        "prereqs": [],
+        "session": "fix-sess"
+      },
+      "context": {
+        "nowMs": 1003000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-2",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1004000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-3",
+      "caller": "agent",
+      "method": "openActivity",
+      "params": {
+        "id": "fix-a1",
+        "session": "fix-sess",
+        "kind": "quiz"
+      },
+      "context": {
+        "nowMs": 1004000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-3",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1005000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-4",
+      "caller": "agent",
+      "method": "propose",
+      "params": {
+        "proposal": {
+          "id": "fix-i1",
+          "graderType": "deterministic",
+          "prompt": "Which?",
+          "body": {
+            "format": "mcq",
+            "options": ["a", "b"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["fix-c1"],
+          "activityId": "fix-a1"
+        },
+        "session": "fix-sess"
+      },
+      "context": {
+        "nowMs": 1005000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-4",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "fix-i1",
+          "graderType": "deterministic",
+          "status": "proposed",
+          "prompt": "Which?",
+          "body": {
+            "format": "mcq",
+            "options": ["a", "b"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["fix-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "fix-sess",
+            "tainted": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1006000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-5",
+      "caller": "agent",
+      "method": "record",
+      "params": {
+        "signal": {
+          "kind": "revealed",
+          "item": "fix-i1",
+          "learnerInitiated": true
+        },
+        "session": "fix-sess"
+      },
+      "context": {
+        "nowMs": 1006000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-5",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "refusal",
+        "refusal": {
+          "refused": "reveal",
+          "reason": "no attempt on fix-i1; reveal requires a prior attempt",
+          "permitted": [
+            {
+              "method": "hint",
+              "description": "hint level 1 available"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1007000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-6",
+      "caller": "agent",
+      "method": "mayReveal",
+      "params": {
+        "item": "fix-i1"
+      },
+      "context": {
+        "nowMs": 1007000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-6",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "refusal",
+        "refusal": {
+          "refused": "reveal",
+          "reason": "no attempt on fix-i1; reveal requires a prior attempt",
+          "permitted": [
+            {
+              "method": "hint",
+              "description": "hint level 1 available"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1008000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-7",
+      "caller": "agent",
+      "method": "ratify",
+      "params": {
+        "item": "fix-i1",
+        "verdict": "kept"
+      },
+      "context": {
+        "nowMs": 1008000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-7",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "fix-i1",
+          "graderType": "deterministic",
+          "status": "ratified",
+          "prompt": "Which?",
+          "body": {
+            "format": "mcq",
+            "options": ["a", "b"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["fix-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "fix-sess",
+            "tainted": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1009000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-8",
+      "caller": "agent",
+      "method": "schedule",
+      "params": {
+        "item": "fix-i1"
+      },
+      "context": {
+        "nowMs": 1009000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-8",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "fix-i1",
+          "graderType": "deterministic",
+          "status": "scheduled",
+          "prompt": "Which?",
+          "body": {
+            "format": "mcq",
+            "options": ["a", "b"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["fix-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "fix-sess",
+            "tainted": false
+          },
+          "fsrs": {
+            "due": "1970-01-01T00:16:49.000Z",
+            "stability": 0,
+            "difficulty": 0,
+            "scheduledDays": 0,
+            "learningSteps": 0,
+            "reps": 0,
+            "lapses": 0,
+            "state": "new"
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1010000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-9",
+      "caller": "agent",
+      "method": "record",
+      "params": {
+        "signal": {
+          "kind": "attempted",
+          "item": "fix-i1",
+          "activity": "fix-a1",
+          "response": "a",
+          "outcome": {
+            "adapter": "deterministic",
+            "correct": true
+          },
+          "hintsUsed": 0,
+          "context": "lesson"
+        },
+        "session": "fix-sess"
+      },
+      "context": {
+        "nowMs": 1010000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-9",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1011000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-10",
+      "caller": "agent",
+      "method": "record",
+      "params": {
+        "signal": {
+          "kind": "revealed",
+          "item": "fix-i1",
+          "learnerInitiated": true
+        },
+        "session": "fix-sess"
+      },
+      "context": {
+        "nowMs": 1011000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-10",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1012000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-11",
+      "caller": "agent",
+      "method": "mastery",
+      "params": {
+        "concept": "fix-c1"
+      },
+      "context": {
+        "nowMs": 1012000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-11",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "concept": "fix-c1",
+          "coverage": 0.3333333333333333,
+          "retention": 1,
+          "mastery": 0.3333333333333333
+        }
+      }
+    }
+  },
+  {
+    "session": "fix-sess",
+    "recordedMs": 1013000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-12",
+      "caller": "agent",
+      "method": "closeSession",
+      "params": {
+        "session": "fix-sess"
+      },
+      "context": {
+        "nowMs": 1013000,
+        "session": "fix-sess"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "fix-sess-12",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  }
+]

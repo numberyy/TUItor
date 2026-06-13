@@ -1,0 +1,16 @@
+{
+  "name": "@tuitor/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "tuitor": "./src/index.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tuitor/daemon": "workspace:*",
+    "@tuitor/schemas": "workspace:*"
+  }
+}

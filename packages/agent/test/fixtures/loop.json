@@ -1,0 +1,655 @@
+[
+  {
+    "session": "loop-s1",
+    "recordedMs": 1001000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r0",
+      "caller": "renderer",
+      "method": "learnTrack",
+      "params": {
+        "track": "track:borrowing",
+        "topic": "Borrowing",
+        "session": "loop-s1"
+      },
+      "context": {
+        "nowMs": 1001000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r0",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "track": "track:borrowing",
+          "session": "loop-s1",
+          "reopened": false
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1002000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r1",
+      "caller": "renderer",
+      "method": "upsertConcept",
+      "params": {
+        "id": "loop-c1",
+        "label": "Borrowing",
+        "track": "track:borrowing",
+        "prereqs": [],
+        "session": "loop-s1"
+      },
+      "context": {
+        "nowMs": 1002000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r1",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1004000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r2",
+      "caller": "renderer",
+      "method": "emitEvent",
+      "params": {
+        "event": {
+          "kind": "learner_message",
+          "atMs": 1003000,
+          "text": "teach me borrowing"
+        }
+      },
+      "context": {
+        "nowMs": 1004000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r2",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "ingested": true
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1005000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a0",
+      "caller": "agent",
+      "method": "openActivity",
+      "params": {
+        "id": "loop-a1",
+        "session": "loop-s1",
+        "kind": "quiz"
+      },
+      "context": {
+        "nowMs": 1005000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a0",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1006000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a1",
+      "caller": "agent",
+      "method": "propose",
+      "params": {
+        "proposal": {
+          "id": "loop-i1",
+          "graderType": "deterministic",
+          "prompt": "Borrowing lets you…",
+          "body": {
+            "format": "mcq",
+            "options": ["read without owning", "take ownership"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["loop-c1"],
+          "activityId": "loop-a1"
+        },
+        "session": "loop-s1"
+      },
+      "context": {
+        "nowMs": 1006000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a1",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "loop-i1",
+          "graderType": "deterministic",
+          "status": "proposed",
+          "prompt": "Borrowing lets you…",
+          "body": {
+            "format": "mcq",
+            "options": ["read without owning", "take ownership"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["loop-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "loop-s1",
+            "tainted": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1007000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a2",
+      "caller": "agent",
+      "method": "mount",
+      "params": {
+        "handle": "q",
+        "artifact": {
+          "kind": "prefab",
+          "name": "quiz",
+          "props": {}
+        },
+        "placement": "flow"
+      },
+      "context": {
+        "nowMs": 1007000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a2",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "handle": "q",
+          "kind": "prefab",
+          "placement": "flow",
+          "artifact": {
+            "kind": "prefab",
+            "name": "quiz",
+            "props": {}
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1009000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r3",
+      "caller": "renderer",
+      "method": "emitEvent",
+      "params": {
+        "event": {
+          "kind": "quiz_answered",
+          "atMs": 1008000,
+          "item": "loop-i1",
+          "correct": true
+        }
+      },
+      "context": {
+        "nowMs": 1009000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r3",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "ingested": true
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1010000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r4",
+      "caller": "renderer",
+      "method": "emitEvent",
+      "params": {
+        "event": {
+          "kind": "quiz_answered",
+          "atMs": 1019000,
+          "item": "loop-i1",
+          "correct": true
+        }
+      },
+      "context": {
+        "nowMs": 1010000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r4",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "ingested": true
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1011000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a3",
+      "caller": "agent",
+      "method": "ratify",
+      "params": {
+        "item": "loop-i1",
+        "verdict": "kept"
+      },
+      "context": {
+        "nowMs": 1011000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a3",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "loop-i1",
+          "graderType": "deterministic",
+          "status": "ratified",
+          "prompt": "Borrowing lets you…",
+          "body": {
+            "format": "mcq",
+            "options": ["read without owning", "take ownership"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["loop-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "loop-s1",
+            "tainted": false
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1012000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a4",
+      "caller": "agent",
+      "method": "schedule",
+      "params": {
+        "item": "loop-i1"
+      },
+      "context": {
+        "nowMs": 1012000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a4",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "id": "loop-i1",
+          "graderType": "deterministic",
+          "status": "scheduled",
+          "prompt": "Borrowing lets you…",
+          "body": {
+            "format": "mcq",
+            "options": ["read without owning", "take ownership"],
+            "answerIndex": 0
+          },
+          "hints": [
+            {
+              "level": 1,
+              "text": "h1"
+            },
+            {
+              "level": 2,
+              "text": "h2"
+            },
+            {
+              "level": 3,
+              "text": "h3"
+            }
+          ],
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "conceptLinks": ["loop-c1"],
+          "episodeAnchor": "moment:1",
+          "provenance": {
+            "sessionId": "loop-s1",
+            "tainted": false
+          },
+          "fsrs": {
+            "due": "1970-01-01T00:16:52.000Z",
+            "stability": 0,
+            "difficulty": 0,
+            "scheduledDays": 0,
+            "learningSteps": 0,
+            "reps": 0,
+            "lapses": 0,
+            "state": "new"
+          }
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1013000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a5",
+      "caller": "agent",
+      "method": "record",
+      "params": {
+        "signal": {
+          "kind": "attempted",
+          "item": "loop-i1",
+          "activity": "loop-a1",
+          "response": "read without owning",
+          "outcome": {
+            "adapter": "deterministic",
+            "correct": true
+          },
+          "hintsUsed": 0,
+          "context": "lesson"
+        },
+        "session": "loop-s1"
+      },
+      "context": {
+        "nowMs": 1013000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-a5",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": null
+      }
+    }
+  },
+  {
+    "session": "loop-s1",
+    "recordedMs": 1014000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r5",
+      "caller": "renderer",
+      "method": "closeSessionWithTicket",
+      "params": {},
+      "context": {
+        "nowMs": 1014000,
+        "session": "loop-s1"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s1-r5",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "session": "loop-s1",
+          "items": ["loop-i1"],
+          "source": "ratified"
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s2",
+    "recordedMs": 1015000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s2-r6",
+      "caller": "renderer",
+      "method": "resumeTrack",
+      "params": {
+        "track": "track:borrowing",
+        "newSession": "loop-s2"
+      },
+      "context": {
+        "nowMs": 1015000,
+        "session": "loop-s2"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s2-r6",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "mode": "cold",
+          "track": "track:borrowing",
+          "session": "loop-s2",
+          "recapItems": ["loop-i1"],
+          "reason": "session_closed"
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s2",
+    "recordedMs": 1016000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s2-r7",
+      "caller": "renderer",
+      "method": "startRecap",
+      "params": {
+        "want": 5
+      },
+      "context": {
+        "nowMs": 1016000,
+        "session": "loop-s2"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s2-r7",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "session": "loop-s2",
+          "queued": 1
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s2",
+    "recordedMs": 1017000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s2-r8",
+      "caller": "renderer",
+      "method": "reviewNext",
+      "params": {},
+      "context": {
+        "nowMs": 1017000,
+        "session": "loop-s2"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s2-r8",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "done": false,
+          "item": "loop-i1",
+          "handle": "review",
+          "prompt": "Borrowing lets you…",
+          "artifactRef": {
+            "artifact": "prefab",
+            "name": "quiz",
+            "props": {}
+          },
+          "remaining": 0
+        }
+      }
+    }
+  },
+  {
+    "session": "loop-s2",
+    "recordedMs": 1018000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "loop-s2-r9",
+      "caller": "renderer",
+      "method": "reviewFinish",
+      "params": {},
+      "context": {
+        "nowMs": 1018000,
+        "session": "loop-s2"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "loop-s2-r9",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "version": 1,
+          "session": "loop-s2",
+          "items": [],
+          "source": "empty"
+        }
+      }
+    }
+  }
+]

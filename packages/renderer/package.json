@@ -1,0 +1,14 @@
+{
+  "name": "@tuitor/renderer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@opentui/core": "0.4.1",
+    "@tuitor/daemon": "workspace:*",
+    "@tuitor/schemas": "workspace:*"
+  }
+}

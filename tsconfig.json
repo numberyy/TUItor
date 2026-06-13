@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "Preserve",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "verbatimModuleSyntax": true,
+    "types": ["bun"],
+    "paths": {
+      "@tuitor/schemas": ["./packages/schemas/src/index.ts"],
+      "@tuitor/daemon": ["./packages/daemon/src/index.ts"],
+      "@tuitor/agent": ["./packages/agent/src/index.ts"],
+      "@tuitor/renderer": ["./packages/renderer/src/index.ts"],
+      "@tuitor/cli": ["./packages/cli/src/index.ts"]
+    }
+  },
+  "include": ["packages/*/src", "packages/*/test"]
+}
