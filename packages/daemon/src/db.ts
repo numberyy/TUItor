@@ -261,6 +261,24 @@ const MIGRATIONS: { id: number; up: string }[] = [
       -- migration (it needs the extension) and is idempotent, so the migration row stays pure schema.
     `,
   },
+  {
+    id: 7,
+    up: `
+      -- The Subject tier (v0.4; ADR-0022): a durable domain that groups the related Tracks a learner
+      -- opens over time, so a new topic joins an existing Subject and a Track's lesson plan can read its
+      -- sibling Tracks' Concepts/mastery (reuse prior learning, skip covered material, resurface decay).
+      -- Concepts stay Track-scoped; cross-Track linking is a READ, not a shared Concept graph (ADR-0022).
+      CREATE TABLE subjects (
+        id         TEXT PRIMARY KEY,
+        label      TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+      );
+      -- A Track's Subject (nullable — an ungrouped Track is valid, so the tier never blocks a lesson).
+      -- The FK is app-enforced (the Registrar only assigns an existing Subject), matching migration 5's
+      -- convention of skipping an inline FK on an ALTER-added column. Subjects are not deleted in v0.4.
+      ALTER TABLE tracks ADD COLUMN subject_id TEXT;
+    `,
+  },
 ];
 
 // Load the sqlite-vec extension and assert its ABI with SELECT vec_version() (v0.3 prereqs §5: a

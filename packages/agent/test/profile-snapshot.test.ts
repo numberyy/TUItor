@@ -46,10 +46,16 @@ function item(id: string, concepts: string[]): unknown {
   };
 }
 
-// A reader stub: answers dueReviews with the given Items, mastery with a per-Concept number.
-function reader(due: unknown[], mastery: Record<string, number | undefined>): SnapshotReader {
+// A reader stub: answers dueReviews with the given Items, mastery with a per-Concept number, and
+// `subjects` with the given Subject list (default empty → the snapshot omits the Subjects block).
+function reader(
+  due: unknown[],
+  mastery: Record<string, number | undefined>,
+  subjects: { id: string; label: string }[] = [],
+): SnapshotReader {
   return async (method, params) => {
     if (method === "dueReviews") return ok(due);
+    if (method === "subjects") return ok({ subjects });
     if (method === "mastery") {
       const c = params.concept as string;
       if (!(c in mastery)) return refusal();
@@ -82,6 +88,28 @@ describe("fetchProfileSnapshot", () => {
     const a = await fetchProfileSnapshot(reader(due, { c1: 0.5, c2: 0.5 }), 0);
     const b = await fetchProfileSnapshot(reader(due, { c1: 0.5, c2: 0.5 }), 99);
     expect(a).toBe(b);
+  });
+
+  test("lists the Subjects the learner is studying (v0.4; ADR-0022), byte-stable", async () => {
+    const due = [item("i1", ["c1"])];
+    const subjects = [
+      { id: "subject:rust", label: "Rust" },
+      { id: "subject:linux", label: "Linux" },
+    ];
+    const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, subjects), 0);
+    expect(snap).toBe(
+      "1 review(s) due\nc1: mastery 0.60\n" +
+        "Subjects you're studying (place a new Track under one with placeTrack, or name a new one):\n" +
+        "- Rust (subject:rust)\n- Linux (subject:linux)",
+    );
+    // The Subjects block is part of the frozen prefix, so it must be byte-stable across reads.
+    expect(snap).toBe(await fetchProfileSnapshot(reader(due, { c1: 0.6 }, subjects), 42));
+  });
+
+  test("no Subjects yet → the snapshot omits the Subjects block entirely", async () => {
+    const due = [item("i1", ["c1"])];
+    const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, []), 0);
+    expect(snap).toBe("1 review(s) due\nc1: mastery 0.60");
   });
 });
 

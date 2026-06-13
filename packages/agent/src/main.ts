@@ -126,6 +126,21 @@ export async function fetchProfileSnapshot(read: SnapshotReader, nowMs: number):
     const mastery = m.mastery === undefined ? "unexplored" : m.mastery.toFixed(2);
     lines.push(`${concept}: mastery ${mastery}`);
   }
+  // The Subjects the learner is already studying (v0.4; ADR-0022) — so on a fresh Track the tutor can
+  // place it under an existing Subject (providing its label reuses it) rather than spawning a stray one.
+  // The cross-Track concept detail does NOT live here (it would bloat and stale the frozen prefix); it
+  // rides the placeTrack result, append-only, after the Track is placed.
+  const subjRes = await read("subjects", {}, nowMs);
+  if (subjRes.result.outcome === "ok") {
+    const subjects = (subjRes.result.value as { subjects: { id: string; label: string }[] })
+      .subjects;
+    if (subjects.length > 0) {
+      lines.push(
+        "Subjects you're studying (place a new Track under one with placeTrack, or name a new one):",
+      );
+      for (const s of subjects) lines.push(`- ${s.label} (${s.id})`);
+    }
+  }
   return lines.join("\n");
 }
 

@@ -573,3 +573,37 @@ describe("openActivity is idempotent and refuses a reused id (no raw UNIQUE erro
     }
   });
 });
+
+describe("Subject tier groups Tracks and exposes sibling Concepts (v0.4; ADR-0022)", () => {
+  test("placeTrackInSubject creates the Subject, assigns the Track, and a re-place joins the same one", () => {
+    const { reg } = setup(); // opens track "trk"
+    expect(reg.placeTrackInSubject("trk", "subject:rust", "Rust").ok).toBe(true);
+    expect(reg.subjectOfTrack("trk")).toBe("subject:rust");
+    expect(reg.listSubjects()).toEqual([{ id: "subject:rust", label: "Rust" }]);
+    // A second Track placed under the same Subject id joins it — no duplicate Subject row.
+    reg.openTrack("trk2", "Rust testing", "sess", false);
+    expect(reg.placeTrackInSubject("trk2", "subject:rust", "Rust").ok).toBe(true);
+    expect(reg.listSubjects()).toHaveLength(1);
+  });
+
+  test("siblingTrackConcepts returns the OTHER Tracks' Concepts in the same Subject, with mastery", () => {
+    const { reg } = setup(); // track "trk" with concept "c1" (label "Borrowing")
+    reg.placeTrackInSubject("trk", "subject:rust", "Rust");
+    reg.openTrack("trk2", "Rust testing", "sess", false);
+    reg.openSession("sess2", "trk2", false);
+    reg.upsertConcept("c2", "Unit tests", "trk2", [], "sess2", false);
+    reg.placeTrackInSubject("trk2", "subject:rust", "Rust");
+    // From trk2's view the sibling is trk's c1 — its own c2 is excluded.
+    const sibs = reg.siblingTrackConcepts("trk2");
+    expect(sibs.map((s) => s.concept)).toEqual(["c1"]);
+    expect(sibs[0]?.track).toBe("trk");
+    expect(sibs[0]?.label).toBe("Borrowing");
+    expect(sibs[0]?.mastery).toBeUndefined(); // no attempts yet — surfaced, never a crash
+  });
+
+  test("an ungrouped Track has no siblings; placing a non-existent Track refuses", () => {
+    const { reg } = setup();
+    expect(reg.siblingTrackConcepts("trk")).toEqual([]); // not placed → no Subject → empty
+    expect(reg.placeTrackInSubject("ghost", "subject:x", "X").ok).toBe(false);
+  });
+});

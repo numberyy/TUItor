@@ -1,3 +1,4 @@
+#!/usr/bin/env bun
 import {
   type DispatchResponse,
   type LibraryOverview,

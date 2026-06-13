@@ -581,3 +581,53 @@ describe("upsertConcept resolves the Track from the session when none is given (
     expect(row?.track_id).toBe("t");
   });
 });
+
+describe("placeTrack groups a Track under a Subject and returns sibling Concepts (v0.4; ADR-0022)", () => {
+  test("placeTrack slugs the Subject label, places the session's Track, and lists it via `subjects`", () => {
+    const { d } = mk();
+    const S = "s1";
+    const ctx = (m: string, p: unknown, t: number, id: string) => d.handle(req(m, p, t, id, S));
+    ctx("openTrack", { id: "t", topic: "Rust ownership", session: S }, 1000, "0");
+    ctx("openSession", { id: S, track: "t" }, 1001, "1");
+    const r = ctx("placeTrack", { subject: "Rust", session: S }, 1002, "2");
+    expect(r.result.outcome).toBe("ok");
+    if (r.result.outcome === "ok") {
+      const v = r.result.value as { subject: string; siblings: unknown[] };
+      expect(v.subject).toBe("subject:rust"); // label slugged to a stable id
+      expect(v.siblings).toEqual([]); // no sibling Tracks yet
+    }
+    const subs = ctx("subjects", {}, 1003, "3");
+    expect(subs.result.outcome === "ok" ? subs.result.value : null).toEqual({
+      subjects: [{ id: "subject:rust", label: "Rust" }],
+    });
+  });
+});
+
+describe("placeTrack surfaces a sibling Track's Concepts once two Tracks share a Subject (v0.4)", () => {
+  test("the second Track placed under the same Subject sees the first Track's Concepts", () => {
+    const { d } = mk();
+    const ctx = (m: string, p: unknown, t: number, id: string, S: string) =>
+      d.handle(req(m, p, t, id, S));
+    // Track 1 (ownership) under "Rust", with a Concept (track resolved from the session).
+    ctx("openTrack", { id: "t1", topic: "Rust ownership", session: "sa" }, 1000, "0", "sa");
+    ctx("openSession", { id: "sa", track: "t1" }, 1001, "1", "sa");
+    ctx(
+      "upsertConcept",
+      { id: "c_move", label: "Move semantics", prereqs: [], session: "sa" },
+      1002,
+      "2",
+      "sa",
+    );
+    ctx("placeTrack", { subject: "Rust", session: "sa" }, 1003, "3", "sa");
+    // Track 2 (testing) under the SAME Subject — placeTrack returns the sibling's Concept.
+    ctx("openTrack", { id: "t2", topic: "Rust testing", session: "sb" }, 1004, "4", "sb");
+    ctx("openSession", { id: "sb", track: "t2" }, 1005, "5", "sb");
+    const r = ctx("placeTrack", { subject: "Rust", session: "sb" }, 1006, "6", "sb");
+    expect(r.result.outcome).toBe("ok");
+    if (r.result.outcome === "ok") {
+      const sibs = (r.result.value as { siblings: { concept: string; label: string }[] }).siblings;
+      expect(sibs.map((s) => s.concept)).toEqual(["c_move"]);
+      expect(sibs[0]?.label).toBe("Move semantics");
+    }
+  });
+});

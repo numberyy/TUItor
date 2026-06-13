@@ -105,6 +105,13 @@ export const TUTORING_TOOLS: TutoringTool[] = [
     toMove: (a) => move("upsertConcept", { ...a }),
   }),
   tool({
+    method: "placeTrack",
+    description:
+      "Place THIS lesson's Track under a Subject — the durable domain that groups related Tracks (e.g. Track 'Rust testing' under Subject 'Rust'). On a fresh Track, do this FIRST: pick a Subject from the ones in your profile, or name a new one. The result lists what your sibling Tracks already taught in this Subject (their Concepts + mastery) — plan against it: reuse what the learner already knows, do not re-teach it, and resurface decaying old Concepts to test. This is how you know the learner across topics over time.",
+    params: z.object({ subject: z.string() }),
+    toMove: (a) => move("placeTrack", { ...a }),
+  }),
+  tool({
     method: "propose",
     description:
       "Propose a reviewable Item. It stays a proposal until ratified; it never schedules unratified.",

@@ -99,6 +99,79 @@ export class Registrar {
       .run(id, topic, this.clock(), session, tainted ? 1 : 0);
   }
 
+  // --- Subject tier (v0.4; ADR-0022): the durable domain that groups related Tracks --------------
+
+  // Place a Track under a Subject in one move (the tutor's `placeTrack`): ensure the Subject exists and
+  // point the Track at it, in one transaction so a Track is never assigned to a half-written Subject.
+  // Refuses if the Track does not exist. The Subject id is the caller's deterministic slug, so the same
+  // label always resolves to the same Subject row — which is how "rust testing" later joins the same
+  // Subject "Rust" the tutor already opened. The FIRST label wins (ON CONFLICT DO NOTHING): a re-place
+  // with a differently-cased/spaced label that slugs the same never silently renames the Subject, so the
+  // dashboard label is stable.
+  placeTrackInSubject(track: string, subject: string, label: string): Result<void> {
+    if (!this.trackExists(track)) {
+      return refuse("placeTrack", `track ${track} does not exist`, []);
+    }
+    this.db.transaction(() => {
+      this.db
+        .query(
+          `INSERT INTO subjects (id, label, created_ms) VALUES (?, ?, ?)
+           ON CONFLICT(id) DO NOTHING`,
+        )
+        .run(subject, label, this.clock());
+      this.db.query("UPDATE tracks SET subject_id = ? WHERE id = ?").run(subject, track);
+    })();
+    return ok(undefined);
+  }
+
+  // The Subject a Track belongs to, or null if it is ungrouped (a valid state — the tier never blocks).
+  subjectOfTrack(track: string): string | null {
+    return (
+      this.db
+        .query<{ subject_id: string | null }, [string]>(
+          "SELECT subject_id FROM tracks WHERE id = ?",
+        )
+        .get(track)?.subject_id ?? null
+    );
+  }
+
+  // Every Subject (id + label), newest first — what the tutor sees to place a fresh Track (reusing an
+  // existing Subject by providing its label), and what the dashboard lists. No mastery rollup here.
+  listSubjects(): { id: string; label: string }[] {
+    return this.db
+      .query<{ id: string; label: string }, []>(
+        // id is the secondary key so two Subjects created at the same injected ms still order
+        // deterministically — the frozen snapshot reads this, so a recorded session replays byte-stably.
+        "SELECT id, label FROM subjects ORDER BY created_ms DESC, id",
+      )
+      .all();
+  }
+
+  // The Concepts taught in a Track's SIBLING Tracks (same Subject, excluding the Track itself), each
+  // with its current mastery — the cross-Track read that lets the tutor reuse prior learning and not
+  // repeat (ADR-0022). Empty when the Track is ungrouped or its Subject holds no other Track.
+  siblingTrackConcepts(
+    track: string,
+    nowMs = this.clock(),
+  ): { track: string; concept: string; label: string; mastery: number | undefined }[] {
+    const subject = this.subjectOfTrack(track);
+    if (!subject) return [];
+    const rows = this.db
+      .query<{ track_id: string; id: string; label: string }, [string, string]>(
+        `SELECT c.track_id, c.id, c.label FROM concepts c
+         JOIN tracks t ON t.id = c.track_id
+         WHERE t.subject_id = ? AND c.track_id != ?
+         ORDER BY c.rowid`,
+      )
+      .all(subject, track);
+    return rows.map((r) => ({
+      track: r.track_id,
+      concept: r.id,
+      label: r.label,
+      mastery: this.mastery(r.id, nowMs).mastery,
+    }));
+  }
+
   // Opening a Session also opens its Episode (CONTEXT: a Session maps to one Episode). The
   // Episode is the durable diary moments anchor to; its id is derived from the session so the
   // 1:1 is structural. Both rows write together so a Session always has its Episode.

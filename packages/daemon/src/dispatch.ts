@@ -329,6 +329,17 @@ function canvasOpFor(method: string, params: unknown, value: unknown): CanvasOp 
   return undefined;
 }
 
+// A Subject's stable id from its label (v0.4; ADR-0022): the same label always slugs to the same id, so
+// the tutor providing "Rust" again places a new Track under the existing Subject. Mirrors the CLI's
+// slugTrack shape (flow.ts), one tier up.
+function slugSubject(label: string): string {
+  const slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `subject:${slug || "untitled"}`;
+}
+
 const ROUTES = {
   openTrack: route({
     params: z.object({ id: z.string(), topic: z.string(), session: z.string() }),
@@ -536,6 +547,34 @@ const ROUTES = {
   mastery: route({
     params: z.object({ concept: z.string(), nowMs: z.number().int().nonnegative().optional() }),
     handle: ({ reg }, p) => ok(reg.mastery(p.concept, p.nowMs)),
+  }),
+  // placeTrack (v0.4; ADR-0022): the tutor places its Track under a Subject — the durable domain that
+  // groups related Tracks. The Subject id is the slug of the label, so the same label always resolves to
+  // the same Subject (how "rust testing" later joins the existing "Rust"). Returns the Subject plus its
+  // SIBLING Tracks' Concepts + mastery, so the tutor immediately plans against what it already taught in
+  // this domain — reuse, skip covered, resurface decay — without waiting for the next session (the
+  // frozen snapshot only lists Subjects; the cross-Track detail rides this result, append-only).
+  placeTrack: route({
+    params: z.object({ subject: z.string().min(1), session: z.string() }),
+    handle: ({ reg }, p) => {
+      const track = reg.trackOfSession(p.session);
+      if (!track) return refuseResult("placeTrack", `session ${p.session} has no Track to place`);
+      const subjectId = slugSubject(p.subject);
+      const placed = reg.placeTrackInSubject(track, subjectId, p.subject);
+      if (!placed.ok) return placed;
+      return ok({
+        subject: subjectId,
+        label: p.subject,
+        siblings: reg.siblingTrackConcepts(track),
+      });
+    },
+  }),
+  // The Subjects the learner is studying (id + label) — listed in the frozen snapshot so the tutor can
+  // place a fresh Track under an existing Subject, and read by the dashboard. A Subject label carries no
+  // learner-authored material, so no taint seam.
+  subjects: route({
+    params: z.object({}),
+    handle: ({ reg }) => ok({ subjects: reg.listSubjects() }),
   }),
   // Offloading-health metrics (v0.2; roadmap 02 §5, doc 8/D-9). `tuitor stats` reads this. Returns
   // plain numbers + window metadata; no text-bearing record, so no taint seam. `track` scopes to one
