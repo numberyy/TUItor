@@ -264,7 +264,28 @@ describe("MCP create_review_item", () => {
     return { caller, ensure };
   }
 
-  test("proposes+ratifies+schedules a flashcard and returns the scheduled item id", async () => {
+  // Read a stored Item back through the renderer's itemState route (full Item, incl. provenance + hints).
+  async function fetchItem(id: string): Promise<{
+    provenance: { tainted: boolean };
+    hints: { level: number; text: string }[];
+  }> {
+    const client = await openClient();
+    const res = await client.send({
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "inspect-0",
+      caller: "renderer",
+      method: "itemState",
+      params: { item: id },
+      context: { nowMs: 5_000_000 },
+    });
+    return (
+      res.result as {
+        value: { provenance: { tainted: boolean }; hints: { level: number; text: string }[] };
+      }
+    ).value;
+  }
+
+  test("proposes+ratifies+schedules a flashcard and returns a content-addressed item id", async () => {
     const { caller, ensure } = await reviewSession();
     const out = await createReviewItem(
       caller,
@@ -274,18 +295,74 @@ describe("MCP create_review_item", () => {
     );
     const v = parseToolJson(out) as { item: string; concept: string; scheduled: boolean };
     expect(v.scheduled).toBe(true);
-    expect(v.item).toBe("mcp-item:what-is-a-unix-domain-socket");
+    expect(v.item).toMatch(/^mcp-item:[0-9a-f]{16}$/);
     expect(v.concept).toBe("mcp-concept:unix-sockets");
+  });
+
+  test("re-saving the same card is idempotent (same id, alreadyExisted, no crash)", async () => {
+    const { caller, ensure } = await reviewSession();
+    const card = { concept: "Idempotency", front: "Is this a no-op?", back: "Yes." };
+    const first = parseToolJson(await createReviewItem(caller, ensure, card, 4_000_000)) as {
+      item: string;
+      alreadyExisted?: boolean;
+    };
+    const second = parseToolJson(await createReviewItem(caller, ensure, card, 4_000_001)) as {
+      item: string;
+      alreadyExisted?: boolean;
+    };
+    expect(first.alreadyExisted).toBeFalsy();
+    expect(second.item).toBe(first.item);
+    expect(second.alreadyExisted).toBe(true);
+  });
+
+  test("two cards whose fronts only differ in punctuation get distinct ids (no collision)", async () => {
+    const { caller, ensure } = await reviewSession();
+    const a = parseToolJson(
+      await createReviewItem(
+        caller,
+        ensure,
+        { concept: "C", front: "What is X?", back: "one" },
+        4_000_000,
+      ),
+    ) as { item: string; scheduled: boolean };
+    const b = parseToolJson(
+      await createReviewItem(
+        caller,
+        ensure,
+        { concept: "C", front: "What is X!", back: "two" },
+        4_000_100,
+      ),
+    ) as { item: string; scheduled: boolean };
+    // A slug(front) id would collapse both to "mcp-item:what-is-x"; content addressing keeps them apart.
+    expect(a.item).not.toBe(b.item);
+    expect(a.scheduled).toBe(true);
+    expect(b.scheduled).toBe(true);
+  });
+
+  test("the created Item is born TAINTED (foreign-agent text propagates per ADR-0020)", async () => {
+    const { caller, ensure } = await reviewSession();
+    const v = parseToolJson(
+      await createReviewItem(
+        caller,
+        ensure,
+        { concept: "Taint", front: "Does MCP text taint?", back: "Yes — it is the carrier." },
+        4_000_000,
+      ),
+    ) as { item: string };
+    const item = await fetchItem(v.item);
+    expect(item.provenance.tainted).toBe(true);
   });
 
   test("the created Item then appears in get_due_reviews", async () => {
     const { caller, ensure } = await reviewSession();
-    await createReviewItem(
-      caller,
-      ensure,
-      { concept: "WAL mode", front: "Why WAL?", back: "Concurrent reads during a write." },
-      4_000_000,
-    );
+    const v = parseToolJson(
+      await createReviewItem(
+        caller,
+        ensure,
+        { concept: "WAL mode", front: "Why WAL?", back: "Concurrent reads during a write." },
+        4_000_000,
+      ),
+    ) as { item: string };
     // A read-only caller (no session) drives get_due_reviews against the same daemon — the scheduled
     // flashcard is due (FSRS init from schedule) and surfaces with its prompt + linked Concept.
     const reader = await mcpCaller();
@@ -293,7 +370,7 @@ describe("MCP create_review_item", () => {
       count: number;
       due: { item: string; prompt: string; concepts: string[] }[];
     };
-    const card = due.due.find((d) => d.item === "mcp-item:why-wal");
+    const card = due.due.find((d) => d.item === v.item);
     expect(card).toBeDefined();
     expect(card?.prompt).toBe("Why WAL?");
     expect(card?.concepts).toContain("mcp-concept:wal-mode");
@@ -317,27 +394,43 @@ describe("MCP create_review_item", () => {
     await client.close();
   });
 
-  test("the synthesized hint ladder has exactly 3 levels", async () => {
+  test("the synthesized hint ladder has exactly 3 non-empty levels", async () => {
     const { caller, ensure } = await reviewSession();
-    await createReviewItem(
-      caller,
-      ensure,
-      { concept: "FSRS", front: "What does FSRS schedule?", back: "The next review interval." },
-      4_000_000,
-    );
-    // Read the stored Item back through the renderer's itemState route to inspect the persisted ladder.
-    const client = await openClient();
-    const res = await client.send({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "inspect-0",
-      caller: "renderer",
-      method: "itemState",
-      params: { item: "mcp-item:what-does-fsrs-schedule" },
-      context: { nowMs: 5_000_000 },
-    });
-    const item = (res.result as { value: { hints: { level: number }[] } }).value;
+    const v = parseToolJson(
+      await createReviewItem(
+        caller,
+        ensure,
+        { concept: "FSRS", front: "What does FSRS schedule?", back: "The next review interval." },
+        4_000_000,
+      ),
+    ) as { item: string };
+    const item = await fetchItem(v.item);
     expect(item.hints).toHaveLength(3);
     expect(item.hints.map((h) => h.level).sort()).toEqual([1, 2, 3]);
+    expect(item.hints.every((h) => h.text.trim().length > 0)).toBe(true);
+  });
+
+  test("a blank supplied hint rung falls through to the synthesized one (never empty-text)", async () => {
+    const { caller, ensure } = await reviewSession();
+    const v = parseToolJson(
+      await createReviewItem(
+        caller,
+        ensure,
+        // The middle rung is blank — buildHintLadder must fill it from the synthesized ladder, not
+        // emit a level-2 with empty text (which Hint.text=min(1) would reject at propose).
+        {
+          concept: "Padding",
+          front: "Sparse hints?",
+          back: "answer",
+          hints: ["custom L1", "   ", ""],
+        },
+        4_000_000,
+      ),
+    ) as { item: string };
+    const item = await fetchItem(v.item);
+    expect(item.hints).toHaveLength(3);
+    expect(item.hints.every((h) => h.text.trim().length > 0)).toBe(true);
+    expect(item.hints[0]?.text).toBe("custom L1");
   });
 });
 

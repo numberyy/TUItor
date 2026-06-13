@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -147,8 +148,10 @@ export async function recordOutcome(
 }
 
 // A stable id slug from a human label (mirrors flow.ts's slugTrack / dispatch.ts's slugSubject — each
-// owns its tiny copy so the prefix stays local to the id scheme). The same label always slugs the same
-// id, so re-teaching the same "what you just did" upserts the same Concept/Item rather than duplicating.
+// owns its tiny copy so the prefix stays local to the id scheme). Used for the Concept id, which is a
+// real upsert (ON CONFLICT) so a label collision is a benign re-label, not a lost record. The Item id
+// is content-addressed instead (see createReviewItem) — propose is NOT an upsert, so two distinct
+// cards must never slug to one id.
 function slug(label: string): string {
   return (
     label
@@ -169,18 +172,22 @@ const CreateReviewItemInput = {
 };
 
 // Build the 3-level ladder the HintLadder schema requires (levels 1,2,3). When the caller supplied
-// hints we take its first three (padding with the synthesized rungs if it gave fewer); absent, we
-// synthesize a SIMPLE HONEST progressive reveal from `back` — L1 a recall nudge, L2 the first ~third,
-// L3 the first ~half. We slice a non-empty prefix (Hint.text is min-length 1) and never fabricate a
-// pedagogically dishonest hint: every rung is either the learner's own text or a literal prefix of the
-// answer they wrote.
+// hints we take its first three (padding any missing OR BLANK rung with the synthesized one); absent,
+// we synthesize a SIMPLE HONEST progressive reveal from `back` — L1 a recall nudge, L2 the first
+// ~third, L3 the first ~half. We slice a non-empty prefix (Hint.text is min-length 1) and never
+// fabricate a pedagogically dishonest hint: every rung is either the learner's own text or a literal
+// prefix of the answer they wrote. A blank supplied rung falls through to the synthesized one (not the
+// empty string), so a sparse hints array never produces an empty-text rung the schema would reject.
 function buildHintLadder(concept: string, back: string, supplied?: string[]): HintLadder {
   const prefix = (frac: number): string => {
     const n = Math.max(1, Math.ceil(back.length * frac));
     return back.slice(0, n);
   };
   const synthesized = [`Recall what you learned about ${concept}`, prefix(1 / 3), prefix(1 / 2)];
-  const texts = [0, 1, 2].map((i) => supplied?.[i] ?? synthesized[i] ?? "");
+  const texts = [0, 1, 2].map((i) => {
+    const s = supplied?.[i];
+    return s?.trim() ? s : synthesized[i];
+  });
   return texts.map((text, i) => ({ level: i + 1, text })) as HintLadder;
 }
 
@@ -191,11 +198,14 @@ function buildHintLadder(concept: string, back: string, supplied?: string[]): Hi
 // `prompt` and `back` the flashcard body (native review reconstructs front=prompt, back=body.back, so
 // artifactRef props stay empty). Any refusal surfaces as a helpful MCP error, never a silent failure.
 //
-// TAINT: this does NOT taint the review session. The content is the LEARNER'S OWN repo, summarized by
-// THEIR OWN agent (Claude Code) — analogous to the live tutor authoring an Item, NOT a raw untrusted
-// external paste. By the existing MCP-server precedent (record_outcome submits learner-side facts and
-// does not taint), create_review_item authors learner-side pedagogy and likewise does not taint
-// (ADR-0020 makes ingested-material text the carrier; the learner's own summary is not that).
+// TAINT (ADR-0016/0020/0023): this DOES taint the review session. `front`/`back`/`hints` are TEXT of
+// unknown provenance — a foreign coding agent (Claude Code) summarized material it read (a diff, a
+// repo) — which is exactly the carrier ADR-0020 names (unlike record_outcome, which writes only
+// numbers, so it correctly does not taint). ADR-0016 forbids a "but it's the learner's own source"
+// exemption, and ADR-0023 taints ingested material by default; we mirror the `tuitor learn <file>`
+// ingestion taint (index.ts) on the same taintSession seam, so the authored Concept/Item are born
+// tainted and re-taint whoever loads them later. The session never runs T3, so the T2 cap costs
+// nothing here — the only effect is the memory-out propagation ADR-0020 exists to guarantee.
 export async function createReviewItem(
   caller: McpCaller,
   ensureSession: () => Promise<{ session: string; activity: string }>,
@@ -204,7 +214,37 @@ export async function createReviewItem(
 ): Promise<ToolResult> {
   const { session, activity } = await ensureSession();
   const conceptId = `mcp-concept:${slug(input.concept)}`;
-  const itemId = `mcp-item:${slug(input.front)}`;
+  // Content-address the Item id: propose is NOT an upsert, so a readable `slug(front)` id would let two
+  // DIFFERENT cards collide onto one id ("What is X?" and "What is X!" slug identically) — silently
+  // dropping the second and crashing on the UNIQUE violation. Hashing concept+front+back means
+  // identical content re-saves to the same id (idempotent below), and any difference gets its own id.
+  const itemId = `mcp-item:${createHash("sha256")
+    .update(`${input.concept} ${input.front} ${input.back}`)
+    .digest("hex")
+    .slice(0, 16)}`;
+
+  // Foreign-agent text just crossed into this session — taint it (see the TAINT note above) before
+  // authoring anything, so the Concept and Item are both born tainted.
+  const taintRes = unwrap(
+    await caller.send(
+      "taintSession",
+      {
+        session,
+        cause: { origin: "ingestion", detail: `mcp create_review_item: ${input.concept}` },
+      },
+      nowMs,
+    ),
+  );
+  if (!taintRes.ok) return errorResult(taintRes.message);
+
+  // Idempotent re-save: this exact card (same content hash) is already in the queue — return success
+  // without re-proposing (propose would refuse the duplicate id). itemState returns null for a
+  // not-yet-authored Item.
+  const existing = unwrap(await caller.send("itemState", { item: itemId }, nowMs));
+  if (existing.ok && existing.value !== null) {
+    return textResult({ item: itemId, concept: conceptId, scheduled: true, alreadyExisted: true });
+  }
+
   const hints = buildHintLadder(input.concept, input.back, input.hints);
 
   // Pass MCP_TRACK explicitly: the route resolves the Track from the session when `track` is omitted,
