@@ -21,13 +21,33 @@ export {
   type PlaybackTimer,
 } from "./playback";
 export { type PrefabDef, type PrefabMount, prefabManifest } from "./prefab";
+export { type EditorProps, editorPrefab } from "./prefabs/editor";
 export { type ExitTicketProps, exitTicketPrefab } from "./prefabs/exitticket";
 export { type FlashcardProps, flashcardPrefab } from "./prefabs/flashcard";
 export { hintAffordance } from "./prefabs/hint";
 export { type MarkdownProps, markdownPrefab } from "./prefabs/markdown";
+export { type OutputProps, outputPrefab } from "./prefabs/output";
 export { type QuizProps, quizPrefab } from "./prefabs/quiz";
 export { type RatifyProps, ratifyPrefab } from "./prefabs/ratify";
 export { type MasteryEntry, type StatusBarProps, statusBarPrefab } from "./prefabs/statusbar";
-export { codeSegments, mountScene, SceneRenderable, type StyledSegment, sceneFloor } from "./scene";
+export {
+  AsciicastWriter,
+  type CastHeader,
+  KEEP_RECORDINGS,
+  type RecorderClock,
+  recordingsDir,
+  rotateRecordings,
+  SessionRecorder,
+  teeStream,
+} from "./recording";
+export {
+  buildGateAffordance,
+  codeSegments,
+  mountScene,
+  type SceneGate,
+  SceneRenderable,
+  type StyledSegment,
+  sceneFloor,
+} from "./scene";
 export { Shell, type ShellMode, type ShellOptions } from "./shell";
 export { type ThemeRole, theme } from "./theme";

@@ -1,0 +1,297 @@
+import {
+  BoxRenderable,
+  bold,
+  dim,
+  fg,
+  type KeyEvent,
+  type RenderContext,
+  type StyledText,
+  TextareaRenderable,
+  type TextChunk,
+  TextRenderable,
+} from "@opentui/core";
+import type { AttemptContext, CodeActivity, HintLadder, RunResult } from "@tuitor/schemas";
+import type { DispatchClient } from "../client";
+import { type PrefabDef, prefabManifest } from "../prefab";
+import { theme } from "../theme";
+import { hintAffordance } from "./hint";
+import { outputPrefab } from "./output";
+
+// Editor Prefab (v0.2; roadmap 02 editor pane; doc 3 UX). Drives the three code activity shapes
+// over one TextareaRenderable, all graded by execution through Dispatch — the widget never decides
+// correctness (plans/08): it submits the learner's text and the daemon's sandbox grades it.
+//
+//   predict_output — read-only source shown above; the textarea is the learner's predicted stdout;
+//     [enter] submits, the daemon runs the source and compares (gradeCodeAttempt).
+//   fix_this       — the broken source loads into the editable textarea; [ctrl-enter] runs it
+//     against the body's execution check.
+//   fill_in_blank  — a template with ONE editable hole between a frozen prefix and suffix; the
+//     textarea holds only the hole's text and the submit assembles prefix+hole+suffix.
+//
+// Simplification (documented): fill_in_blank supports a SINGLE editable region (the body's
+// `region` [start,end] span into `starter`); multi-hole templates are not v0.2. With no region the
+// whole source is editable (the fix_this shape). [r] runs without grading (a scratch run); the run
+// output mounts inline via the output prefab. Hints reuse the shared affordance (prefabs/hint.ts).
+
+export type EditorProps = {
+  item: string;
+  activity: string;
+  prompt: string;
+  context: AttemptContext;
+  hints: HintLadder;
+  shape: CodeActivity;
+  source: string;
+  language: "js" | "ts";
+  // fill_in_blank only: the [start,end] character span of `source` that is the editable hole.
+  region?: [number, number];
+  // Warm-resume restore: the in-progress editor text (ADR-0013), re-seeded on re-mount.
+  restore?: { text?: string };
+};
+
+export const editorPrefab: PrefabDef<EditorProps> = {
+  manifest: prefabManifest({
+    name: "editor",
+    description: "A code editor for fix-this, predict-output, and fill-in-the-blank exercises.",
+    propsSchema: {
+      type: "object",
+      properties: { item: { type: "string" }, shape: { type: "string" } },
+      required: ["item", "shape", "source"],
+    },
+    events: [
+      { name: "attempted", payloadSchema: { type: "object" } },
+      { name: "hint_taken", payloadSchema: { type: "object" } },
+    ],
+  }),
+  mount({ ctx, props, client }) {
+    return new EditorRenderable(ctx, props, client);
+  },
+};
+
+class EditorRenderable extends BoxRenderable {
+  // The editable text: for predict_output it is the prediction, for fix_this the whole source, for
+  // fill_in_blank only the hole. Public-readable so a warm-resume restore is assertable.
+  readonly editor: TextareaRenderable;
+  private submitted = false;
+  private hintsUsed = 0;
+  private readonly hint;
+  private readonly statusLine: TextRenderable;
+  private outputPane: BoxRenderable | undefined;
+  private busy = false;
+  // fill_in_blank: the frozen text around the hole, assembled with the editor's text on submit.
+  private readonly prefix: string;
+  private readonly suffix: string;
+
+  constructor(
+    ctx: RenderContext,
+    private readonly props: EditorProps,
+    private readonly client: DispatchClient,
+  ) {
+    super(ctx, {
+      id: `editor-${props.item}`,
+      border: true,
+      borderColor: theme.border,
+      title: `editor (${props.shape})`,
+      titleColor: theme.title,
+      flexDirection: "column",
+      width: "100%",
+      paddingLeft: 1,
+      paddingRight: 1,
+      focusable: true,
+    });
+
+    this.add(
+      new TextRenderable(ctx, {
+        wrapMode: "word",
+        content: { chunks: [bold(fg(theme.text)(props.prompt))] } as StyledText,
+      }),
+    );
+
+    // Compute the editable hole (fill_in_blank) or the whole editable text. The region is clamped
+    // to the source so an out-of-range span never crashes — it degrades to the whole source.
+    const region = props.region;
+    const inRange =
+      props.shape === "fill_in_blank" &&
+      region !== undefined &&
+      region[0] >= 0 &&
+      region[1] >= region[0] &&
+      region[1] <= props.source.length;
+    this.prefix = inRange ? props.source.slice(0, region[0]) : "";
+    this.suffix = inRange ? props.source.slice(region[1]) : "";
+    const hole = inRange ? props.source.slice(region[0], region[1]) : props.source;
+
+    if (props.shape === "predict_output") {
+      // Read-only source above the prediction input.
+      this.add(readonlySource(ctx, props.source));
+      this.add(
+        new TextRenderable(ctx, {
+          content: { chunks: [dim("predict the output:")] } as StyledText,
+        }),
+      );
+    } else if (inRange) {
+      // Show the frozen prefix/suffix as context around the editable hole.
+      this.add(frozenContext(ctx, this.prefix, this.suffix));
+    }
+
+    const initialText = props.restore?.text ?? (props.shape === "predict_output" ? "" : hole);
+    this.editor = new TextareaRenderable(ctx, {
+      id: `editor-area-${props.item}`,
+      height: props.shape === "predict_output" ? 3 : Math.max(3, hole.split("\n").length + 1),
+      width: "100%",
+      initialValue: initialText,
+      textColor: theme.text,
+      backgroundColor: "#1e1e1e",
+      focusedBackgroundColor: "#252526",
+    });
+    this.add(this.editor);
+
+    this.hint = hintAffordance({
+      ctx,
+      client,
+      item: props.item,
+      activity: props.activity,
+      hints: props.hints,
+    });
+    this.add(this.hint.view);
+
+    this.statusLine = new TextRenderable(ctx, {
+      content: { chunks: [dim("[ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint")] } as StyledText,
+    });
+    this.add(this.statusLine);
+
+    // The submit/run/hint chords live on the textarea's own onKeyDown: opentui routes keys to the
+    // FOCUSED renderable and a renderable's onKeyDown fires for every key it sees (consumed plain
+    // typing AND unconsumed control chords), so the editor both types and watches for chords from
+    // one handler. The host box is never focused (its onKeyDown would never fire while the textarea
+    // holds focus — verified).
+    this.editor.onKeyDown = (k) => this.handleKey(k);
+  }
+
+  // The editor textarea is the prefab's focus target (the shell focuses the returned root, which we
+  // redirect here so typing and the chords both land on the textarea).
+  focus(): void {
+    this.editor.focus();
+  }
+
+  // The full source to execute: predict_output runs the read-only source as authored; the editable
+  // shapes assemble the frozen prefix + the editor's text + the frozen suffix (prefix/suffix are
+  // empty for fix_this, so it is just the editor's text).
+  private assembledSource(): string {
+    if (this.props.shape === "predict_output") return this.props.source;
+    return this.prefix + this.editor.plainText + this.suffix;
+  }
+
+  // The learner's response submitted for grading: their predicted stdout (predict_output) or their
+  // edited source (the editable shapes).
+  private response(): string {
+    if (this.props.shape === "predict_output") return this.editor.plainText;
+    return this.assembledSource();
+  }
+
+  private handleKey(k: KeyEvent): void {
+    if (this.busy || !k.ctrl) return;
+    // ctrl-s submits for grading; ctrl-r runs the assembled source without grading (a scratch run);
+    // ctrl-h escalates the hint. The textarea owns plain typing — only these control chords are
+    // intercepted, so the editor types normally and these never collide with source characters.
+    if (k.name === "s") {
+      if (!this.submitted) void this.run(() => this.submit());
+    } else if (k.name === "r") {
+      void this.run(() => this.scratchRun());
+    } else if (k.name === "h") {
+      this.hintsUsed += 1;
+      void this.run(() => this.hint.request());
+    }
+  }
+
+  private async run(action: () => Promise<void>): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await action();
+    } catch (e) {
+      this.statusLine.content = {
+        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
+      } as StyledText;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // Submit for execution-checked grading: the daemon runs the code and decides correctness — the
+  // widget never grades. The actual run output is mounted inline so the learner sees what really
+  // happened beside the verdict.
+  private async submit(): Promise<void> {
+    const res = (
+      await this.client.call({
+        method: "gradeCodeAttempt",
+        params: {
+          item: this.props.item,
+          activity: this.props.activity,
+          response: this.response(),
+          hintsUsed: this.hintsUsed,
+          context: this.props.context,
+        },
+      })
+    ).result;
+    if (res.outcome === "refusal") {
+      this.statusLine.content = { chunks: [fg(theme.muted)(res.refusal.reason)] } as StyledText;
+      return;
+    }
+    if (res.outcome === "error") {
+      this.statusLine.content = {
+        chunks: [fg(theme.wrong)(`grade failed: ${res.error.message}`)],
+      } as StyledText;
+      return;
+    }
+    this.submitted = true;
+    const value = res.value as { correct: boolean; run: RunResult };
+    this.showOutput(value.run);
+    this.statusLine.content = {
+      chunks: [value.correct ? fg(theme.correct)("✓ correct") : fg(theme.wrong)("✗ not quite")],
+    } as StyledText;
+  }
+
+  // A scratch run: execute the assembled source and show the output, no grade, no Signal.
+  private async scratchRun(): Promise<void> {
+    const res = (
+      await this.client.call({
+        method: "runCode",
+        params: { source: this.assembledSource(), language: this.props.language },
+      })
+    ).result;
+    if (res.outcome === "error") {
+      this.statusLine.content = {
+        chunks: [fg(theme.wrong)(`run failed: ${res.error.message}`)],
+      } as StyledText;
+      return;
+    }
+    if (res.outcome === "ok") this.showOutput(res.value as RunResult);
+  }
+
+  // Mount (or replace) the inline output pane via the output prefab — reuse, never duplicate the
+  // source/output rendering.
+  private showOutput(result: RunResult): void {
+    if (this.outputPane) this.remove(this.outputPane.id);
+    this.outputPane = outputPrefab.mount({
+      ctx: this.ctx,
+      client: this.client,
+      props: { source: this.assembledSource(), language: this.props.language, result },
+    });
+    this.add(this.outputPane);
+  }
+}
+
+function readonlySource(ctx: RenderContext, source: string): TextRenderable {
+  const chunks: TextChunk[] = [];
+  for (const line of source.split("\n")) {
+    chunks.push(dim("│ "), fg(theme.text)(line), fg(theme.text)("\n"));
+  }
+  return new TextRenderable(ctx, { wrapMode: "none", content: { chunks } as StyledText });
+}
+
+function frozenContext(ctx: RenderContext, prefix: string, suffix: string): TextRenderable {
+  const chunks: TextChunk[] = [];
+  if (prefix.length > 0) chunks.push(dim(prefix));
+  chunks.push(fg(theme.accent)("▮"));
+  if (suffix.length > 0) chunks.push(dim(suffix));
+  return new TextRenderable(ctx, { wrapMode: "none", content: { chunks } as StyledText });
+}

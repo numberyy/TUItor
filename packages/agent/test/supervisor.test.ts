@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BackoffPolicy, superviseAgent } from "../src/index";
+import { type BackoffPolicy, supervise, superviseAgent } from "../src/index";
 
 // The supervisor's crash-loop policy: a child that crashes on startup every time must back off
 // (bounded exponential) and, after a ceiling of consecutive rapid crashes, give up loudly —
@@ -58,5 +58,48 @@ describe("agent supervisor backoff and crash-loop ceiling", () => {
 
     await sup.stop();
     cleanup();
+  }, 20_000);
+});
+
+describe("supervisor stop() — SIGTERM-ignored child escalates to SIGKILL", () => {
+  const TRAP = join(import.meta.dir, "fixtures", "trap-sigterm.ts");
+
+  test("a child that traps SIGTERM is SIGKILLed after the grace, and stop() completes", async () => {
+    // Spawn the trap-script child directly through supervise() with a trap entrypoint (the agent
+    // and judge entrypoints can't be made to ignore SIGTERM on demand). Real backoff defaults; we
+    // never crash, so respawn never fires before stop().
+    const sup = supervise(
+      // A SHORT but honest grace: stop() SIGTERMs, waits stopGraceMs, then SIGKILLs. 300ms is well
+      // past the child's boot + trap-install (the trap is installed synchronously at startup) yet
+      // far under the test timeout. The earlier flaky-test lesson was about racing real process
+      // lifecycle with too-tight margins — this margin races nothing: SIGKILL is uncatchable, so
+      // the escalation ALWAYS completes; the only timing question is whether the trap is installed
+      // before our SIGTERM, which the readiness wait below guarantees.
+      { label: "trap-test", stopGraceMs: 300 },
+      { entrypoint: TRAP, env: process.env as Record<string, string> },
+    );
+
+    // Wait until the child is up (pid assigned) and give it a beat to install its SIGTERM trap
+    // before we try to stop it — otherwise an early SIGTERM could land before the handler exists
+    // and the child would exit gracefully, not exercising the SIGKILL path.
+    for (let i = 0; i < 200 && sup.pid() === null; i++) await Bun.sleep(10);
+    const pid = sup.pid();
+    expect(pid).not.toBeNull();
+    await Bun.sleep(250);
+
+    const before = Date.now();
+    // If escalation were broken, stop() would hang forever (the trap child never dies on SIGTERM)
+    // and this would hit the test timeout. It returns only because SIGKILL fired (stop() awaits
+    // proc.exited after the SIGKILL).
+    await sup.stop();
+    const elapsed = Date.now() - before;
+
+    // stop() waited at least the grace before escalating — proving it tried SIGTERM first, then
+    // escalated, not an immediate SIGKILL.
+    expect(elapsed).toBeGreaterThanOrEqual(250);
+    // The OS-level process is genuinely gone: kill(pid, 0) probes existence and throws ESRCH when
+    // the pid no longer maps to a live process. (sup.pid() still reports the last pid — stop()
+    // does not null it — so we probe the kernel directly, the load-bearing fact.)
+    expect(() => process.kill(pid as number, 0)).toThrow();
   }, 20_000);
 });

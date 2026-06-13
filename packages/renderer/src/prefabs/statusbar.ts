@@ -9,7 +9,12 @@ import { theme } from "../theme";
 // is the count of due Items.
 
 export type MasteryEntry = { concept: string; mastery: number | undefined };
-export type StatusBarProps = { mastery: MasteryEntry[]; reviewDebt: number };
+// The session token/cost meter (v0.2; prerequisites "cost meter", doc 1 §9: a visible per-session
+// meter). Optional — review sessions spend nothing, so the meter is absent there. costUsd is
+// undefined until an adapter reports a cost (the scripted adapter reports none); shown as tokens
+// only in that case, never a fake $0.
+export type UsageMeter = { totalTokens: number; costUsd?: number };
+export type StatusBarProps = { mastery: MasteryEntry[]; reviewDebt: number; usage?: UsageMeter };
 
 // A five-cell coarse bar. Unexplored renders as dim dots so the eye reads "no evidence yet".
 function bar(m: number | undefined): TextChunk {
@@ -17,6 +22,12 @@ function bar(m: number | undefined): TextChunk {
   const filled = Math.max(0, Math.min(5, Math.round(m * 5)));
   const color = m >= 0.8 ? theme.correct : m >= 0.5 ? theme.accent : theme.wrong;
   return fg(color)("█".repeat(filled) + "░".repeat(5 - filled));
+}
+
+// Compact a token count: 12345 -> "12.3k", under 1000 stays exact. Deterministic (no locale), so the
+// golden frame is stable across machines.
+function tokens(n: number): string {
+  return n < 1000 ? String(n) : `${(n / 1000).toFixed(1)}k`;
 }
 
 export const statusBarPrefab: PrefabDef<StatusBarProps> = {
@@ -45,6 +56,16 @@ export const statusBarPrefab: PrefabDef<StatusBarProps> = {
       chunks.push(fg(theme.text)(`${e.concept} `), bar(e.mastery));
     });
     chunks.push(fg(theme.muted)("   │ due "), fg(theme.title)(String(props.reviewDebt)));
+    // The session cost meter, appended after review debt (doc 1 §9: a visible per-session meter). The
+    // dollar figure shows only when an adapter reported a cost; otherwise tokens alone (honest, never
+    // a fabricated $0). Absent entirely for a session that spends nothing (review).
+    if (props.usage) {
+      const cost = props.usage.costUsd !== undefined ? `  $${props.usage.costUsd.toFixed(2)}` : "";
+      chunks.push(
+        fg(theme.muted)("   │ "),
+        fg(theme.text)(`▸ ${tokens(props.usage.totalTokens)} tok${cost}`),
+      );
+    }
     root.add(new TextRenderable(ctx, { content: { chunks } as StyledText }));
     return root;
   },

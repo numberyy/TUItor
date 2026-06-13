@@ -8,7 +8,9 @@ import { z } from "zod";
 
 export const PROTOCOL_VERSION = 1 as const;
 
-export const Caller = z.enum(["renderer", "agent", "conductor", "mcp"]);
+// `judge` (v0.2) is the daemon-supervised tuitor-judge child: an unprivileged Dispatch client like
+// the agent, additive to the enum (a prior reader fails its parse loudly on it, never mistakes it).
+export const Caller = z.enum(["renderer", "agent", "conductor", "mcp", "judge"]);
 export type Caller = z.infer<typeof Caller>;
 
 // Injected ambient state. `nowMs` is the only clock; `seed` the only randomness source.

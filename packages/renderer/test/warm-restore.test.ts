@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import type { Scene } from "@tuitor/schemas";
 import { quizPrefab } from "../src/prefabs/quiz";
+import { mountScene, SceneRenderable } from "../src/scene";
 import { ScriptedClient, setupRenderer } from "./helpers";
 
 // Warm resume restores a half-answered quiz including its selection state (ADR-0013; roadmap 01
@@ -60,4 +62,43 @@ test("an out-of-range restored selection is ignored, never a crash (stays at def
   const { renderable, dispose } = await mountQuiz({ ...MCQ, restore: { selected: 99 } });
   expect(renderable.selected).toBe(0);
   dispose();
+});
+
+// A stepped walkthrough Scene whose step 1 gates on an Item — the warm-resume step restore target.
+const WALKTHROUGH: Scene = {
+  version: 1,
+  root: { type: "text", id: "t", spans: [{ text: "base" }] },
+  steps: [
+    { name: "s0", patch: [{ op: "replace", path: "/root/spans/0/text", value: "s0" }] },
+    { name: "predict", patch: [], gate: { item: "g1" } },
+    { name: "s2", patch: [{ op: "replace", path: "/root/spans/0/text", value: "s2" }] },
+  ],
+};
+
+test("a warm-restored Scene re-mounts folded to its saved mid-walkthrough step (v0.2 gate steps)", async () => {
+  const setup = await setupRenderer(60, 12);
+  const node = new SceneRenderable(setup.renderer, WALKTHROUGH, undefined, 1) as SceneRenderable;
+  setup.renderer.root.add(node);
+  await setup.renderOnce();
+  // Restored to step 1 directly — no advanceTo, no gate check (it was already reached).
+  expect(node.step).toBe(1);
+  setup.renderer.destroy();
+});
+
+test("an out-of-range restored step is ignored — the Scene re-mounts at base, never crashes", async () => {
+  const setup = await setupRenderer(60, 12);
+  const node = new SceneRenderable(setup.renderer, WALKTHROUGH, undefined, 99) as SceneRenderable;
+  setup.renderer.root.add(node);
+  await setup.renderOnce();
+  expect(node.step).toBe(-1);
+  setup.renderer.destroy();
+});
+
+test("mountScene threads the restore step through to the SceneRenderable", async () => {
+  const setup = await setupRenderer(60, 12);
+  const mounted = mountScene(setup.renderer, WALKTHROUGH, undefined, 2) as SceneRenderable;
+  setup.renderer.root.add(mounted);
+  await setup.renderOnce();
+  expect(mounted.step).toBe(2);
+  setup.renderer.destroy();
 });

@@ -37,6 +37,26 @@ describe("Wake-policy table is pinned and exhaustive", () => {
     expect(POLICY.behavior.quiz_answered).toBe("coalesce");
     expect(POLICY.behavior.hint_requested).toBe("coalesce");
     expect(POLICY.behavior.answer_revealed).toBe("coalesce");
+    // A walkthrough step transition coalesces too (v0.2): the agent learns position from a Digest,
+    // never woken per step.
+    expect(POLICY.behavior.step_advanced).toBe("coalesce");
+  });
+});
+
+describe("step_advanced events coalesce (v0.2 gate steps)", () => {
+  function stepped(atMs: number, from: number, to: number): Event {
+    return { kind: "step_advanced", atMs, handle: "sc", from, to };
+  }
+
+  test("a run of step transitions inside the window collapses into one burst, not a wake-per-step", () => {
+    const ed = new EventDigest("s");
+    expect(ed.ingest(stepped(0, -1, 0))).toEqual([]); // no immediate wake
+    expect(ed.ingest(stepped(1, 0, 1))).toEqual([]);
+    expect(ed.ingest(stepped(2, 1, 2))).toEqual([]);
+    const flushed = ed.flush();
+    expect(flushed.length).toBe(1);
+    expect(flushed[0]?.summaries.length).toBe(3);
+    expect(flushed[0]?.summaries[0]).toContain("stepped -1 → 0");
   });
 });
 
@@ -201,5 +221,178 @@ describe("Custom policy still honors the contract", () => {
     ed.ingest(answered(0));
     const out = ed.ingest(answered(10)); // exactly at the tighter edge
     expect(out.length).toBe(1);
+  });
+});
+
+// --- v0.2: stream-shaped struggle derivation (doc 6 §4) -----------------------------------
+// Each measure derives under the injected clock and each is provable-red: idle (the idle Digest
+// carries idleMs in the struggle picture), pause structure (gaps + longest within a window), and
+// the wrong-resubmit burst (a run of consecutive incorrect answers on one Item).
+
+describe("Stream-shaped struggle: idle", () => {
+  test("the idle wake's struggle picture carries the idle stretch", () => {
+    const ed = new EventDigest("s");
+    ed.ingest(answered(0));
+    ed.flush();
+    const out = ed.tick(IDLE);
+    expect(out[0]?.reason).toBe("idle");
+    expect(out[0]?.struggle?.idleMs).toBe(IDLE);
+  });
+});
+
+describe("Stream-shaped struggle: pause structure", () => {
+  test("inter-event gaps inside a window become the pause profile (count + longest)", () => {
+    const ed = new EventDigest("s");
+    ed.ingest(answered(0, "i", false));
+    ed.ingest(answered(1000, "i", false));
+    ed.ingest(answered(4000, "i", false)); // gaps: 1000 then 3000 (longest)
+    const flushed = ed.flush();
+    expect(flushed[0]?.struggle?.pauseProfile).toEqual({ gaps: 2, longestGapMs: 3000 });
+  });
+
+  test("the pause profile resets per window (it is not a session running total)", () => {
+    const ed = new EventDigest("s");
+    ed.ingest(answered(0, "i", false));
+    ed.ingest(answered(2000, "i", false));
+    ed.flush(); // window 1 closed
+    ed.ingest(answered(10_000, "j", false)); // fresh window: one event, no prior gap
+    const flushed = ed.flush();
+    // A single fresh event has no inter-event gap, so no pause profile.
+    expect(flushed[0]?.struggle?.pauseProfile).toBeUndefined();
+  });
+});
+
+describe("Stream-shaped struggle: wrong-resubmit burst", () => {
+  test("a run of consecutive wrong answers on one Item reads as a burst", () => {
+    const ed = new EventDigest("s");
+    ed.ingest(answered(0, "i", false));
+    ed.ingest(answered(100, "i", false));
+    ed.ingest(answered(200, "i", false));
+    const flushed = ed.flush();
+    expect(flushed[0]?.struggle?.recentBurst).toEqual({ item: "i", wrongResubmits: 3 });
+  });
+
+  test("a single wrong answer is not a burst (a burst needs >1 resubmit)", () => {
+    const ed = new EventDigest("s");
+    ed.ingest(answered(0, "i", false));
+    expect(ed.flush()[0]?.struggle?.recentBurst).toBeUndefined();
+  });
+
+  test("a correct answer ends the burst", () => {
+    const ed = new EventDigest("s");
+    ed.ingest(answered(0, "i", false));
+    ed.ingest(answered(100, "i", false));
+    ed.ingest(answered(200, "i", true)); // correct: burst ends
+    expect(ed.flush()[0]?.struggle?.recentBurst).toBeUndefined();
+  });
+});
+
+// --- v0.2: composition of stream + record into one picture --------------------------------
+
+describe("Struggle composition: stream + record into one picture", () => {
+  const RECORD = {
+    masteryDeltas: [],
+    struggle: {
+      wrongStreaks: [{ item: "i", streak: 2 }],
+      hintDepth: [{ item: "i", maxLevel: 3 }],
+      immediateRevealRate: 0.5,
+    },
+  };
+
+  test("the record-shaped half and the stream-shaped half compose into one struggle picture", () => {
+    const ed = new EventDigest("s");
+    ed.ingest(answered(0, "i", false), RECORD);
+    ed.ingest(answered(100, "i", false), RECORD);
+    const flushed = ed.flush(RECORD);
+    const s = flushed[0]?.struggle;
+    // Stream-shaped (this window) and record-shaped (handed in) both present in ONE picture.
+    expect(s?.recentBurst).toEqual({ item: "i", wrongResubmits: 2 });
+    expect(s?.wrongStreaks).toEqual([{ item: "i", streak: 2 }]);
+    expect(s?.hintDepth).toEqual([{ item: "i", maxLevel: 3 }]);
+    expect(s?.immediateRevealRate).toBe(0.5);
+  });
+
+  test("with no evidence either side, a Digest carries no struggle (never a fabricated empty)", () => {
+    const ed = new EventDigest("s");
+    const out = ed.ingest(message(0, "hi"));
+    expect(out[0]?.struggle).toBeUndefined();
+  });
+
+  test("an empty record-struggle contributes nothing; stream-only still composes", () => {
+    const empty = { struggle: { wrongStreaks: [], hintDepth: [], immediateRevealRate: undefined } };
+    const ed = new EventDigest("s");
+    ed.ingest(answered(0, "i", false), empty);
+    ed.ingest(answered(50, "i", false), empty);
+    const s = ed.flush(empty)[0]?.struggle;
+    expect(s?.recentBurst).toBeDefined();
+    expect(s?.wrongStreaks).toBeUndefined();
+    expect(s?.immediateRevealRate).toBeUndefined();
+  });
+});
+
+// --- v0.2: per-session wake-policy overrides (set_wake_policy) -----------------------------
+
+describe("Wake-policy overrides: suppress drops the wake but records the event", () => {
+  test("a suppressed mechanical kind produces no wake and never coalesces", () => {
+    const ed = new EventDigest("s");
+    ed.setOverrides({ quiz_answered: { wake: "suppress" } });
+    expect(ed.ingest(answered(0, "i", false))).toEqual([]);
+    expect(ed.ingest(answered(100, "i", false))).toEqual([]);
+    // Suppressed events never entered the coalescing window: flush yields no burst Digest.
+    expect(ed.flush()).toEqual([]);
+  });
+
+  test("a suppressed event STILL updates the struggle measures (recorded, not woken)", () => {
+    const ed = new EventDigest("s");
+    ed.setOverrides({ quiz_answered: { wake: "suppress" } });
+    ed.ingest(answered(0, "i", false));
+    ed.ingest(answered(100, "i", false));
+    ed.ingest(answered(200, "i", false));
+    // The wake was suppressed, but the burst was observed: it surfaces on the next idle wake.
+    const out = ed.tick(200 + IDLE);
+    expect(out[0]?.reason).toBe("idle");
+    expect(out[0]?.struggle?.recentBurst).toEqual({ item: "i", wrongResubmits: 3 });
+  });
+
+  test("suppressing the learner message drops its immediate wake", () => {
+    const ed = new EventDigest("s");
+    ed.setOverrides({ learner_message: { wake: "suppress" } });
+    expect(ed.ingest(message(0, "explain"))).toEqual([]);
+  });
+});
+
+describe("Wake-policy overrides: precedence and coalesceMs", () => {
+  test("an override to immediate wakes a normally-coalescing kind now", () => {
+    const ed = new EventDigest("s");
+    ed.setOverrides({ quiz_answered: { wake: "immediate" } });
+    const out = ed.ingest(answered(0, "i", true));
+    expect(out.length).toBe(1);
+    expect(out[0]?.reason).toBe("mechanical_burst");
+    expect(out[0]?.summaries[0]).toContain("answered correctly");
+  });
+
+  test("a per-kind coalesceMs override changes that burst's window length", () => {
+    const ed = new EventDigest("s");
+    ed.setOverrides({ quiz_answered: { wake: "coalesce", coalesceMs: 10 } });
+    ed.ingest(answered(0));
+    const out = ed.ingest(answered(10)); // exactly at the overridden edge -> closes
+    expect(out.length).toBe(1);
+    expect(out[0]?.reason).toBe("mechanical_burst");
+  });
+
+  test("the override never edits the static table (the default still governs un-overridden kinds)", () => {
+    const ed = new EventDigest("s");
+    ed.setOverrides({ quiz_answered: { wake: "suppress" } });
+    // hint_requested was not overridden: it still coalesces per the static table.
+    expect(ed.ingest({ kind: "hint_requested", atMs: 0, item: "i", level: 1 })).toEqual([]);
+    expect(ed.flush().length).toBe(1);
+  });
+
+  test("setOverrides({}) clears prior overrides (the session-end clearing contract)", () => {
+    const ed = new EventDigest("s");
+    ed.setOverrides({ quiz_answered: { wake: "suppress" } });
+    ed.setOverrides({}); // cleared
+    ed.ingest(answered(0));
+    expect(ed.flush().length).toBe(1); // back to coalescing
   });
 });

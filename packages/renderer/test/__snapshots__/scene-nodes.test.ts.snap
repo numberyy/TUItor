@@ -1,0 +1,213 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`node golden frames text node — styled spans by theme role + emphasis 1`] = `
+"┌─text─────────────────────────────────────────────────────┐
+│ Ownership moves unless you borrow                        │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames box node — nested flex with title and border 1`] = `
+"┌─Ownership────────────────────────────────────────────────┐
+│ ┌─Ownership────────────────────────────────────────────┐ │
+│ │the owner holds the value                             │ │
+│ │                                                      │ │
+│ │┌────────────────────────────────────────────────────┐│ │
+│ ││left  right                                         ││ │
+│ │└────────────────────────────────────────────────────┘│ │
+│ └──────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames graph node — tree layout with box-drawing and highlight 1`] = `
+"┌─graph────────────────────────────────────────────────────┐
+│ Value                                                    │
+│ └─ Owner                                                 │
+│    ├─ Borrow                                             │
+│    └─ MutBorrow                                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames graph node — dag layout with layered connectors 1`] = `
+"┌─graph────────────────────────────────────────────────────┐
+│ alloc                                                    │
+│   └→ use                                                 │
+│   use                                                    │
+│     └→ free (drop)                                       │
+│     free                                                 │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames table node — aligned columns with cell emphasis 1`] = `
+"┌─table────────────────────────────────────────────────────┐
+│ binding  type    moved?                                  │
+│ ───────────────────────                                  │
+│ s        String  yes                                     │
+│ n        i32     no                                      │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames chart node — braille line rendering 1`] = `
+"┌─chart────────────────────────────────────────────────────┐
+│ line chart                                               │
+│ loss: min 1 max 8 last 1                                 │
+│ ⠁⠀⠀⠀⠀⠀⠀⠀⠀⠄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                         │
+│ ⠀⠀⠀⠀⠈⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀                         │
+│ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠐⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡀⠀⠀⠀⠀                         │
+│ ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠐⠀⠀⠀⠀⠀⠀⠀⠀⢀                         │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames chart node — bar rendering 1`] = `
+"┌─chart────────────────────────────────────────────────────┐
+│ bar chart                                                │
+│ count: min 2 max 8 last 8                                │
+│   a ████████ 2                                           │
+│   b ████████████████████ 5                               │
+│   c ████████████ 3                                       │
+│   d ████████████████████████████████ 8                   │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`step navigation frames (base -> next -> prev) base renders the unfolded scene, next folds step 0, prev returns to base 1`] = `
+"┌─text─────────────────────────────────────────────────────┐
+│ step zero (base)                                         │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`step navigation frames (base -> next -> prev) base renders the unfolded scene, next folds step 0, prev returns to base 2`] = `
+"┌─text─────────────────────────────────────────────────────┐
+│ step one                                                 │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a graph degrades to its mechanical text outline 1`] = `
+"┌─graph (text outline)─────────────────────────────────────┐
+│ A -> B [highlighted] (owns)                              │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a gated stepped scene's outline floor withholds post-gate content 1`] = `
+"┌─text (text outline)──────────────────────────────────────┐
+│ predict the next value                                   │
+│ [gate: predict — i-guess]                                │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;

@@ -65,12 +65,68 @@ export class ContextBudgetError extends Error {
   }
 }
 
-// compact() — the extension point doc 6 §6 names. v0.1 has no folding mechanics (segment
-// summary + Episode anchors land in v0.2, when real lesson lengths are known); the seam exists
-// so ContextBudgetError can name it and so the v0.2 work turns a key instead of retrofitting.
-// Calling it in v0.1 is a deliberate, loud "not yet", never a silent no-op fold.
-export function compact(_entries: ConversationEntry[]): never {
-  throw new Error("compact() is a v0.1 stub seam (doc 6 §6); context folding lands in v0.2");
+// How many trailing conversation entries compact() keeps verbatim. Conservative by design (the
+// roadmap's tuning lever once real lesson lengths exist): the recent turns are where the model
+// most needs full fidelity, so the fold only collapses the older head. A constant, not config —
+// thresholds harden when v0.2 lesson-length data arrives.
+export const COMPACT_KEEP_TAIL = 8;
+
+// A folded conversation entry: one summary block standing in for a run of older entries. It is a
+// `tutor`-role text entry so it renders on the assistant path (the model reads it as "here is what
+// happened earlier"). The summary text is assembled MECHANICALLY from the folded entries — zero
+// tokens, fully deterministic (same input → byte-identical fold); a model-written summary is a
+// later upgrade, not v0.1 of this seam. The anchors (Concept / Item ids the folded digests
+// referenced) are preserved verbatim so the agent can still anchor reviews to the moments they
+// came from (Episode moment anchors, CONTEXT: every Item links back to its Episode moment).
+function foldSummary(folded: ConversationEntry[]): string {
+  const lines: string[] = ["## Earlier (folded)"];
+  // Anchors: every Concept and Item id the folded digests named, in first-seen order, de-duped.
+  // These are the moment references the agent must still be able to point at after the fold, so
+  // they survive verbatim — the fold is rewind-and-summarize, never rewind-and-forget (ADR-0011).
+  const concepts: string[] = [];
+  const items: string[] = [];
+  const note = (list: string[], id: string): void => {
+    if (!list.includes(id)) list.push(id);
+  };
+  for (const entry of folded) {
+    if (entry.kind === "digest") {
+      const d = entry.digest;
+      for (const s of d.summaries) lines.push(`- ${s}`);
+      for (const m of d.masteryDeltas) {
+        note(concepts, m.concept);
+        lines.push(`- ${m.concept} ${m.from}→${m.to}`);
+      }
+      const st = d.struggle;
+      if (st) {
+        if (st.recentBurst) note(items, st.recentBurst.item);
+        for (const w of st.wrongStreaks ?? []) note(items, w.item);
+        for (const h of st.hintDepth ?? []) note(items, h.item);
+      }
+    } else if (entry.kind === "learner") {
+      lines.push(`- learner: ${entry.text}`);
+    } else {
+      lines.push(`- tutor: ${entry.text}`);
+    }
+  }
+  if (concepts.length > 0) lines.push(`anchors (concepts): ${concepts.join(", ")}`);
+  if (items.length > 0) lines.push(`anchors (items): ${items.join(", ")}`);
+  return lines.join("\n");
+}
+
+// compact() — the rewind-and-summarize fold (doc 6 §6, ADR-0011; the extension point the v0.1
+// stub named). Mechanics: the trailing COMPACT_KEEP_TAIL entries survive verbatim; everything
+// older folds into ONE summary block (a `tutor` entry carrying the mechanical digest of the head,
+// with Concept/Item anchors preserved verbatim). The frozen prefix + profile snapshot live in
+// FrozenContext and are NOT touched here — they stay byte-identical across the fold (the
+// byte-identical-prefix test holds post-fold). Deterministic and zero-token: same entries in →
+// byte-identical entries out. A conversation already at/under the keep-tail has nothing to fold
+// and is returned unchanged (the caller then surfaces the loud ContextBudgetError — the fold
+// could not help).
+export function compact(entries: ConversationEntry[]): ConversationEntry[] {
+  if (entries.length <= COMPACT_KEEP_TAIL) return entries;
+  const head = entries.slice(0, entries.length - COMPACT_KEEP_TAIL);
+  const tail = entries.slice(entries.length - COMPACT_KEEP_TAIL);
+  return [{ kind: "tutor", text: foldSummary(head) }, ...tail];
 }
 
 // The deterministic token estimate. Replay correctness and the byte-identical-prefix test both
@@ -111,6 +167,26 @@ export function renderDigest(digest: Digest): string {
     lines.push(`${d.concept} ${d.from}→${d.to}`);
   }
   if (digest.idleMs !== undefined) lines.push(`idle ${digest.idleMs}ms`);
+  // The composed struggle picture (v0.2), rendered append-only after the existing lines so a
+  // Digest WITHOUT struggle produces byte-identical text to v0.1 (the byte-identical-prefix test
+  // stays green; ADR-0011). Each measure renders on its own deterministic line, omitted when
+  // absent — struggle is curriculum context the agent reads, never an FSRS grade (doc 8).
+  const s = digest.struggle;
+  if (s) {
+    lines.push("### Struggle");
+    if (s.idleMs !== undefined) lines.push(`idle ${s.idleMs}ms`);
+    if (s.pauseProfile) {
+      lines.push(`pauses ${s.pauseProfile.gaps} (longest ${s.pauseProfile.longestGapMs}ms)`);
+    }
+    if (s.recentBurst) {
+      lines.push(`burst ${s.recentBurst.item}: ${s.recentBurst.wrongResubmits} wrong resubmits`);
+    }
+    for (const w of s.wrongStreaks ?? []) lines.push(`wrong-streak ${w.item}: ${w.streak}`);
+    for (const h of s.hintDepth ?? []) lines.push(`hint-depth ${h.item}: ${h.maxLevel}`);
+    if (s.immediateRevealRate !== undefined) {
+      lines.push(`immediate-reveal rate ${s.immediateRevealRate}`);
+    }
+  }
   return lines.join("\n");
 }
 

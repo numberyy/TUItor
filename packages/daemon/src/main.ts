@@ -46,6 +46,20 @@ export async function probeLive(socketPath: string): Promise<boolean> {
   }
 }
 
+// Is the socket DEAD? A single connect probe can false-negative under load — a live daemon busy
+// accepting other connections can momentarily refuse, and treating that as "dead" would unlink a
+// LIVE socket and orphan the daemon behind it (the double-bind leak, ORCH-1). So we declare a
+// socket stale only after several probes all fail with a short backoff between them: a single
+// transient miss never triggers an unlink, while a truly crashed daemon (which can never answer)
+// still falls through after the retries. Confirmed-dead is the only thing that licenses rmSync.
+async function confirmedDead(socketPath: string, attempts = 3, backoffMs = 25): Promise<boolean> {
+  for (let i = 0; i < attempts; i++) {
+    if (await probeLive(socketPath)) return false;
+    if (i < attempts - 1) await Bun.sleep(backoffMs);
+  }
+  return true;
+}
+
 // Start a daemon in-process (the entrypoint calls this; tests call it directly with a temp
 // dir via env). Returns once the socket is bound and the pid file written — that file IS the
 // readiness signal a spawning CLI waits on.
@@ -67,12 +81,23 @@ export async function runDaemon(
   await acquireStartupLock(paths);
   let server: ReturnType<typeof startServer>;
   let db: Database;
+  let dispatch: Dispatch;
   try {
     // If a socket file exists but no daemon answers it, the previous daemon crashed without
-    // cleanup. Remove it so our bind succeeds. If one IS live, refuse to double-bind — the
-    // caller should have connected instead.
+    // cleanup. Remove it so our bind succeeds — but ONLY once the socket is confirmed dead by
+    // repeated probes (a single transient connect failure under load must never unlink a LIVE
+    // socket and orphan its daemon, ORCH-1). If one IS live, refuse to double-bind — the caller
+    // should have connected instead.
     if (existsSync(paths.socketPath)) {
-      if (await probeLive(paths.socketPath)) {
+      // A live pid is the most reliable liveness signal — more so than a socket probe under load.
+      // If the pid file names a live daemon, the socket is NOT stale: refuse rather than unlink it
+      // (a racing loser must never unlink the winner's live socket, ORCH-1). Only when no live pid
+      // claims it AND repeated probes all fail is the socket confirmed dead and safe to remove.
+      const priorPid = readPid(paths.pidPath);
+      if (priorPid !== null && priorPid !== process.pid && pidAlive(priorPid)) {
+        throw new Error(`a tuitord (pid ${priorPid}) is already serving ${paths.socketPath}`);
+      }
+      if (!(await confirmedDead(paths.socketPath))) {
         throw new Error(`a tuitord is already serving ${paths.socketPath}`);
       }
       rmSync(paths.socketPath);
@@ -82,8 +107,16 @@ export async function runDaemon(
     // milliseconds, defaulting to ~4h inside Sessions when unset.
     const warmRaw = env.TUITOR_WARM_WINDOW_MS;
     const warmWindowMs = warmRaw ? Number.parseInt(warmRaw, 10) : undefined;
-    const dispatch = new Dispatch(db, warmWindowMs);
+    dispatch = new Dispatch(db, warmWindowMs);
+    // Bind FIRST, then claim the pid file — the bound socket is the real readiness marker, and we
+    // only reach here holding the startup lock with the socket confirmed absent/dead, so this
+    // process is the one true binder. Refuse to clobber a still-live daemon's pid file (defence in
+    // depth: it should already be ours or stale, but a stale-but-live pid must never be overwritten).
     server = startServer(dispatch, paths.socketPath, paths.runtimeDir);
+    const priorPid = readPid(paths.pidPath);
+    if (priorPid !== null && priorPid !== process.pid && pidAlive(priorPid)) {
+      throw new Error(`tuitord pid file at ${paths.pidPath} names a live daemon (pid ${priorPid})`);
+    }
     writeFileSync(paths.pidPath, String(process.pid), { mode: 0o600 });
   } finally {
     releaseStartupLock(paths);
@@ -94,6 +127,9 @@ export async function runDaemon(
     if (stopped) return;
     stopped = true;
     await server.stop();
+    // Tear down the run_code sandbox worker (v0.2) before the DB so no live worker outlives the
+    // daemon. Idempotent and safe if the sandbox never spawned a worker.
+    dispatch.disposeSandbox();
     checkpointWal(db);
     db.close();
     try {
@@ -145,11 +181,20 @@ function lockHolderAlive(lockPath: string): boolean {
   try {
     const pid = Number.parseInt(readFileSync(lockPath, "utf8").trim(), 10);
     if (!Number.isFinite(pid)) return false;
-    // signal 0 probes liveness without delivering a signal: throws ESRCH if the pid is gone.
-    process.kill(pid, 0);
-    return true;
+    return pidAlive(pid);
   } catch {
     return false;
+  }
+}
+
+// Is `pid` a live process? signal 0 probes liveness without delivering a signal: it throws ESRCH
+// when the pid is gone, EPERM when it exists but we may not signal it (still alive).
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

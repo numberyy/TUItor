@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { Manifest } from "@tuitor/schemas";
+import { editorPrefab } from "../src/prefabs/editor";
 import { exitTicketPrefab } from "../src/prefabs/exitticket";
 import { flashcardPrefab } from "../src/prefabs/flashcard";
 import { markdownPrefab } from "../src/prefabs/markdown";
+import { outputPrefab } from "../src/prefabs/output";
 import { quizPrefab } from "../src/prefabs/quiz";
 import { ratifyPrefab } from "../src/prefabs/ratify";
 import { statusBarPrefab } from "../src/prefabs/statusbar";
@@ -18,6 +20,8 @@ const ALL = [
   ratifyPrefab,
   statusBarPrefab,
   exitTicketPrefab,
+  editorPrefab,
+  outputPrefab,
 ];
 
 test("every Prefab manifest parses against Manifest v1", () => {

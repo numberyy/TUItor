@@ -22,18 +22,51 @@ const ClozeBody = z.object({
   text: z.string(),
   blanks: z.array(z.string()).min(1),
 });
+// code_task body. `starter` is the source the editor mounts (read-only for predict-output,
+// editable for fix-this/fill-in-blank). `executionCheck` is the check expression (v0.1; a
+// JS expression appended after the learner's source that must evaluate truthy). `activity`
+// (v0.2, additive — absent reads as the v0.1 default "fix_this") names the shape the editor
+// drives and how execution grades it (plans/11 §4 code-task; doc 3 UX): predict_output runs
+// the read-only `starter` and compares the learner's predicted stdout to the actual run;
+// fix_this/fill_in_blank run the learner's edited source against `executionCheck`. For
+// fill_in_blank `region` (additive) marks the single editable hole as a [start,end] character
+// span into `starter`; absent (or for the other shapes) the whole source is editable.
+export const CodeActivity = z.enum(["predict_output", "fix_this", "fill_in_blank"]);
+export type CodeActivity = z.infer<typeof CodeActivity>;
 const CodeTaskBody = z.object({
   format: z.literal("code_task"),
   starter: z.string().optional(),
   executionCheck: z.string(),
+  activity: CodeActivity.optional(),
+  region: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional(),
 });
 const FlashcardBody = z.object({
   format: z.literal("flashcard"),
   back: z.string(),
 });
+// The judge rubric (v0.2; prerequisites §3) — pre-authored on the explain-back Item like its
+// hints, so the daemon judge grades without ever waking the tutor. `criteria` are the checkpoints
+// the judge weighs the learner's explanation against; `confidenceThreshold` is the floor below
+// which the judge DOES NOT grade — it defers to the learner's self-grade with its rationale shown
+// (a guessing judge corrupts months of scheduling, so the floor is load-bearing, plans/08). Stored
+// on the body; versioned and additive like every schema. An explain-back without a rubric (every
+// v0.1 explain-back) is still valid and ALWAYS defers to the learner — absent rubric = no judging.
+export const JUDGE_RUBRIC_VERSION = 1;
+export const JudgeRubric = z.object({
+  version: z.literal(JUDGE_RUBRIC_VERSION),
+  criteria: z.array(z.object({ id: z.string(), description: z.string() })).min(1),
+  confidenceThreshold: z.number().min(0).max(1),
+});
+export type JudgeRubric = z.infer<typeof JudgeRubric>;
+
 const ExplainBackBody = z.object({
   format: z.literal("explain_back"),
   rubric: z.string(),
+  // The judge rubric (v0.2, additive — absent on every v0.1 explain-back, which then always defers
+  // to the learner). The `rubric` string above is the human-readable prompt the learner reads; this
+  // structured `judgeRubric` is what the daemon judge grades against. Two distinct things, not a
+  // repurpose: one is shown, one is graded by.
+  judgeRubric: JudgeRubric.optional(),
 });
 export const ItemBody = z.discriminatedUnion("format", [
   McqBody,
@@ -89,6 +122,19 @@ export type FsrsState = z.infer<typeof FsrsState>;
 export const ItemStatus = z.enum(["proposed", "ratified", "scheduled"]);
 export type ItemStatus = z.infer<typeof ItemStatus>;
 
+// Struggle-seeded curriculum metadata (v0.2; doc 8 honesty header; prerequisites §2). When the
+// struggle picture (Digest) showed the learner fighting the material, a proposed Item may carry
+// the system's conservative inference: a coarse difficulty estimate (NOT a numeric scale — there
+// is no evidence to calibrate one) and the misconception tags the struggle pointed at. These are
+// pure curriculum metadata: logged, shown on the ratify card so the learner sees what the system
+// inferred, stored on the Item. They MUST NOT touch FSRS state or parameters — an Item proposed
+// with `difficultyEstimate: "struggled"` schedules with byte-identical FSRS init to a normal one
+// (asserted by test). The misconception tags reference the per-Track controlled vocabulary
+// (plans/11 §5) — existing tags or freshly minted ones, never free-form strings; the seam that
+// proposes the Item validates them against the vocabulary.
+export const DifficultyEstimate = z.enum(["struggled", "normal"]);
+export type DifficultyEstimate = z.infer<typeof DifficultyEstimate>;
+
 // graderType binds the body.format (plans/11 §4; doc 6 §5): the type and body are one
 // coupled choice, not two independent fields. deterministic ↔ {mcq, cloze, code_task},
 // self_asserted ↔ flashcard, judged ↔ explain_back. An incoherent pairing (e.g. a judged
@@ -113,6 +159,10 @@ export const Item = z
     episodeAnchor: z.string(),
     provenance: Provenance,
     fsrs: FsrsState.optional(),
+    // Struggle-seeded curriculum metadata (v0.2, additive). Optional — most Items carry neither.
+    // Never feeds FSRS (doc 8).
+    difficultyEstimate: DifficultyEstimate.optional(),
+    suggestedMisconceptions: z.array(z.string()).optional(),
   })
   .refine((item) => GRADER_FORMATS[item.graderType].includes(item.body.format), {
     path: ["body", "format"],

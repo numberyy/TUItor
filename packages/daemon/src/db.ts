@@ -185,6 +185,25 @@ const MIGRATIONS: { id: number; up: string }[] = [
       );
     `,
   },
+  {
+    id: 5,
+    up: `
+      -- The judge's defer-to-learner notes (v0.2; prerequisites §3). When the daemon judge grades
+      -- a deferred explain-back BELOW the rubric's confidence floor, it does not grade — it writes
+      -- its rationale + misconception tags onto the queue row and leaves the row for the learner to
+      -- self-grade (a guessing judge corrupts months of scheduling, plans/08). The notes column is
+      -- the JSON JudgeNotes; non-NULL marks a row already judged-but-deferred, so judgeNext never
+      -- re-serves it. The rationale/misconception text is text-bearing (ADR-0020), so the row carries
+      -- the graded session's tainted provenance — reading the notes out propagates taint.
+      ALTER TABLE judge_deferred ADD COLUMN notes TEXT;
+      ALTER TABLE judge_deferred ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0;
+      -- The Activity the attempt belonged to, carried so the eventual judged (or self) grade records
+      -- against a real Activity (the grade_reports/item_attempts activity FK). ON DELETE SET NULL —
+      -- a grade may land after the Activity closed. No FK declared here to keep the migration simple;
+      -- the grade path passes it straight to record(), which is where the FK is enforced.
+      ALTER TABLE judge_deferred ADD COLUMN activity_id TEXT;
+    `,
+  },
 ];
 
 export function openDb(path = ":memory:"): Database {

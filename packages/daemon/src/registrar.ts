@@ -6,11 +6,13 @@ import {
   type ItemBody,
   Item as ItemSchema,
   type ItemStatus,
+  type OffloadingMetrics,
   type Provenance,
   type Refusal,
   type Signal,
 } from "@tuitor/schemas";
 import { gradeFromOutcome, newCardState, retrievability, schedule } from "./fsrs";
+import { offloadingMetrics } from "./metrics";
 
 // The Registrar (CONTEXT; doc 6 §1): the one module that owns all learner-memory writes
 // and all academic rules. Lives in tuitord behind Dispatch. Pedagogy rules are
@@ -47,6 +49,10 @@ export type ItemProposal = {
   artifactRef: ArtifactRef;
   conceptLinks: string[];
   activityId: string;
+  // Struggle-seeded curriculum metadata (v0.2; doc 8). Optional. Misconception refs are
+  // validated against the Track's vocabulary at the propose seam, never here.
+  difficultyEstimate?: Item["difficultyEstimate"];
+  suggestedMisconceptions?: string[];
 };
 
 export type Mastery = {
@@ -380,6 +386,11 @@ export class Registrar {
         conceptLinks: proposal.conceptLinks,
         episodeAnchor: episode ?? proposal.activityId,
         provenance: { sessionId: session, tainted },
+        // Struggle-seeded curriculum metadata rides onto the stored Item (v0.2; doc 8). Pure
+        // metadata — it never reaches the FSRS init in schedule(). Misconception refs were
+        // validated against the Track vocabulary at the Dispatch propose seam.
+        difficultyEstimate: proposal.difficultyEstimate,
+        suggestedMisconceptions: proposal.suggestedMisconceptions,
       });
       this.db
         .query(
@@ -421,7 +432,12 @@ export class Registrar {
   // drop -> stays a proposal forever (it simply never schedules). An `edited` verdict must
   // carry the full edited Item — without it the stored body would be silently ratified stale,
   // which is the bug this guards (finding). Refuse loudly rather than keep the pre-edit body.
-  ratify(item: string, verdict: "kept" | "edited" | "dropped", edited?: Item): Result<Item> {
+  ratify(
+    item: string,
+    verdict: "kept" | "edited" | "dropped",
+    edited?: Item,
+    session?: string,
+  ): Result<Item> {
     const row = this.itemRow(item);
     if (!row) return refuse("ratify", `no such item ${item}`);
     if (verdict === "dropped") {
@@ -439,10 +455,20 @@ export class Registrar {
     const next: Item = edited
       ? ItemSchema.parse({ ...edited, id: item, status: "ratified" })
       : { ...stored, status: "ratified" };
-    this.db
-      .query("UPDATE items SET status = 'ratified', content = ? WHERE id = ?")
-      .run(JSON.stringify(next), item);
-    return ok(next);
+    return this.db.transaction(() => {
+      this.db
+        .query("UPDATE items SET status = 'ratified', content = ? WHERE id = ?")
+        .run(JSON.stringify(next), item);
+      // An edit applied through the direct ratify route lands its Episode moment here, in the same
+      // transaction (plans/10: no Item schedules without an item_ratified(kept|edited) in its
+      // history). The kept/dropped path appends its moment in record()'s item_ratified case and
+      // calls ratify WITHOUT a session, so it never double-appends. An edited record carried in via
+      // the edit may carry a tainted-origin body; the moment inherits the session's taint.
+      if (verdict === "edited" && session) {
+        this.appendMoment(session, "item_edited", item, this.sessionTainted(session));
+      }
+      return ok(next);
+    })();
   }
 
   // Enter the review schedule. Invariant (enforced in the same transaction boundary as
@@ -484,6 +510,35 @@ export class Registrar {
           ? [{ method: "hint", description: `hint level ${nextLevel} available` }]
           : [];
       return refuse("reveal", `no attempt on ${item}; reveal requires a prior attempt`, permitted);
+    }
+    return ok(true);
+  }
+
+  // mayAdvanceGate: a Scene gate step may be advanced past only after a prior attempt on the
+  // linked Item — predict-then-reveal built into the protocol, mirroring mayReveal (ADR-0005
+  // extended to Scenes). The attempt fact is read from the server-side record, never the
+  // caller's claim. A gate may reference a PROPOSED Item: ratification gates *scheduling*, never
+  // attempts (plans/09), so this checks only the attempt, never the Item's status — a fresh
+  // proposal whose attempt landed unlocks the gate without ever being ratified. The permitted
+  // alternative is honest: attempt the Item, plus the next hint only while the ladder has one
+  // left (same composition as mayReveal).
+  mayAdvanceGate(item: string): Result<true> {
+    const attempted = this.db
+      .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM item_attempts WHERE item_id = ?")
+      .get(item);
+    if (!attempted || attempted.n === 0) {
+      const nextLevel = this.peekHintLevel(item);
+      const permitted: Refusal["permitted"] = [
+        { method: "attempt", description: `attempt ${item} before advancing past the gate` },
+        ...(nextLevel <= 3
+          ? [{ method: "hint", description: `hint level ${nextLevel} available` }]
+          : []),
+      ];
+      return refuse(
+        "advanceGate",
+        `no attempt on ${item}; advancing past the gate requires a prior attempt`,
+        permitted,
+      );
     }
     return ok(true);
   }
@@ -571,6 +626,46 @@ export class Registrar {
   }
 
   // --- Misconception vocabulary (plans/11 §5) ---------------------------------------
+
+  // Does a misconception tag exist in a Track's controlled vocabulary (plans/11 §5)? The propose
+  // seam validates struggle-seeded `suggestedMisconceptions` against this so a free-form string is
+  // refused with the mint alternative — tags reference existing vocabulary or are minted, never
+  // invented inline.
+  misconceptionExists(track: string, label: string): boolean {
+    return (
+      this.db
+        .query<{ n: number }, [string, string]>(
+          "SELECT COUNT(*) AS n FROM misconceptions WHERE track_id = ? AND label = ?",
+        )
+        .get(track, label)?.n === 1
+    );
+  }
+
+  // The Track an Item belongs to, resolved through its linked Concepts (item_concepts ->
+  // concepts.track_id). An Item links ≥1 Concept, all in one Track (Concepts are Track-scoped),
+  // so the first row is authoritative. null when the Item links no stored Concept yet (the propose
+  // seam reads the proposal's conceptLinks directly instead in that case).
+  trackOfItem(item: string): string | null {
+    return (
+      this.db
+        .query<{ track_id: string }, [string]>(
+          `SELECT c.track_id FROM item_concepts ic JOIN concepts c ON c.id = ic.concept_id
+           WHERE ic.item_id = ? LIMIT 1`,
+        )
+        .get(item)?.track_id ?? null
+    );
+  }
+
+  // The Track a Concept belongs to (Concepts are Track-scoped). Used by the propose seam to find
+  // the vocabulary a proposed Item's misconception refs must validate against, before the Item's
+  // item_concepts rows exist.
+  trackOfConcept(concept: string): string | null {
+    return (
+      this.db
+        .query<{ track_id: string }, [string]>("SELECT track_id FROM concepts WHERE id = ?")
+        .get(concept)?.track_id ?? null
+    );
+  }
 
   mintMisconception(
     track: string,
@@ -788,6 +883,91 @@ export class Registrar {
     const rs = attempted.map((i) => retrievability(i.fsrs, nowMs) ?? 0);
     const retention = rs.reduce((a, b) => a + b, 0) / rs.length;
     return { concept, coverage, retention, mastery: coverage * retention };
+  }
+
+  // Record-shaped struggle (v0.2; doc 6 §4: "the Registrar derives record-shaped struggle —
+  // wrong-streaks, hint depth, immediate-reveal rate — queryable forever"). Queried from the
+  // existing tables (grade_reports, hint_state, item_attempts), scoped to a session's recent
+  // Items so the picture is local to what is being worked on now. Strictly observational — this
+  // is read-only and never touches FSRS state or parameters (doc 8 honesty header): it shapes the
+  // Digest the agent reads, not a grade. Returns the record-shaped half of a StrugglePicture; the
+  // Digest composes it with the EventDigest's stream-shaped half.
+  //
+  // "Recent Items" = the distinct Items this session attempted, newest attempt first, capped. A
+  // session that attempted nothing yields an empty snapshot, which composes to no struggle.
+  struggleSnapshot(
+    session: string,
+    limit = 8,
+  ): {
+    wrongStreaks: { item: string; streak: number }[];
+    hintDepth: { item: string; maxLevel: number }[];
+    immediateRevealRate?: number;
+  } {
+    const items = this.db
+      .query<{ item_id: string; last_ms: number }, [string, number]>(
+        `SELECT a.item_id AS item_id, MAX(a.attempted_ms) AS last_ms
+         FROM item_attempts a JOIN items i ON i.id = a.item_id
+         WHERE i.session_id = ? GROUP BY a.item_id ORDER BY last_ms DESC LIMIT ?`,
+      )
+      .all(session, limit)
+      .map((r) => r.item_id);
+
+    const wrongStreaks: { item: string; streak: number }[] = [];
+    const hintDepth: { item: string; maxLevel: number }[] = [];
+    let attempts = 0;
+    let reveals = 0;
+    for (const item of items) {
+      // The graded attempts on this Item, newest first. A deterministic attempt's correctness is
+      // raw.correct; a reveal report (fsrs_grade 'again', raw.reveal) is a learner offload, not an
+      // attempt. The wrong-streak is the run of consecutive wrong attempts from the newest.
+      const reports = this.db
+        .query<{ raw: string; fsrs_grade: string }, [string]>(
+          "SELECT raw, fsrs_grade FROM grade_reports WHERE item_id = ? ORDER BY id DESC",
+        )
+        .all(item);
+      let streak = 0;
+      let ended = false;
+      for (const r of reports) {
+        const raw = JSON.parse(r.raw) as { correct?: boolean; reveal?: boolean };
+        if (raw.reveal) {
+          reveals += 1;
+          continue;
+        }
+        attempts += 1;
+        if (!ended) {
+          if (raw.correct === false) streak += 1;
+          else ended = true;
+        }
+      }
+      if (streak > 0) wrongStreaks.push({ item, streak });
+      const hint = this.db
+        .query<{ max_level: number }, [string]>(
+          "SELECT max_level FROM hint_state WHERE item_id = ?",
+        )
+        .get(item);
+      if (hint && hint.max_level >= 1) {
+        hintDepth.push({ item, maxLevel: Math.min(3, hint.max_level) });
+      }
+    }
+    // A rate of 0/0 is undefined, not 0: omit it when there is no attempt history to take a rate
+    // over, so the agent never reads "0% offloading" from a session that never attempted anything.
+    return {
+      wrongStreaks,
+      hintDepth,
+      immediateRevealRate: attempts > 0 ? reveals / attempts : undefined,
+    };
+  }
+
+  // Offloading-health metrics over a clock window (v0.2; doc 8/D-9). Read-only, delegated to the
+  // metrics module (plain functions over the db, like the Grader). FSRS-untouching: it counts
+  // attempts/reveals/hint depth, never reschedules. `toMs` defaults to the injected clock; `fromMs`
+  // null = all time. `track` scopes to one Track's Items, null spans all.
+  offloadingMetrics(
+    toMs = this.clock(),
+    fromMs: number | null = null,
+    track: string | null = null,
+  ) {
+    return offloadingMetrics(this.db, toMs, fromMs, track) satisfies OffloadingMetrics;
   }
 
   private attemptCount(item: string): number {

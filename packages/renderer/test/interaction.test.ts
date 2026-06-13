@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Item } from "@tuitor/schemas";
 import { exitTicketPrefab } from "../src/prefabs/exitticket";
 import { flashcardPrefab } from "../src/prefabs/flashcard";
 import { quizPrefab } from "../src/prefabs/quiz";
@@ -200,28 +201,70 @@ test("ratify: [k] keep emits an item_ratified kept verdict", async () => {
   expect(signal).toEqual({ kind: "item_ratified", item: "i4", decision: { verdict: "kept" } });
 });
 
-test("ratify: [d] drop and [e] edit each emit their verdict", async () => {
-  for (const [key, verdict] of [
-    ["d", "dropped"],
-    ["e", "edited"],
-  ] as const) {
-    const client = new ScriptedClient();
-    const { mockInput, dispose } = await mountInteractive(
-      ratifyPrefab,
-      {
-        item: "i5",
-        prompt: "Keep?",
-        preview: "p",
-      },
-      client,
-    );
-    mockInput.pressKey(key);
-    await settle();
-    dispose();
-    const signal = (client.last("record")?.params as { signal: { decision: { verdict: string } } })
-      .signal;
-    expect(signal.decision.verdict).toBe(verdict);
-  }
+test("ratify: [d] drop emits an item_ratified dropped verdict", async () => {
+  const client = new ScriptedClient();
+  const { mockInput, dispose } = await mountInteractive(
+    ratifyPrefab,
+    { item: "i5", prompt: "Keep?", preview: "p" },
+    client,
+  );
+  mockInput.pressKey("d");
+  await settle();
+  dispose();
+  const signal = (client.last("record")?.params as { signal: { decision: { verdict: string } } })
+    .signal;
+  expect(signal.decision.verdict).toBe("dropped");
+});
+
+// Edit no longer rides the record Signal (a diff cannot reconstruct an Item — finding). [e] opens
+// the inline editor; ctrl-s reconstructs the FULL edited Item and sends it through the DIRECT
+// ratify route. With no `full` Item the edit affordance degrades to a no-op (keep/drop still work).
+test("ratify: [e] edit sends the full edited Item through the direct ratify route", async () => {
+  const full: Item = {
+    version: 1,
+    id: "i6",
+    graderType: "deterministic",
+    status: "proposed",
+    prompt: "Old prompt?",
+    body: { format: "mcq", options: ["a", "b"], answerIndex: 0 },
+    hints: [
+      { level: 1, text: "h1" },
+      { level: 2, text: "h2" },
+      { level: 3, text: "h3" },
+    ],
+    artifactRef: { artifact: "prefab", name: "quiz", props: {} },
+    conceptLinks: ["c1"],
+    episodeAnchor: "moment:1",
+    provenance: { sessionId: "s", tainted: false },
+  };
+  const client = new ScriptedClient([
+    { method: "ratify", reply: { ok: { ...full, status: "ratified" } } },
+  ]);
+  const { mockInput, renderOnce, dispose } = await mountInteractive(
+    ratifyPrefab,
+    { item: "i6", prompt: "Old prompt?", preview: "p", full },
+    client,
+  );
+  mockInput.pressKey("e");
+  await settle();
+  await renderOnce();
+  mockInput.typeText(" edited");
+  await settle();
+  mockInput.pressKey("s", { ctrl: true });
+  await settle();
+  dispose();
+
+  // No record Signal was emitted for the edit; the direct ratify route carried the full Item.
+  expect(client.count("record")).toBe(0);
+  const call = client.last("ratify");
+  const params = call?.params as { item: string; verdict: string; edited: Item };
+  expect(params.verdict).toBe("edited");
+  expect(params.item).toBe("i6");
+  // The edited prompt carries the learner's typed text composed with the original (the textarea
+  // seeds the cursor at the start of the initial value).
+  expect(params.edited.prompt).toContain("edited");
+  expect(params.edited.prompt).toContain("Old prompt?");
+  expect(params.edited.body.format).toBe("mcq");
 });
 
 test("hint: [h] asks nextHintLevel, then records hint_taken at the granted level", async () => {
@@ -235,6 +278,44 @@ test("hint: [h] asks nextHintLevel, then records hint_taken at the granted level
   const hintRecord = client.last("record");
   const signal = (hintRecord?.params as { signal: Record<string, unknown> }).signal;
   expect(signal).toEqual({ kind: "hint_taken", item: "i1", activity: "a1", level: 1 });
+});
+
+test("hint stack: the depth meter advances as rungs are taken (escalating stack)", async () => {
+  // The Registrar grants level 1 then level 2; the header depth meter must climb 0/3 → 1/3 → 2/3
+  // and each rung stack below it, visible at once (the v0.2 escalating-stack affordance).
+  let granted = 0;
+  const client = new ScriptedClient([{ method: "record", reply: { ok: null } }]);
+  const realCall = client.call.bind(client);
+  client.call = async (call) => {
+    if (call.method === "nextHintLevel") {
+      granted += 1;
+      return {
+        protocolVersion: 1,
+        callId: `h${granted}`,
+        elapsedMs: 0,
+        result: { outcome: "ok" as const, value: granted },
+      };
+    }
+    return realCall(call);
+  };
+  const { mockInput, captureCharFrame, renderOnce, dispose } = await mountInteractive(
+    quizPrefab,
+    QUIZ_MCQ,
+    client,
+  );
+  mockInput.pressKey("h");
+  await settle();
+  mockInput.pressKey("h");
+  await settle();
+  await renderOnce();
+  const frame = captureCharFrame();
+  dispose();
+
+  expect(frame).toContain("hints 2/3");
+  expect(frame).toContain("just tell me");
+  // Both rungs are stacked and visible at once (depth, not a single replaced line).
+  expect(frame).toContain("▸ 1/3");
+  expect(frame).toContain("▸ 2/3");
 });
 
 test("reveal before attempt: [r] surfaces the Registrar's Refusal, records nothing", async () => {

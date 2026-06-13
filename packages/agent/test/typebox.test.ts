@@ -120,6 +120,57 @@ describe("zodToTypebox — discriminated unions (the Signal/ItemBody/ArtifactRef
   });
 });
 
+describe("zodToTypebox — fixed-length tuples (the code_task region span)", () => {
+  // The code_task body's `region` is a [start, end] tuple; the mount/propose tools carry the Item
+  // schema through the seam, so the tuple must convert faithfully and enforce its arity.
+  const schema = z.object({ region: z.tuple([z.number(), z.number()]) });
+  const tb = zodToTypebox(schema);
+
+  test("accepts a 2-tuple and rejects the wrong arity — typebox and Zod agree", () => {
+    expect(Value.Check(tb, { region: [1, 2] })).toBe(true);
+    expect(schema.safeParse({ region: [1, 2] }).success).toBe(true);
+    expect(Value.Check(tb, { region: [1] })).toBe(false);
+    expect(schema.safeParse({ region: [1] }).success).toBe(false);
+  });
+});
+
+describe("zodToTypebox — recursive schemas (the Scene box tree via z.lazy)", () => {
+  // The mount tool advertises the Scene schema, whose box node recurses through z.lazy. The seam
+  // must represent that recursion faithfully (a self-referential typebox schema), never throw and
+  // never flatten it to a lossy shape the model could mis-fill.
+  type Tree = { type: "leaf"; v: string } | { type: "node"; kids: Tree[] };
+  const Tree: z.ZodType<Tree> = z.discriminatedUnion("type", [
+    z.object({ type: z.literal("leaf"), v: z.string() }),
+    z.object({
+      type: z.literal("node"),
+      kids: z.lazy(() => z.array(Tree)),
+    }),
+  ]) as unknown as z.ZodType<Tree>;
+  const tb = zodToTypebox(Tree);
+
+  test("converts a recursive z.lazy schema without throwing", () => {
+    expect(() => zodToTypebox(Tree)).not.toThrow();
+  });
+
+  test("the converted schema accepts a deeply nested value", () => {
+    const value: Tree = {
+      type: "node",
+      kids: [
+        { type: "leaf", v: "a" },
+        { type: "node", kids: [{ type: "leaf", v: "b" }] },
+      ],
+    };
+    expect(Value.Check(tb, value)).toBe(true);
+    expect(Tree.safeParse(value).success).toBe(true);
+  });
+
+  test("the converted schema still rejects a malformed variant (recursion is faithful, not lossy)", () => {
+    const bad = { type: "leaf", v: 7 };
+    expect(Value.Check(tb, bad)).toBe(false);
+    expect(Tree.safeParse(bad).success).toBe(false);
+  });
+});
+
 describe("zodToTypebox — the seam is a checkpoint, not a cast", () => {
   test("an unsupported Zod construct throws SchemaConversionError at conversion time", () => {
     // A date is a construct the tutoring tools never use; the seam refuses it loudly rather than
@@ -151,5 +202,33 @@ describe("callTool — the runtime checkpoint rejects what it must not pass thro
   test("an entirely malformed payload refuses cleanly, never crashes the converter", () => {
     expect(() => callTool(ratify, null)).toThrow();
     expect(() => callTool(ratify, "not an object")).toThrow();
+  });
+});
+
+describe("setWakePolicy tool (v0.2; prerequisites §2)", () => {
+  const tool = TUTORING_TOOLS.find((t) => t.method === "setWakePolicy");
+  if (!tool) throw new Error("setWakePolicy tool missing from TUTORING_TOOLS");
+
+  test("it is part of the frozen tutoring-tool set", () => {
+    expect(TUTORING_TOOLS.some((t) => t.method === "setWakePolicy")).toBe(true);
+  });
+
+  test("a valid override map produces the Dispatch move", () => {
+    const move = callTool(tool, { overrides: { quiz_answered: { wake: "suppress" } } });
+    expect(move).toEqual({
+      kind: "dispatch",
+      call: {
+        method: "setWakePolicy",
+        params: { overrides: { quiz_answered: { wake: "suppress" } } },
+      },
+    });
+  });
+
+  test("an unknown EventKind in the map is rejected by the runtime checkpoint", () => {
+    expect(() => callTool(tool, { overrides: { not_a_kind: { wake: "suppress" } } })).toThrow();
+  });
+
+  test("an unknown wake behavior is rejected", () => {
+    expect(() => callTool(tool, { overrides: { quiz_answered: { wake: "withdraw" } } })).toThrow();
   });
 });

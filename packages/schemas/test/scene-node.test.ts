@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { CodeRegion, SCENE_VERSION, type Scene, Scene as SceneSchema } from "@tuitor/schemas";
+import {
+  CodeRegion,
+  SCENE_VERSION,
+  type Scene,
+  SceneNode,
+  Scene as SceneSchema,
+} from "@tuitor/schemas";
 
 // Scene code-node bounds (plans/09, v0.1 ration). The catalog is a closed discriminated union
 // on `type` with only the `code` node; the JSON-Patch applier and the text outline are covered
@@ -103,5 +109,184 @@ describe("Scene — highlight/dim regions and gutter annotations validate by the
       }),
     );
     expect(SceneSchema.parse(scene)).toEqual(scene);
+  });
+});
+
+// The v1 catalog appended these node types (plans/09 §coordinate model). Every node keeps the
+// no-geometry rule (`.strict()` rejects an x/y/width field) and the closed-union rule (an
+// unknown `type` fails parse). These pin the *shape* the agent must describe — intent and
+// structure, never pixels.
+
+describe("text node — styled spans, theme roles only", () => {
+  test("a span with emphasis and a theme role parses", () => {
+    expect(
+      SceneNode.safeParse({
+        type: "text",
+        id: "t",
+        spans: [{ text: "hi", emphasis: "strong", role: "accent" }],
+      }).success,
+    ).toBe(true);
+  });
+
+  test("an unknown emphasis is refused", () => {
+    expect(
+      SceneNode.safeParse({ type: "text", id: "t", spans: [{ text: "x", emphasis: "loud" }] })
+        .success,
+    ).toBe(false);
+  });
+
+  test("a raw color role (not a theme role) is refused", () => {
+    expect(
+      SceneNode.safeParse({ type: "text", id: "t", spans: [{ text: "x", role: "#ff0000" }] })
+        .success,
+    ).toBe(false);
+  });
+
+  test("a geometry field on a span is refused (no pixels from the agent)", () => {
+    expect(
+      SceneNode.safeParse({ type: "text", id: "t", spans: [{ text: "x", width: 4 }] }).success,
+    ).toBe(false);
+  });
+});
+
+describe("box node — recursive children, no geometry", () => {
+  test("a box nesting a box and a text parses", () => {
+    expect(
+      SceneNode.safeParse({
+        type: "box",
+        id: "b",
+        direction: "column",
+        gap: 1,
+        border: true,
+        title: "T",
+        children: [
+          { type: "text", id: "t", spans: [{ text: "a" }] },
+          { type: "box", id: "b2", direction: "row", children: [] },
+        ],
+      }).success,
+    ).toBe(true);
+  });
+
+  test("an unknown child type is refused (the catalog is closed at every depth)", () => {
+    expect(
+      SceneNode.safeParse({
+        type: "box",
+        id: "b",
+        direction: "row",
+        children: [{ type: "widget", id: "w" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  test("an x/y geometry field on the box is refused", () => {
+    expect(
+      SceneNode.safeParse({ type: "box", id: "b", direction: "row", children: [], x: 0, y: 0 })
+        .success,
+    ).toBe(false);
+  });
+
+  test("a bad direction is refused", () => {
+    expect(
+      SceneNode.safeParse({ type: "box", id: "b", direction: "diagonal", children: [] }).success,
+    ).toBe(false);
+  });
+
+  test("a negative gap is refused", () => {
+    expect(
+      SceneNode.safeParse({ type: "box", id: "b", direction: "row", gap: -1, children: [] })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe("graph node — nodes/edges with state flags, auto-layout", () => {
+  const base = {
+    type: "graph",
+    id: "g",
+    layout: "tree",
+    nodes: [
+      { id: "a", label: "A" },
+      { id: "b", label: "B", state: "highlight" },
+    ],
+    edges: [{ from: "a", to: "b", label: "owns", state: "dim" }],
+  };
+
+  test("a tree-layout graph with node/edge states parses", () => {
+    expect(SceneNode.safeParse(base).success).toBe(true);
+  });
+
+  test("the dag layout parses", () => {
+    expect(SceneNode.safeParse({ ...base, layout: "dag" }).success).toBe(true);
+  });
+
+  test("an unknown layout is refused", () => {
+    expect(SceneNode.safeParse({ ...base, layout: "radial" }).success).toBe(false);
+  });
+
+  test("an unknown node state is refused", () => {
+    expect(
+      SceneNode.safeParse({ ...base, nodes: [{ id: "a", label: "A", state: "glow" }] }).success,
+    ).toBe(false);
+  });
+
+  test("a geometry field on a vertex is refused", () => {
+    expect(SceneNode.safeParse({ ...base, nodes: [{ id: "a", label: "A", x: 3 }] }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe("table node — columns and emphasis-bearing cells", () => {
+  const base = {
+    type: "table",
+    id: "tb",
+    columns: [{ header: "name" }, { header: "kind" }],
+    rows: [[{ text: "x" }, { text: "i32", emphasis: "code" }]],
+  };
+
+  test("a table with headers and cell emphasis parses", () => {
+    expect(SceneNode.safeParse(base).success).toBe(true);
+  });
+
+  test("an unknown cell emphasis is refused", () => {
+    expect(
+      SceneNode.safeParse({ ...base, rows: [[{ text: "x", emphasis: "huge" }]] }).success,
+    ).toBe(false);
+  });
+
+  test("a width field on a column is refused (no geometry)", () => {
+    expect(SceneNode.safeParse({ ...base, columns: [{ header: "name", width: 10 }] }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe("chart node — data series in, rendering owned by the interpreter", () => {
+  const base = {
+    type: "chart",
+    id: "c",
+    kind: "line",
+    series: [{ name: "loss", points: [3, 2, 1] }],
+    xLabels: ["t0", "t1", "t2"],
+  };
+
+  test("a line chart with a named series parses", () => {
+    expect(SceneNode.safeParse(base).success).toBe(true);
+  });
+
+  test("a bar chart parses", () => {
+    expect(SceneNode.safeParse({ ...base, kind: "bar" }).success).toBe(true);
+  });
+
+  test("an unknown chart kind is refused", () => {
+    expect(SceneNode.safeParse({ ...base, kind: "pie" }).success).toBe(false);
+  });
+
+  test("non-numeric points are refused", () => {
+    expect(SceneNode.safeParse({ ...base, series: [{ points: ["a", "b"] }] }).success).toBe(false);
+  });
+
+  test("a height field is refused (the interpreter owns geometry)", () => {
+    expect(SceneNode.safeParse({ ...base, height: 8 }).success).toBe(false);
   });
 });

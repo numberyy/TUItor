@@ -39,11 +39,25 @@ const AnswerRevealed = z.object({
   item: z.string(),
 });
 
+// A Scene-walkthrough step transition (v0.2 gate steps). Renderer-local navigation that the
+// agent learns its position from via Digests — it coalesces, never an immediate wake (a learner
+// stepping through a walkthrough must not wake the tutor per step). The authoritative Canvas step
+// state is moved only by the `advanceStep` route; this event is the wake-economy echo, never the
+// state mutation (a renderer event must not be able to cross a gate — pedagogy lives in protocol).
+const StepAdvanced = z.object({
+  kind: z.literal("step_advanced"),
+  atMs: z.number().int().nonnegative(),
+  handle: z.string(),
+  from: z.number().int().min(-1),
+  to: z.number().int().min(-1),
+});
+
 export const Event = z.discriminatedUnion("kind", [
   LearnerMessage,
   QuizAnswered,
   HintRequested,
   AnswerRevealed,
+  StepAdvanced,
 ]);
 export type Event = z.infer<typeof Event>;
 
@@ -55,5 +69,6 @@ export const EventKind = z.enum([
   "quiz_answered",
   "hint_requested",
   "answer_revealed",
+  "step_advanced",
 ]);
 export type EventKind = z.infer<typeof EventKind>;

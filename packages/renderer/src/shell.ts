@@ -6,10 +6,11 @@ import {
   type Renderable,
   ScrollBoxRenderable,
 } from "@opentui/core";
-import { Placement } from "@tuitor/schemas";
+import { Placement, type Scene } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { type Confirm, PasteGuard } from "./pasteTaint";
 import type { PrefabDef } from "./prefab";
+import { mountScene, type SceneGate } from "./scene";
 
 // The app shell (roadmap 01; plans/03 §1): a transcript-shaped floor with a pinned footer.
 // opentui's split-footer screen mode keeps real terminal scrollback above a pinned region
@@ -34,6 +35,12 @@ export type ShellOptions = {
   // (the live renderer passes a one-key overlay confirm). Absent → paste guarding is not wired
   // (e.g. the playback/test shell with no real stdin).
   onPaste?: Confirm;
+  // Session recording (v0.2; asciinema). Recording is a renderer-side passive tee wired at
+  // renderer construction (recording.ts teeStream over CliRendererConfig.stdout), so the Shell
+  // itself does not own the stream wrap; this flag is the documented OFF switch the construction
+  // site reads (`record === false` → no recorder is attached). Default-on lives at the call site,
+  // not here, so a test/playback Shell with no real stdout is never recorded.
+  record?: boolean;
 };
 
 export class Shell {
@@ -114,6 +121,36 @@ export class Shell {
     } else {
       renderable.destroyRecursively();
       throw new Error(`placement ${placement} is render-deferred in v0.1`);
+    }
+    this.mounted.set(renderable.id, renderable);
+    return { id: renderable.id, renderable };
+  }
+
+  // Mount a `scene` Artifact live: a SceneRenderable whose step advances round-trip through
+  // Dispatch (the daemon enforces the gate, ADR-0005). Invariant: a gated Scene MUST carry a
+  // SceneGate here — mounting one without it would silently fold past its gates (the renderer-
+  // local replay path, scene.ts mountScene), a pedagogy-in-protocol hole in a live mount, so it
+  // throws. That no-gate path is for deterministic replay/test fixtures only and is unreachable
+  // from the live shell by construction.
+  mountScene(
+    scene: Scene,
+    gate?: SceneGate,
+    restoreStep?: number,
+    placement: Placement = "flow",
+  ): { id: string; renderable: Renderable } {
+    Placement.parse(placement);
+    if (placement !== "flow" && placement !== "pinned") {
+      throw new Error(`placement ${placement} is render-deferred in v0.1`);
+    }
+    if (!gate && (scene.steps ?? []).some((s) => s.gate)) {
+      throw new Error("a gated Scene must be mounted with a SceneGate (no live un-gated walk)");
+    }
+    const renderable = mountScene(this.renderer, scene, gate, restoreStep);
+    if (placement === "pinned") {
+      for (const child of this.footer.getChildren()) this.footer.remove(child.id);
+      this.footer.add(renderable);
+    } else {
+      this.transcript.add(renderable);
     }
     this.mounted.set(renderable.id, renderable);
     return { id: renderable.id, renderable };

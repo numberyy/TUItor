@@ -1,0 +1,95 @@
+{
+  "scene": {
+    "version": 1,
+    "root": {
+      "type": "code",
+      "id": "walk",
+      "source": "let s = String::from(\"hi\");\nlet t = s;\nprintln!(\"{}\", s);",
+      "language": "rust",
+      "gutter": [
+        {
+          "line": 1,
+          "text": "s owns the String"
+        }
+      ]
+    },
+    "steps": [
+      {
+        "name": "move",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/root/highlight",
+            "value": [
+              {
+                "line": 2
+              }
+            ]
+          },
+          {
+            "op": "add",
+            "path": "/root/gutter/-",
+            "value": {
+              "line": 2,
+              "text": "ownership moves to t"
+            }
+          }
+        ]
+      },
+      {
+        "name": "predict-the-error",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/root/highlight/-",
+            "value": {
+              "line": 3
+            }
+          }
+        ],
+        "gate": {
+          "item": "predict-use-after-move"
+        }
+      },
+      {
+        "name": "reveal-error",
+        "patch": [
+          {
+            "op": "add",
+            "path": "/root/gutter/-",
+            "value": {
+              "line": 3,
+              "text": "error: s was moved"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "folds": [
+    {
+      "step": -1,
+      "ok": true,
+      "sourceLines": 3,
+      "gutterCount": 1
+    },
+    {
+      "step": 0,
+      "ok": true,
+      "sourceLines": 3,
+      "gutterCount": 2
+    },
+    {
+      "step": 1,
+      "ok": true,
+      "sourceLines": 3,
+      "gutterCount": 2
+    },
+    {
+      "step": 2,
+      "ok": true,
+      "sourceLines": 3,
+      "gutterCount": 3
+    }
+  ]
+}

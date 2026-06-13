@@ -20,6 +20,14 @@ export const HINTS = [
 export const MCQ: ItemBody = { format: "mcq", options: ["a", "b"], answerIndex: 0 };
 export const REF: ArtifactRef = { artifact: "prefab", name: "quiz", props: {} };
 
+// A predict-output code-task body: the read-only starter prints "42"; the learner predicts stdout.
+export const PREDICT_BODY: ItemBody = {
+  format: "code_task",
+  starter: "console.log(6 * 7);",
+  executionCheck: "true",
+  activity: "predict_output",
+};
+
 // A request builder with a fixed injected clock and calling session: no ambient time, ever.
 // Each call carries its own callId so journal partitioning and verification have stable keys.
 export function req(
@@ -99,4 +107,385 @@ export function recordSampleSession(d: Dispatch, session = "fix-sess"): void {
   });
   call("mastery", { concept: "fix-c1" });
   call("closeSession", { session });
+}
+
+// Drive a run_code + execution-graded session end-to-end through Dispatch (v0.2 step 3). Mounts a
+// code Item, runs the code via run_code, then grades a predict-output attempt by execution. Every
+// read is one this session wrote; the runs are deterministic under the injected seed, so
+// verification replay over a fresh DB re-runs the sandbox byte-identically (ADR-0010). The replay
+// fixture exercises run_code + execution grading in the verification path.
+export function recordCodeSession(d: Dispatch, session = "code-fix"): void {
+  let t = 3_000_000;
+  const next = () => (t += 1000);
+  let n = 0;
+  const call = (method: string, params: unknown) =>
+    d.handle(req(method, params, next(), `${session}-${n++}`, session));
+
+  const CODE_BODY: ItemBody = {
+    format: "code_task",
+    starter: "console.log(6 * 7);",
+    executionCheck: "true",
+    activity: "predict_output",
+  };
+
+  call("openTrack", { id: "code-trk", topic: "JS", session });
+  call("openSession", { id: session, track: "code-trk" });
+  call("upsertConcept", {
+    id: "code-c1",
+    label: "Arithmetic",
+    track: "code-trk",
+    prereqs: [],
+    session,
+  });
+  call("openActivity", { id: "code-a1", session, kind: "code" });
+  call("propose", {
+    proposal: {
+      id: "code-i1",
+      graderType: "deterministic",
+      prompt: "What does this print?",
+      body: CODE_BODY,
+      hints: HINTS,
+      artifactRef: REF,
+      conceptLinks: ["code-c1"],
+      activityId: "code-a1",
+    },
+    session,
+  });
+  call("ratify", { item: "code-i1", verdict: "kept" });
+  call("schedule", { item: "code-i1" });
+  // A scratch run of the code (run_code), then a correct predict-output attempt graded by execution.
+  call("runCode", { source: "console.log(6 * 7);", language: "js" });
+  call("gradeCodeAttempt", {
+    item: "code-i1",
+    activity: "code-a1",
+    response: "42",
+    hintsUsed: 0,
+    context: "lesson",
+  });
+  // A wrong prediction too, for the Again path in the fixture.
+  call("gradeCodeAttempt", {
+    item: "code-i1",
+    activity: "code-a1",
+    response: "13",
+    hintsUsed: 0,
+    context: "lesson",
+  });
+  call("closeSession", { session });
+}
+
+// A gated walkthrough Scene whose step 1 gates on the proposed Item `gate-i1`.
+export const GATED_SCENE = {
+  version: 1 as const,
+  root: { type: "text" as const, id: "t", spans: [{ text: "intro" }] },
+  steps: [
+    {
+      name: "move",
+      patch: [{ op: "replace" as const, path: "/root/spans/0/text", value: "moves" }],
+    },
+    { name: "predict", patch: [], gate: { item: "gate-i1" } },
+    {
+      name: "reveal",
+      patch: [{ op: "replace" as const, path: "/root/spans/0/text", value: "uaf" }],
+    },
+  ],
+};
+
+// Drive a full gated walkthrough end-to-end through Dispatch: mount a gated Scene, walk onto the
+// gate, get Refused past it with no attempt, attempt the gate Item, then cross it. Every record
+// the session reads it itself wrote, so verification replay over a fresh DB is byte-stable. The
+// gate Item stays PROPOSED (never ratified) — the proposed-Item gate path (ratify gates
+// scheduling, never attempts). This is the v0.2 step-2 analogue of recordSampleSession.
+export function recordGatedSession(d: Dispatch, session = "gate-fix"): void {
+  let t = 2_000_000;
+  const next = () => (t += 1000);
+  let n = 0;
+  const call = (method: string, params: unknown) =>
+    d.handle(req(method, params, next(), `${session}-${n++}`, session));
+
+  call("openTrack", { id: "gate-trk", topic: "Rust", session });
+  call("openSession", { id: session, track: "gate-trk" });
+  call("upsertConcept", { id: "gate-c1", label: "Move", track: "gate-trk", prereqs: [], session });
+  call("openActivity", { id: "gate-a1", session, kind: "lesson" });
+  call("propose", {
+    proposal: {
+      id: "gate-i1",
+      graderType: "deterministic",
+      prompt: "After `let t = s;`, using `s` is?",
+      body: MCQ,
+      hints: HINTS,
+      artifactRef: REF,
+      conceptLinks: ["gate-c1"],
+      activityId: "gate-a1",
+    },
+    session,
+  });
+  call("mount", { handle: "sc", artifact: { kind: "scene", scene: GATED_SCENE } });
+  call("advanceStep", { handle: "sc", to: 1 }); // onto the gate step — permitted
+  // Past the gate with no attempt: a documented Refusal path, captured in the fixture.
+  call("advanceStep", { handle: "sc", to: 2 });
+  call("record", {
+    signal: {
+      kind: "attempted",
+      item: "gate-i1",
+      activity: "gate-a1",
+      response: "a",
+      outcome: { adapter: "deterministic", correct: true },
+      hintsUsed: 0,
+      context: "gate",
+    },
+    session,
+  });
+  call("advanceStep", { handle: "sc", to: 2 }); // now permitted — the gate is crossed
+  call("snapshot", {});
+  call("closeSession", { session });
+}
+
+// Drive a session that exercises set_wake_policy end-to-end (v0.2 step 4): apply a per-session
+// override (suppress quiz answers — the "withdraw" lever), record wrong attempts that the Registrar
+// derives a record-shaped wrong-streak from, then re-override learner messages to immediate and emit
+// one — the wake carries the composed struggle picture. Every record the session reads it itself
+// wrote, so verification replay over a fresh DB is byte-stable (the wake-policy calls are journaled
+// like any dispatch call and re-drive identically). The struggle-bearing Digests are pushed (not
+// journaled), so replay re-derives them from the same call stream; the journal proves the route
+// outcomes, the struggle unit tests prove the composed picture.
+export function recordWakePolicySession(d: Dispatch, session = "wake-fix"): void {
+  let t = 4_000_000;
+  const next = () => (t += 1000);
+  let n = 0;
+  const call = (method: string, params: unknown, caller: "agent" | "renderer" = "agent") =>
+    d.handle(req(method, params, next(), `${session}-${n++}`, session, caller));
+
+  call("openTrack", { id: "wake-trk", topic: "Rust", session });
+  call("openSession", { id: session, track: "wake-trk" });
+  call("upsertConcept", {
+    id: "wake-c1",
+    label: "Borrow",
+    track: "wake-trk",
+    prereqs: [],
+    session,
+  });
+  call("openActivity", { id: "wake-a1", session, kind: "quiz" });
+  call("propose", {
+    proposal: {
+      id: "wake-i1",
+      graderType: "deterministic",
+      prompt: "Which borrows immutably?",
+      body: MCQ,
+      hints: HINTS,
+      artifactRef: REF,
+      conceptLinks: ["wake-c1"],
+      activityId: "wake-a1",
+    },
+    session,
+  });
+  // Withdraw: suppress quiz-answer wakes while the learner drills.
+  call("setWakePolicy", { overrides: { quiz_answered: { wake: "suppress" } }, reason: "drilling" });
+  // A suppressed mechanical event (no wake) plus two wrong attempts (record-shaped wrong-streak).
+  const wrong = {
+    kind: "attempted" as const,
+    item: "wake-i1",
+    activity: "wake-a1",
+    response: "b",
+    outcome: { adapter: "deterministic" as const, correct: false },
+    hintsUsed: 0,
+    context: "lesson" as const,
+  };
+  call(
+    "emitEvent",
+    { event: { kind: "quiz_answered", atMs: 4_006_000, item: "wake-i1", correct: false } },
+    "renderer",
+  );
+  call("record", { signal: wrong, session });
+  call("record", { signal: wrong, session });
+  // Hover: an unknown EventKind override is Refused (captured in the fixture as a documented path).
+  call("setWakePolicy", { overrides: { not_a_kind: { wake: "suppress" } } });
+  // A clean override map (clear) then a learner message — the immediate wake carries struggle.
+  call("setWakePolicy", { overrides: {} });
+  call(
+    "emitEvent",
+    { event: { kind: "learner_message", atMs: 4_010_000, text: "I'm stuck" } },
+    "renderer",
+  );
+  call("closeSession", { session });
+}
+
+// Drive an explain-back session judged ONLINE through Dispatch (v0.2 step 5): propose + schedule a
+// judged Item with a rubric, submit the learner's explanation to the judge queue (offline review),
+// then drain it as the `judge` caller — one confident verdict grades it, plus a below-confidence
+// verdict on a second explain-back that defers to the learner self-grade. Every record the session
+// reads it itself wrote, so verification replay over a fresh DB is byte-stable (the judge's verdicts
+// are supplied directly, deterministically — the ScriptedJudge stands in for the model). This is the
+// step-5 analogue of recordSampleSession; the replay fixture exercises the judge drain in CI.
+export function recordJudgeSession(d: Dispatch, session = "judge-fix"): void {
+  let t = 5_000_000;
+  const next = () => (t += 1000);
+  let n = 0;
+  const call = (
+    method: string,
+    params: unknown,
+    caller: "agent" | "renderer" | "judge" = "agent",
+  ) => d.handle(req(method, params, next(), `${session}-${n++}`, session, caller));
+
+  const RUBRIC = {
+    version: 1 as const,
+    criteria: [{ id: "c", description: "explains move semantics" }],
+    confidenceThreshold: 0.7,
+  };
+  const EXPLAIN_BACK: ItemBody = {
+    format: "explain_back",
+    rubric: "say it back",
+    judgeRubric: RUBRIC,
+  };
+
+  call("openTrack", { id: "judge-trk", topic: "Rust", session });
+  call("openSession", { id: session, track: "judge-trk" });
+  call("upsertConcept", { id: "judge-c1", label: "Own", track: "judge-trk", prereqs: [], session });
+  call("openActivity", { id: "judge-a1", session, kind: "lesson" });
+  for (const id of ["judge-e1", "judge-e2"]) {
+    call("propose", {
+      proposal: {
+        id,
+        graderType: "judged",
+        prompt: "Explain ownership.",
+        body: EXPLAIN_BACK,
+        hints: HINTS,
+        artifactRef: REF,
+        conceptLinks: ["judge-c1"],
+        activityId: "judge-a1",
+      },
+      session,
+    });
+    call("ratify", { item: id, verdict: "kept" });
+    call("schedule", { item: id });
+  }
+  // Offline review enqueues both explain-backs onto the judge queue.
+  call("startReview", {});
+  for (const id of ["judge-e1", "judge-e2"]) {
+    call("reviewNext", {});
+    call("reviewSubmit", {
+      signal: {
+        kind: "attempted",
+        item: id,
+        activity: "judge-a1",
+        response: `explanation of ${id}`,
+        outcome: { adapter: "judged", report: { fsrsGrade: "good" } },
+        hintsUsed: 0,
+        context: "review",
+      },
+    });
+  }
+  call("reviewFinish", {});
+  // The judge drains the queue: poll, grade the first confidently, defer the second below the floor.
+  const first = call("judgeNext", {}, "judge");
+  const firstId = (
+    (first.result.outcome === "ok" ? first.result.value : null) as {
+      id: number;
+    } | null
+  )?.id;
+  call(
+    "judgeSubmit",
+    {
+      id: firstId,
+      verdict: { verdict: "solid", misconceptions: [], confidence: 0.92, rationale: "clear" },
+    },
+    "judge",
+  );
+  const second = call("judgeNext", {}, "judge");
+  const secondId = (
+    (second.result.outcome === "ok" ? second.result.value : null) as {
+      id: number;
+    } | null
+  )?.id;
+  // Below the floor: defers to the learner (no grade; notes attached).
+  call(
+    "judgeSubmit",
+    {
+      id: secondId,
+      verdict: { verdict: "gaps", misconceptions: [], confidence: 0.4, rationale: "unsure" },
+    },
+    "judge",
+  );
+  // The renderer reads the deferred row's notes, then the learner self-grades it.
+  call("judgeDeferred", {}, "renderer");
+  call("judgeSelfGrade", { id: secondId, selfGrade: "hard" }, "renderer");
+  call("closeSession", { session });
+}
+
+// Drive a learner-model MCP client session end-to-end through Dispatch (v0.2 step 6): a renderer
+// lesson sets up a scheduled, due Item; then the `mcp` caller bootstraps its review session+activity
+// (exactly as `tuitor mcp` does), reads the due queue + the learner profile, and records a review
+// outcome through the ordinary `record` route — nobody bypasses the Registrar. Every record the
+// session reads it itself wrote, so verification replay over a fresh DB is byte-stable. The replay
+// fixture exercises the MCP surface (the `mcp` caller crossing the same Dispatch front door) in CI.
+export function recordMcpSession(d: Dispatch, lesson = "mcp-lesson", review = "mcp-review"): void {
+  let t = 6_000_000;
+  const next = () => (t += 1000);
+  let n = 0;
+  const call = (
+    method: string,
+    params: unknown,
+    session: string,
+    caller: "renderer" | "mcp" = "renderer",
+  ) => d.handle(req(method, params, next(), `mcp-${n++}`, session, caller));
+
+  // The renderer lesson: a scheduled, due Item the external agent will review.
+  call("openTrack", { id: "mcp-trk", topic: "Rust", session: lesson }, lesson);
+  call("openSession", { id: lesson, track: "mcp-trk" }, lesson);
+  call(
+    "upsertConcept",
+    { id: "mcp-c1", label: "Borrow", track: "mcp-trk", prereqs: [], session: lesson },
+    lesson,
+  );
+  call("openActivity", { id: "mcp-la1", session: lesson, kind: "quiz" }, lesson);
+  call(
+    "propose",
+    {
+      proposal: {
+        id: "mcp-i1",
+        graderType: "deterministic",
+        prompt: "Which borrows immutably?",
+        body: MCQ,
+        hints: HINTS,
+        artifactRef: REF,
+        conceptLinks: ["mcp-c1"],
+        activityId: "mcp-la1",
+      },
+      session: lesson,
+    },
+    lesson,
+  );
+  call("ratify", { item: "mcp-i1", verdict: "kept" }, lesson);
+  call("schedule", { item: "mcp-i1" }, lesson);
+
+  // The MCP client (the `mcp` caller): bootstrap a review session+activity, read, then record.
+  call(
+    "learnTrack",
+    { track: "track:mcp-review", topic: "MCP review", session: review },
+    review,
+    "mcp",
+  );
+  call("openActivity", { id: "mcp-ra1", session: review, kind: "review" }, review, "mcp");
+  call("dueReviews", {}, review, "mcp");
+  call("mastery", { concept: "mcp-c1" }, review, "mcp");
+  // record_outcome maps onto the ordinary `record` route — a self-asserted review attempt.
+  call(
+    "record",
+    {
+      signal: {
+        kind: "attempted",
+        item: "mcp-i1",
+        activity: "mcp-ra1",
+        response: "(mcp)",
+        outcome: { adapter: "self_asserted", selfGrade: "good" },
+        hintsUsed: 0,
+        context: "review",
+      },
+      session: review,
+    },
+    review,
+    "mcp",
+  );
+  call("dueReviews", {}, review, "mcp");
+  call("closeSession", { session: review }, review, "mcp");
+  call("closeSession", { session: lesson }, lesson);
 }

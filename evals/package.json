@@ -1,0 +1,10 @@
+{
+  "name": "@tuitor/evals",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Pedagogy eval harness (v0.2): persona-based, protocol-level. CI smoke is zero-token; bun run eval is the report (live LLM-as-learner is opt-in, never CI).",
+  "scripts": {
+    "eval": "bun run run.ts"
+  }
+}

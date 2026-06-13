@@ -12,9 +12,12 @@ import { type Subprocess, spawn } from "bun";
 // a clean stop (the session ended) is final.
 
 const ENTRYPOINT = new URL("./main.ts", import.meta.url).pathname;
+const JUDGE_ENTRYPOINT = new URL("./judge.ts", import.meta.url).pathname;
 
 // How long stop() waits for a SIGTERM'd child to exit before escalating to SIGKILL, so stop()
-// can never hang forever on a child that ignores SIGTERM.
+// can never hang forever on a child that ignores SIGTERM. Overridable per-spawn (stopGraceMs) so
+// a test can drive the SIGTERM-ignored → SIGKILL escalation with a short, honest grace instead of
+// a real 5s wait; production keeps this default.
 const STOP_GRACE_MS = 5000;
 
 // Respawn backoff and crash-loop policy. A child that crashes immediately on every spawn (bad
@@ -55,6 +58,35 @@ export type AgentSpawnConfig = {
   delay?: (ms: number) => Promise<void>;
   // Where the crash-loop ceiling failure is reported. Defaults to process.stderr.
   onGiveUp?: (attempts: number) => void;
+  // SIGTERM→SIGKILL grace before stop() escalates. Defaults to STOP_GRACE_MS.
+  stopGraceMs?: number;
+};
+
+// The judge child's spawn config (v0.2). No session — the judge polls the daemon-wide queue, it is
+// not bound to one learner session (it connects, handshakes, drains). Same backoff/timing seams as
+// the agent. The adapter is scripted (zero-token test driver) or anthropic (the haiku-class judge).
+export type JudgeSpawnConfig = {
+  socket: string;
+  adapter?: "scripted" | "anthropic";
+  // The scripted adapter's fixture path. Required for the scripted adapter; unused by anthropic.
+  scriptPath?: string;
+  backoff?: BackoffPolicy;
+  now?: () => number;
+  delay?: (ms: number) => Promise<void>;
+  onGiveUp?: (attempts: number) => void;
+  stopGraceMs?: number;
+};
+
+// The fields the respawn machinery reads, common to both child kinds — plus a `label` for the
+// give-up message (the agent's session id, or "tuitor-judge"). The per-kind entrypoint + env are
+// the SuperviseSpec, kept separate so the machinery never branches on child kind.
+export type SuperviseConfig = {
+  backoff?: BackoffPolicy;
+  now?: () => number;
+  delay?: (ms: number) => Promise<void>;
+  onGiveUp?: (attempts: number) => void;
+  stopGraceMs?: number;
+  label: string;
 };
 
 export type AgentSupervisorHandle = {
@@ -86,6 +118,17 @@ function envFor(config: AgentSpawnConfig): Record<string, string> {
   return env;
 }
 
+// What a supervised child needs that differs by child kind: the entrypoint script to spawn and the
+// environment to spawn it with. The backoff/respawn machinery below is identical for the agent and
+// the judge (ADR-0017: same supervisor machinery), so only these two vary — no process framework,
+// just a parameterized entrypoint + env (the minimal generalization the brief asks for). Exported
+// alongside supervise() so the SIGTERM→SIGKILL escalation can be driven against a trap-script
+// entrypoint that ignores SIGTERM (the one thing the agent/judge entrypoints can't do on demand).
+export type SuperviseSpec = {
+  entrypoint: string;
+  env: Record<string, string>;
+};
+
 // Spawn the agent child and keep it alive: if it exits while we are still supervising, restart
 // it under a bounded exponential backoff. A child that crashes on startup every time backs off
 // (so it never busy-loops the CPU or spawns processes unboundedly) and, after a ceiling of
@@ -93,6 +136,35 @@ function envFor(config: AgentSpawnConfig): Record<string, string> {
 // through to the operator so a crash is never silent. Timing rides injected seams (ADR-0010)
 // so tests drive backoff with no ambient sleeps.
 export function superviseAgent(config: AgentSpawnConfig): AgentSupervisorHandle {
+  return supervise(
+    { ...config, label: `tuitor-agent (session ${config.session})` },
+    { entrypoint: ENTRYPOINT, env: envFor(config) },
+  );
+}
+
+// Supervise the tuitor-judge child (v0.2; prerequisites §3): the SAME machinery as the agent, only
+// the entrypoint + env differ. tuitord spawns this ONLY when a judge is configured (a key is
+// present) — a keyless deployment never spawns it and every explain-back defers to the learner.
+export function superviseJudge(config: JudgeSpawnConfig): AgentSupervisorHandle {
+  return supervise(
+    { ...config, label: "tuitor-judge" },
+    { entrypoint: JUDGE_ENTRYPOINT, env: judgeEnvFor(config) },
+  );
+}
+
+function judgeEnvFor(config: JudgeSpawnConfig): Record<string, string> {
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    TUITOR_JUDGE_SOCKET: config.socket,
+    TUITOR_JUDGE_ADAPTER: config.adapter ?? "anthropic",
+  };
+  // The script path is the scripted adapter's only extra input; the anthropic adapter reads its
+  // provider/model/key from the ambient environment (already inherited above).
+  if (config.scriptPath) env.TUITOR_JUDGE_SCRIPT = config.scriptPath;
+  return env;
+}
+
+export function supervise(config: SuperviseConfig, spec: SuperviseSpec): AgentSupervisorHandle {
   const backoff = config.backoff ?? DEFAULT_BACKOFF;
   const now = config.now ?? Date.now;
   const delay = config.delay ?? ((ms: number) => Bun.sleep(ms));
@@ -100,7 +172,7 @@ export function superviseAgent(config: AgentSpawnConfig): AgentSupervisorHandle 
     config.onGiveUp ??
     ((attempts: number) => {
       process.stderr.write(
-        `tuitor-agent crashed ${attempts} times in a row; supervisor giving up (session ${config.session})\n`,
+        `${config.label} crashed ${attempts} times in a row; supervisor giving up\n`,
       );
     });
 
@@ -119,10 +191,10 @@ export function superviseAgent(config: AgentSpawnConfig): AgentSupervisorHandle 
     spawns += 1;
     const startedAt = now();
     const proc = spawn({
-      cmd: ["bun", ENTRYPOINT],
-      env: envFor(config),
+      cmd: ["bun", spec.entrypoint],
+      env: spec.env,
       // stderr inherited so a crashing child's diagnostics reach the operator — a wedged
-      // respawn loop is never silent. stdin/stdout stay ignored (the agent talks over the
+      // respawn loop is never silent. stdin/stdout stay ignored (the child talks over the
       // socket, not stdio).
       stdio: ["ignore", "ignore", "inherit"],
     });
@@ -168,7 +240,7 @@ export function superviseAgent(config: AgentSpawnConfig): AgentSupervisorHandle 
       // the timer so no stray timeout lingers on the event loop.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const grace = new Promise<"timeout">((resolve) => {
-        timer = setTimeout(() => resolve("timeout"), STOP_GRACE_MS);
+        timer = setTimeout(() => resolve("timeout"), config.stopGraceMs ?? STOP_GRACE_MS);
       });
       const outcome = await Promise.race([proc.exited.then(() => "exited" as const), grace]);
       if (timer) clearTimeout(timer);

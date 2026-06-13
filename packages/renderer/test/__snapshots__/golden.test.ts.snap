@@ -68,10 +68,10 @@ exports[`golden quiz-mcq @ 40 cols 1`] = `
 │ ○ moved                              │
 │ ○ borrowed                           │
 │                                      │
-│ [h] hint                             │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
 │ [enter] submit  [h] hint  [r] reveal │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -87,7 +87,7 @@ exports[`golden quiz-mcq @ 80 cols 1`] = `
 │ ○ moved                                                                      │
 │ ○ borrowed                                                                   │
 │                                                                              │
-│ [h] hint                                                                     │
+│ hints 0/3  [h] deeper  [r] just tell me                                      │
 │ [enter] submit  [h] hint  [r] reveal                                         │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
@@ -107,7 +107,7 @@ exports[`golden quiz-mcq @ 120 cols 1`] = `
 │ ○ moved                                                                                                              │
 │ ○ borrowed                                                                                                           │
 │                                                                                                                      │
-│ [h] hint                                                                                                             │
+│ hints 0/3  [h] deeper  [r] just tell me                                                                              │
 │ [enter] submit  [h] hint  [r] reveal                                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
@@ -125,10 +125,10 @@ exports[`golden quiz-short @ 40 cols 1`] = `
 │ Name the trait that makes a type     │
 │ copyable.                            │
 │ > ▏                                  │
-│ [h] hint                             │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
 │ [enter] submit  [h] hint  [r] reveal │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -144,7 +144,7 @@ exports[`golden quiz-short @ 80 cols 1`] = `
 "┌─quiz─────────────────────────────────────────────────────────────────────────┐
 │ Name the trait that makes a type copyable.                                   │
 │ > ▏                                                                          │
-│ [h] hint                                                                     │
+│ hints 0/3  [h] deeper  [r] just tell me                                      │
 │ [enter] submit  [h] hint  [r] reveal                                         │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
@@ -164,7 +164,7 @@ exports[`golden quiz-short @ 120 cols 1`] = `
 "┌─quiz─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ Name the trait that makes a type copyable.                                                                           │
 │ > ▏                                                                                                                  │
-│ [h] hint                                                                                                             │
+│ hints 0/3  [h] deeper  [r] just tell me                                                                              │
 │ [enter] submit  [h] hint  [r] reveal                                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
@@ -183,10 +183,10 @@ exports[`golden quiz-short @ 120 cols 1`] = `
 exports[`golden flashcard @ 40 cols 1`] = `
 "┌─flashcard────────────────────────────┐
 │ What does \`move\` do to a binding?    │
-│ [h] hint                             │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
 │ [space] flip  [h] hint  [r] reveal   │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -203,7 +203,7 @@ exports[`golden flashcard @ 40 cols 1`] = `
 exports[`golden flashcard @ 80 cols 1`] = `
 "┌─flashcard────────────────────────────────────────────────────────────────────┐
 │ What does \`move\` do to a binding?                                            │
-│ [h] hint                                                                     │
+│ hints 0/3  [h] deeper  [r] just tell me                                      │
 │ [space] flip  [h] hint  [r] reveal                                           │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
@@ -223,7 +223,7 @@ exports[`golden flashcard @ 80 cols 1`] = `
 exports[`golden flashcard @ 120 cols 1`] = `
 "┌─flashcard────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ What does \`move\` do to a binding?                                                                                    │
-│ [h] hint                                                                                                             │
+│ hints 0/3  [h] deeper  [r] just tell me                                                                              │
 │ [space] flip  [h] hint  [r] reveal                                                                                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
@@ -300,6 +300,66 @@ exports[`golden ratify @ 120 cols 1`] = `
 "
 `;
 
+exports[`golden ratify-struggle @ 40 cols 1`] = `
+"┌─ratify───────────────────────────────┐
+│ Keep this as a review card?          │
+│ MCQ · Which keyword borrows          │
+│ immutably?                           │
+│ inferred: struggled  misconceptions: │
+│  borrow_vs_move                      │
+│ [k] keep  [e] edit  [d] drop         │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden ratify-struggle @ 80 cols 1`] = `
+"┌─ratify───────────────────────────────────────────────────────────────────────┐
+│ Keep this as a review card?                                                  │
+│ MCQ · Which keyword borrows immutably?                                       │
+│ inferred: struggled  misconceptions: borrow_vs_move                          │
+│ [k] keep  [e] edit  [d] drop                                                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden ratify-struggle @ 120 cols 1`] = `
+"┌─ratify───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Keep this as a review card?                                                                                          │
+│ MCQ · Which keyword borrows immutably?                                                                               │
+│ inferred: struggled  misconceptions: borrow_vs_move                                                                  │
+│ [k] keep  [e] edit  [d] drop                                                                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
 exports[`golden status-bar @ 40 cols 1`] = `
 " move █████  borrow ██░░░  lifetimes    
  ·····   │ due 7                        
@@ -342,6 +402,126 @@ exports[`golden status-bar @ 80 cols 1`] = `
 
 exports[`golden status-bar @ 120 cols 1`] = `
 " move █████  borrow ██░░░  lifetimes ·····   │ due 7                                                                    
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden status-bar-cost @ 40 cols 1`] = `
+" move █████  borrow ██░░░   │ due 3     
+ │ ▸ 12.3k tok  $0.04                   
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden status-bar-cost @ 80 cols 1`] = `
+" move █████  borrow ██░░░   │ due 3   │ ▸ 12.3k tok  $0.04                      
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden status-bar-cost @ 120 cols 1`] = `
+" move █████  borrow ██░░░   │ due 3   │ ▸ 12.3k tok  $0.04                                                              
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden status-bar-tokens @ 40 cols 1`] = `
+" move █████   │ due 0   │ ▸ 850 tok     
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden status-bar-tokens @ 80 cols 1`] = `
+" move █████   │ due 0   │ ▸ 850 tok                                             
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden status-bar-tokens @ 120 cols 1`] = `
+" move █████   │ due 0   │ ▸ 850 tok                                                                                     
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -407,6 +587,366 @@ exports[`golden exit-ticket @ 120 cols 1`] = `
 │ • When is a value copied?                                                                                            │
 │ [enter] finish                                                                                                       │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden editor-predict @ 40 cols 1`] = `
+"┌─editor (predict_output)──────────────┐
+│ Predict the output:                  │
+│ │ console.log(6 * 7);                │
+│                                      │
+│ predict the output:                  │
+│                                      │
+│                                      │
+│                                      │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
+│ [ctrl-s] submit  [ctrl-r] run  [     │
+│ ctrl-h] hint                         │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden editor-predict @ 80 cols 1`] = `
+"┌─editor (predict_output)──────────────────────────────────────────────────────┐
+│ Predict the output:                                                          │
+│ │ console.log(6 * 7);                                                        │
+│                                                                              │
+│ predict the output:                                                          │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ hints 0/3  [h] deeper  [r] just tell me                                      │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden editor-predict @ 120 cols 1`] = `
+"┌─editor (predict_output)──────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Predict the output:                                                                                                  │
+│ │ console.log(6 * 7);                                                                                                │
+│                                                                                                                      │
+│ predict the output:                                                                                                  │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│ hints 0/3  [h] deeper  [r] just tell me                                                                              │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden editor-fix @ 40 cols 1`] = `
+"┌─editor (fix_this)────────────────────┐
+│ Fix the bug so add returns the sum:  │
+│ function add(a, b) {                 │
+│   return a - b;                      │
+│ }                                    │
+│                                      │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
+│ [ctrl-s] submit  [ctrl-r] run  [     │
+│ ctrl-h] hint                         │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden editor-fix @ 80 cols 1`] = `
+"┌─editor (fix_this)────────────────────────────────────────────────────────────┐
+│ Fix the bug so add returns the sum:                                          │
+│ function add(a, b) {                                                         │
+│   return a - b;                                                              │
+│ }                                                                            │
+│                                                                              │
+│ hints 0/3  [h] deeper  [r] just tell me                                      │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden editor-fix @ 120 cols 1`] = `
+"┌─editor (fix_this)────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Fix the bug so add returns the sum:                                                                                  │
+│ function add(a, b) {                                                                                                 │
+│   return a - b;                                                                                                      │
+│ }                                                                                                                    │
+│                                                                                                                      │
+│ hints 0/3  [h] deeper  [r] just tell me                                                                              │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden editor-blank @ 40 cols 1`] = `
+"┌─editor (fill_in_blank)───────────────┐
+│ Fill in the operator:                │
+│ const n = 2 ▮ 3;                     │
+│ +                                    │
+│                                      │
+│                                      │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
+│ [ctrl-s] submit  [ctrl-r] run  [     │
+│ ctrl-h] hint                         │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden editor-blank @ 80 cols 1`] = `
+"┌─editor (fill_in_blank)───────────────────────────────────────────────────────┐
+│ Fill in the operator:                                                        │
+│ const n = 2 ▮ 3;                                                             │
+│ +                                                                            │
+│                                                                              │
+│                                                                              │
+│ hints 0/3  [h] deeper  [r] just tell me                                      │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden editor-blank @ 120 cols 1`] = `
+"┌─editor (fill_in_blank)───────────────────────────────────────────────────────────────────────────────────────────────┐
+│ Fill in the operator:                                                                                                │
+│ const n = 2 ▮ 3;                                                                                                     │
+│ +                                                                                                                    │
+│                                                                                                                      │
+│                                                                                                                      │
+│ hints 0/3  [h] deeper  [r] just tell me                                                                              │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                                                         │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden output @ 40 cols 1`] = `
+"┌─run (js)─────────────────────────────┐
+│ │ console.log('hello');              │
+│ │ 40 + 2                             │
+│                                      │
+│ > hello                              │
+│ => 42                                │
+│                                      │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden output @ 80 cols 1`] = `
+"┌─run (js)─────────────────────────────────────────────────────────────────────┐
+│ │ console.log('hello');                                                      │
+│ │ 40 + 2                                                                     │
+│                                                                              │
+│ > hello                                                                      │
+│ => 42                                                                        │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden output @ 120 cols 1`] = `
+"┌─run (js)─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ │ console.log('hello');                                                                                              │
+│ │ 40 + 2                                                                                                             │
+│                                                                                                                      │
+│ > hello                                                                                                              │
+│ => 42                                                                                                                │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden output-truncated-error @ 40 cols 1`] = `
+"┌─run (js)─────────────────────────────┐
+│ │ boom()                             │
+│                                      │
+│ > partial                            │
+│ … output truncated (cap reached)     │
+│ error: boom is not defined           │
+│                                      │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden output-truncated-error @ 80 cols 1`] = `
+"┌─run (js)─────────────────────────────────────────────────────────────────────┐
+│ │ boom()                                                                     │
+│                                                                              │
+│ > partial                                                                    │
+│ … output truncated (cap reached)                                             │
+│ error: boom is not defined                                                   │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden output-truncated-error @ 120 cols 1`] = `
+"┌─run (js)─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ │ boom()                                                                                                             │
+│                                                                                                                      │
+│ > partial                                                                                                            │
+│ … output truncated (cap reached)                                                                                     │
+│ error: boom is not defined                                                                                           │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`golden hint-stack-depth-2 @ 40 cols 1`] = `
+"hints 2/3  [h] deeper  [r] just tell me 
+▸ 1/3 h1                                
+▸ 2/3 h2                                
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
+exports[`golden hint-stack-depth-2 @ 80 cols 1`] = `
+"hints 2/3  [h] deeper  [r] just tell me                                         
+▸ 1/3 h1                                                                        
+▸ 2/3 h2                                                                        
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`golden hint-stack-depth-2 @ 120 cols 1`] = `
+"hints 2/3  [h] deeper  [r] just tell me                                                                                 
+▸ 1/3 h1                                                                                                                
+▸ 2/3 h2                                                                                                                
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
                                                                                                                         
                                                                                                                         
                                                                                                                         

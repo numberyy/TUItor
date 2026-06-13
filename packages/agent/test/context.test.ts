@@ -140,9 +140,83 @@ describe("ContextAssembler — token budget (loud, never silent)", () => {
   });
 });
 
-describe("ContextAssembler — compact() stub seam", () => {
-  test("compact() throws a v0.1-stub error, never silently folds", () => {
-    expect(() => compact([{ kind: "learner", text: "a" }])).toThrow(/v0.1 stub/);
+describe("ContextAssembler — compact() rewind-and-summarize fold (v0.2, ADR-0011)", () => {
+  // A conversation longer than the keep-tail: a head of N digests/turns plus a verbatim tail.
+  function longConversation(headCount: number): ConversationEntry[] {
+    const head: ConversationEntry[] = [];
+    for (let i = 0; i < headCount; i++) {
+      head.push({ kind: "learner", text: `q${i}` });
+      head.push({ kind: "digest", digest: digest(`answered ${i}`) });
+    }
+    const tail: ConversationEntry[] = [
+      { kind: "learner", text: "recent-1" },
+      { kind: "tutor", text: "recent-2" },
+    ];
+    return [...head, ...tail];
+  }
+
+  test("a conversation at or under the keep-tail is returned unchanged (nothing to fold)", () => {
+    const conv: ConversationEntry[] = [
+      { kind: "learner", text: "a" },
+      { kind: "tutor", text: "b" },
+    ];
+    expect(compact(conv)).toEqual(conv);
+  });
+
+  test("the fold collapses the head into one summary and keeps the tail verbatim", () => {
+    const conv = longConversation(20);
+    const folded = compact(conv);
+    // One summary entry + the trailing keep-tail entries, nothing more.
+    expect(folded.length).toBe(1 + 8);
+    expect(folded[0]?.kind).toBe("tutor");
+    expect((folded[0] as { text: string }).text).toContain("## Earlier (folded)");
+    // The last keep-tail entries survive byte-identically (rewind-and-summarize, never -and-forget).
+    expect(folded.slice(1)).toEqual(conv.slice(conv.length - 8));
+  });
+
+  test("the fold is deterministic: same input → byte-identical fold", () => {
+    const a = compact(longConversation(15));
+    const b = compact(longConversation(15));
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+  });
+
+  test("Concept and Item anchors survive verbatim in the summary", () => {
+    const conv: ConversationEntry[] = [];
+    // A folded head whose digests name a Concept (mastery delta) and an Item (struggle burst).
+    for (let i = 0; i < 12; i++) {
+      conv.push({
+        kind: "digest",
+        digest: {
+          version: 1,
+          session: "s",
+          reason: "learner_message",
+          summaries: [`turn ${i}`],
+          masteryDeltas: [{ concept: "concept-XYZ", from: 0.1, to: 0.2 }],
+          struggle: { recentBurst: { item: "item-ABC", wrongResubmits: 2 } },
+        },
+      });
+    }
+    const summary = (compact(conv)[0] as { text: string }).text;
+    // The ids the agent must still be able to anchor reviews to are preserved verbatim.
+    expect(summary).toContain("concept-XYZ");
+    expect(summary).toContain("item-ABC");
+    expect(summary).toContain("anchors (concepts): concept-XYZ");
+    expect(summary).toContain("anchors (items): item-ABC");
+  });
+
+  test("the prefix stays byte-identical after a fold (the ADR-0011 invariant, post-fold)", () => {
+    const conv = longConversation(20);
+    const before = assemble(FROZEN, conv, 10_000_000);
+    const after = assemble(FROZEN, compact(conv), 10_000_000);
+    // The fold touches only the conversation; the frozen prefix + snapshot do not move a byte.
+    expect(canonical(after.prefix)).toBe(canonical(before.prefix));
+  });
+
+  test("the fold shrinks the assembled token count (it actually relieves the budget)", () => {
+    const conv = longConversation(40);
+    const before = assemble(FROZEN, conv, 10_000_000).usedTokens;
+    const after = assemble(FROZEN, compact(conv), 10_000_000).usedTokens;
+    expect(after).toBeLessThan(before);
   });
 });
 
@@ -166,5 +240,46 @@ describe("ContextAssembler — deterministic helpers", () => {
     expect(rendered).toBe("## Digest (woke: idle)\nlearner idle 90s\nborrow 0.2→0.3\nidle 90000ms");
     // Twice the same — no ambient state, no clock read.
     expect(renderDigest(d)).toBe(rendered);
+  });
+
+  test("a struggle picture renders APPENDED after the v0.1 lines (cache-safe, append-only)", () => {
+    const base: Digest = {
+      version: 1,
+      session: "s",
+      reason: "learner_message",
+      summaries: ["learner: stuck"],
+      masteryDeltas: [{ concept: "borrow", from: 0.2, to: 0.3 }],
+    };
+    const withStruggle: Digest = {
+      ...base,
+      struggle: {
+        recentBurst: { item: "i1", wrongResubmits: 3 },
+        wrongStreaks: [{ item: "i1", streak: 2 }],
+        hintDepth: [{ item: "i1", maxLevel: 3 }],
+        immediateRevealRate: 0.5,
+      },
+    };
+    const renderedBase = renderDigest(base);
+    const rendered = renderDigest(withStruggle);
+    // The v0.1 prefix is byte-identical: the struggle block is strictly appended, never inserted.
+    expect(rendered.startsWith(renderedBase)).toBe(true);
+    expect(rendered.slice(renderedBase.length)).toBe(
+      "\n### Struggle" +
+        "\nburst i1: 3 wrong resubmits" +
+        "\nwrong-streak i1: 2" +
+        "\nhint-depth i1: 3" +
+        "\nimmediate-reveal rate 0.5",
+    );
+  });
+
+  test("a Digest with no struggle renders byte-identically to the v0.1 shape (no drift)", () => {
+    const d: Digest = {
+      version: 1,
+      session: "s",
+      reason: "learner_message",
+      summaries: ["learner: hi"],
+      masteryDeltas: [],
+    };
+    expect(renderDigest(d)).toBe("## Digest (woke: learner_message)\nlearner: hi");
   });
 });

@@ -91,6 +91,40 @@ export function buildTutoringToolDefs(emit: EmitMove): ToolDefinition[] {
   return TUTORING_TOOLS.map((t) => toPiTool(t, emit));
 }
 
+// A measured per-turn usage report (v0.2 cost meter; prerequisites "cost meter"). pi exposes the
+// provider's REAL usage on each assistant turn (input/output token counts and a computed cost), so
+// this carries measured numbers, not estimates — there is no honesty gap. costUsd is omitted when
+// the turn reports no cost (an adapter/model pi could not price), so the meter shows tokens only
+// rather than a fabricated $0.
+export type TurnUsage = { inputTokens: number; outputTokens: number; costUsd?: number };
+
+// Bind a `turn_end` hook that lifts the assistant turn's usage out of pi and hands it to `onUsage`
+// (the wake-loop caller forwards it to the daemon's reportUsage route). Reading pi's measured usage
+// off the AssistantMessage is the cost meter's substrate (doc 6 §6 budget tracking made visible). A
+// turn whose message is not an assistant message, or carries no usage, reports nothing — never a
+// guessed number. This is a SEPARATE extension factory from the context hook, so the cache-safe
+// context layout is untouched (ADR-0011): registering a usage observer adds no bytes to the prefix.
+export function usageReportExtension(
+  onUsage: (usage: TurnUsage) => void,
+): (pi: ExtensionAPI) => void {
+  return (pi) => {
+    pi.on("turn_end", (event) => {
+      const message = event.message as { role?: string; usage?: PiUsage };
+      if (message.role !== "assistant" || !message.usage) return;
+      const u = message.usage;
+      onUsage({
+        inputTokens: u.input,
+        outputTokens: u.output,
+        costUsd: u.cost?.total,
+      });
+    });
+  };
+}
+
+// pi's measured usage shape (a subset of pi-ai's Usage — the fields the meter reads). Kept local so
+// pi-ai stays out of this module's type surface, the same posture the model cast takes below.
+type PiUsage = { input: number; output: number; cost?: { total: number } };
+
 // The ContextAssembler bound as pi's `context` hook (doc 6 §6 "a one-line adapter over it"). On
 // every LLM call pi hands us its messages; we ignore them and return the assembler's exact array,
 // rebuilt from the frozen context + the conversation the adapter tracks. The frozen prefix stays
@@ -147,6 +181,9 @@ export type PiSessionDeps = {
   // pi's faux model here so the whole adapter — tools, context hook, session files — runs with
   // no API call. `unknown` keeps pi-ai out of this module's type surface; pi validates the model.
   model?: unknown;
+  // The cost-meter sink (v0.2): called with each assistant turn's measured usage. The wake loop
+  // forwards it to the daemon's reportUsage route. Omitted by tests that don't exercise the meter.
+  onUsage?: (usage: TurnUsage) => void;
 };
 
 // The frozen context the assembler and pi both build from. The profile snapshot is captured once
@@ -195,6 +232,9 @@ export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentS
     systemPrompt: deps.frozen.systemPrompt,
     extensionFactories: [
       tutorContextExtension(deps.frozen, deps.conversation, deps.config.contextBudget),
+      // The cost-meter observer (v0.2), registered only when a sink is wired. A separate factory
+      // from the context hook so the cache-safe prefix is untouched (ADR-0011).
+      ...(deps.onUsage ? [usageReportExtension(deps.onUsage)] : []),
     ],
     noExtensions: true,
     noSkills: true,

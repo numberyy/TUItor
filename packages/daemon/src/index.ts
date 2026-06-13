@@ -5,6 +5,7 @@ export { type DigestSink, Dispatch } from "./dispatch";
 export { EventDigest, WAKE_POLICY, WAKE_POLICY_VERSION, type WakePolicy } from "./eventdigest";
 export {
   gradeFromOutcome,
+  gradeFromVerdict,
   newCardState,
   retrievability,
   schedule,
@@ -17,6 +18,7 @@ export {
   runDaemon,
   shutdownDaemon,
 } from "./main";
+export { offloadingMetrics } from "./metrics";
 export { type DaemonPaths, resolvePaths } from "./paths";
 export {
   type Clock,

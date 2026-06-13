@@ -1,6 +1,13 @@
-import { type DispatchResponse, PROTOCOL_VERSION } from "@tuitor/schemas";
+import {
+  type DispatchResponse,
+  type OffloadingMetrics,
+  OffloadingMetrics as OffloadingMetricsSchema,
+  PROTOCOL_VERSION,
+} from "@tuitor/schemas";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
+import { runMcp } from "./mcp";
+import { formatStats } from "./stats";
 
 // The tuitor CLI: a Dispatch client over the socket. v0.1's commands:
 //   tuitor learn "<topic>"  — create-or-reopen the Track, run the Syllabus propose→ratify flow,
@@ -96,18 +103,51 @@ export async function runResume(
   process.stdout.write(`${describeResume(plan)}\n`);
 }
 
-const HELP = `tuitor — agent-driven terminal learning (v0.1, pre-release)
+// `tuitor stats`: the offloading-health dashboard (v0.2; roadmap 02 §5, doc 8/D-9). One Dispatch
+// read of plain numbers — immediate-reveal rate, mean hint depth, unassisted-success ratio — over
+// all time, all Tracks. Printed honestly (no judgement copy); below the attempt floor it shows
+// "not enough data yet" instead of a misleading rate. The agent is never involved; this reads the
+// Registrar's own records.
+export async function runStats(
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  // The CLI is a client, so the window's upper bound is the wall clock; the daemon journals the
+  // read against its own injected nowMs. All-time window (windowFromMs null), all Tracks (track
+  // null) — v0.2 surfaces the raw cross-Track picture; per-Track and time-windowed views are tuning.
+  const res = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "stats",
+    caller: "renderer",
+    method: "offloadingMetrics",
+    params: { track: null, windowFromMs: null },
+    context: { nowMs: Date.now() },
+  });
+  disconnect(conn);
+  if (res.result.outcome !== "ok") {
+    process.stderr.write(
+      `stats unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
+    );
+    process.exit(1);
+  }
+  const metrics: OffloadingMetrics = OffloadingMetricsSchema.parse(res.result.value);
+  process.stdout.write(`${formatStats(metrics)}\n`);
+}
+
+const HELP = `tuitor — agent-driven terminal learning (v0.2-dev, pre-release)
 
 usage:
   tuitor learn "<topic>"   create or reopen a Track and begin a lesson
   tuitor                   resume your last Track (warm within ~4h, else a cold recap)
+  tuitor stats             show your offloading-health numbers
+  tuitor mcp               run the experimental learner-model MCP server (stdio)
   tuitor ping              check that the daemon is up
   tuitor --help            show this message
 
-This is a pre-0.1 build: the loop exists (teach → record → review resurfaces), quizzes,
-flashcards and code annotations render, and review runs offline with zero tokens. Not yet
-here (by design): an editor pane, run_code, a command palette, generated UI, and source
-ingestion. See docs/roadmap for what each version adds.
+This is a pre-release build: the loop exists (teach → record → review resurfaces), quizzes,
+flashcards, code annotations and live Scenes render, an editor pane + run_code grade code by
+execution, and review runs offline with zero tokens. The MCP surface is experimental. See
+docs/roadmap for what each version adds.
 `;
 
 if (import.meta.main) {
@@ -116,6 +156,10 @@ if (import.meta.main) {
     process.stdout.write(HELP);
   } else if (cmd === "ping") {
     await ping();
+  } else if (cmd === "stats") {
+    await runStats();
+  } else if (cmd === "mcp") {
+    await runMcp();
   } else if (cmd === "learn") {
     const topic = process.argv[3];
     if (!topic) {

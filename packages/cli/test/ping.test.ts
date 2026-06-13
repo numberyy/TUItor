@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readPid, resolvePaths, runDaemon } from "@tuitor/daemon";
+import { resolvePaths, runDaemon } from "@tuitor/daemon";
 import { HandshakeRefusal, PROTOCOL_VERSION } from "@tuitor/schemas";
 import { listen, type Socket } from "bun";
 import { call, connectOrSpawn, disconnect } from "../src/client";
+import { reapDaemonsForDataDir } from "./daemon-reap";
 
 // `tuitor ping` end-to-end as a subprocess (the real command surface), and the client-side
 // handshake-refusal path against a stub daemon that answers with a version mismatch.
@@ -19,14 +20,9 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  const { pidPath, socketPath } = resolvePaths(env);
-  const pid = readPid(pidPath);
-  if (pid !== null) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {}
-    for (let i = 0; i < 200 && existsSync(socketPath); i++) await Bun.sleep(25);
-  }
+  // Reap every daemon bound to this data dir (not just the pid file's one), so a leaked binder
+  // never survives teardown (ORCH-1).
+  await reapDaemonsForDataDir(dir);
   rmSync(dir, { recursive: true, force: true });
 });
 

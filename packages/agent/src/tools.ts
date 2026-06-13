@@ -1,10 +1,12 @@
 import {
   ArtifactRef,
+  DifficultyEstimate,
   GraderType,
   HintLadder,
   ItemBody,
   MountArtifact,
   Placement,
+  SetWakePolicyParams,
   Signal,
 } from "@tuitor/schemas";
 import { z } from "zod";
@@ -65,6 +67,10 @@ const ItemProposal = z.object({
   artifactRef: ArtifactRef,
   conceptLinks: z.array(z.string()),
   activityId: z.string(),
+  // Struggle-seeded curriculum metadata (v0.2; doc 8). Optional. Misconception refs validate
+  // against the Track vocabulary at the Dispatch propose seam (refused with the mint alternative).
+  difficultyEstimate: DifficultyEstimate.optional(),
+  suggestedMisconceptions: z.array(z.string()).optional(),
 });
 
 // The closed tutoring-tool set. Each entry's Zod params match its Dispatch route exactly, minus
@@ -139,6 +145,17 @@ export const TUTORING_TOOLS: TutoringTool[] = [
     description: "Record a pedagogical Signal (attempt, hint taken, reveal, ratify, grade).",
     params: z.object({ signal: Signal }),
     toMove: (a) => move("record", { ...a }),
+  }),
+  // set_wake_policy (v0.2; prerequisites §2): the "hover vs withdraw" lever the struggle work
+  // tunes. Per-session overrides over the static wake table, keyed by the closed EventKind
+  // vocabulary; suppress drops a wake while still recording the event. Session-scoped, cleared at
+  // session end. Adding a tool between phases is fine — the tool list is frozen PER SESSION.
+  tool({
+    method: "setWakePolicy",
+    description:
+      "Tune this session's wake policy: per-event overrides (immediate/coalesce/suppress) over the static table. The hover-vs-withdraw lever.",
+    params: SetWakePolicyParams,
+    toMove: (a) => move("setWakePolicy", { ...a }),
   }),
 ];
 

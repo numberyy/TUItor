@@ -39,6 +39,28 @@ describe("Item — the full ladder parses; the version is pinned", () => {
   test("the wrong schema version is refused", () => {
     expect(ItemSchema.safeParse(makeItem({ version: 2 as 1 })).success).toBe(false);
   });
+
+  test("struggle-seeded metadata is optional and additive (an Item without it parses)", () => {
+    const item = makeItem() as Item;
+    expect(item.difficultyEstimate).toBeUndefined();
+    expect(ItemSchema.parse(item).suggestedMisconceptions).toBeUndefined();
+  });
+
+  test("a struggled difficulty estimate + misconception tags round-trip as curriculum metadata", () => {
+    const item = makeItem({
+      difficultyEstimate: "struggled",
+      suggestedMisconceptions: ["borrow_vs_move"],
+    }) as Item;
+    const parsed = ItemSchema.parse(item);
+    expect(parsed.difficultyEstimate).toBe("struggled");
+    expect(parsed.suggestedMisconceptions).toEqual(["borrow_vs_move"]);
+  });
+
+  test("only the two difficulty estimates are admitted (no numeric scale)", () => {
+    expect(ItemSchema.safeParse(makeItem({ difficultyEstimate: "hard" as never })).success).toBe(
+      false,
+    );
+  });
 });
 
 describe("HintLadder — the review-eligible refinement boundaries (plans/11 §4)", () => {

@@ -45,6 +45,12 @@ export const MountState = z.object({
   placement: Placement,
   // Scene-only: the running patch revision, so `snapshot` can say "scene v3".
   sceneVersion: z.number().int().nonnegative().optional(),
+  // Scene-only: the step the walkthrough is currently folded to (-1 = before any step, the
+  // base state; plans/09's base-state convention). Persisted so a warm resume restores the
+  // mid-walkthrough position, not just the artifact (v0.2 gate steps). Authoritative state —
+  // moved only through the `advanceStep` route, never from a renderer event, so a gate is
+  // never crossed off-protocol. Optional so the snapshot stays additive over the v0.1 shape.
+  step: z.number().int().min(-1).optional(),
   // The full re-mountable artifact the Canvas was handed (a Prefab's name+props, or a Scene's
   // live patched tree). Carried so a warm resume can re-mount each artifact exactly as it was
   // (ADR-0013) — the renderer rebuilds the Canvas from this, no model needed. Optional so the

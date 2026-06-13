@@ -9,12 +9,22 @@ import {
   fauxToolCall,
   registerFauxProvider,
 } from "@earendil-works/pi-ai";
-import type { DispatchMove, EmitMove, ProviderModelConfig } from "../src/index";
+import type {
+  ConversationEntry,
+  DispatchMove,
+  EmitMove,
+  PiSessionDeps,
+  ProviderModelConfig,
+} from "../src/index";
 import {
+  accumulateTutorTurn,
+  assemble,
   assertContextFits,
   buildFrozenContext,
   ContextBudgetError,
+  compact,
   createPiSession,
+  ensureContextFits,
 } from "../src/index";
 
 // The pi adapter tests, driven by pi 0.79.1's *faux provider* — a fake model that returns scripted
@@ -56,6 +66,7 @@ function makeSession(opts?: {
   budget?: number;
   conversation?: unknown[];
   respond?: (m: DispatchMove) => unknown;
+  onUsage?: (u: { inputTokens: number; outputTokens: number; costUsd?: number }) => void;
 }) {
   const emitted: DispatchMove[] = [];
   const emit: EmitMove = async (move) => {
@@ -83,6 +94,7 @@ function makeSession(opts?: {
         frozen,
         conversation: (opts?.conversation ?? []) as never,
         model: reg.getModel(MODEL),
+        onUsage: opts?.onUsage,
       }),
   };
 }
@@ -317,5 +329,128 @@ describe("pi adapter — config model resolution", () => {
         // no model injected → must resolve via registry, which has no such model → loud throw.
       }),
     ).rejects.toThrow(/model not found/);
+  });
+});
+
+describe("pi adapter — the cost meter (turn_end usage)", () => {
+  test("each assistant turn reports its measured token usage to onUsage", async () => {
+    // The faux provider attaches a real usage block to its assistant turns (pi computes it), so the
+    // turn_end hook lifts measured numbers — not estimates — into the cost meter. No tool calls, so
+    // one assistant turn fires one usage report.
+    reg.setResponses([fauxAssistantMessage([fauxText("hello")])]);
+    const reports: { inputTokens: number; outputTokens: number; costUsd?: number }[] = [];
+    const { create } = makeSession({ onUsage: (u) => reports.push(u) });
+    const { session } = await create();
+    await session.prompt("teach me");
+    expect(reports.length).toBeGreaterThanOrEqual(1);
+    const total = reports.reduce((n, r) => n + r.inputTokens + r.outputTokens, 0);
+    expect(total).toBeGreaterThan(0);
+    session.dispose();
+  });
+
+  test("a session WITHOUT an onUsage sink runs unchanged (the observer is opt-in)", async () => {
+    // Registering no usage observer must not alter the adapter: the context hook and tools behave
+    // exactly as before (the cache-safe prefix is untouched — the usage factory is separate).
+    reg.setResponses([fauxAssistantMessage([fauxText("ok")])]);
+    const { create } = makeSession();
+    const { session } = await create();
+    await session.prompt("teach me");
+    expect(session.getLastAssistantText()).toContain("ok");
+    session.dispose();
+  });
+});
+
+describe("wake-loop — compact() fold on budget overflow (ensureContextFits)", () => {
+  function bigDigestEntry(i: number): ConversationEntry {
+    // A digest with a long summary so the head carries real bytes for the fold to relieve.
+    return {
+      kind: "digest",
+      digest: {
+        version: 1,
+        session: "s",
+        reason: "learner_message",
+        summaries: [`turn ${i} ${"x".repeat(200)}`],
+        masteryDeltas: [{ concept: `c${i}`, from: 0.1, to: 0.2 }],
+      },
+    };
+  }
+
+  function depsWith(conversation: ConversationEntry[], budget: number): PiSessionDeps {
+    return {
+      config: { ...CONFIG, contextBudget: budget },
+      dataDir: dir,
+      emit: (async () => ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      })) as never,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation,
+    };
+  }
+
+  test("an over-budget context is folded in place and the retried check passes", () => {
+    const conversation: ConversationEntry[] = [];
+    for (let i = 0; i < 30; i++) conversation.push(bigDigestEntry(i));
+    // A budget that the full conversation overflows but the folded one fits. Measure both.
+    const frozen = buildFrozenContext("learner: fresh");
+    const full = assemble(frozen, conversation, 10_000_000).usedTokens;
+    const folded = assemble(frozen, compact([...conversation]), 10_000_000).usedTokens;
+    const budget = Math.floor((full + folded) / 2);
+    const deps = depsWith(conversation, budget);
+    // Pre-fold it overflows; ensureContextFits folds the SAME array in place and the retry passes.
+    expect(() => assertContextFits(deps)).toThrow(ContextBudgetError);
+    expect(() => ensureContextFits(deps, conversation)).not.toThrow();
+    // The shared array was mutated to the folded layout (the pi hook closes over this reference).
+    expect(conversation.length).toBeLessThan(30);
+    expect(conversation[0]?.kind).toBe("tutor");
+  });
+
+  test("a fold that still overflows surfaces the loud ContextBudgetError (the fold could not help)", () => {
+    const conversation: ConversationEntry[] = [];
+    for (let i = 0; i < 30; i++) conversation.push(bigDigestEntry(i));
+    // A budget so small even the folded context overflows: the loud failure must stand, never a
+    // silent truncation (ADR-0011).
+    const deps = depsWith(conversation, 1);
+    expect(() => ensureContextFits(deps, conversation)).toThrow(ContextBudgetError);
+  });
+
+  test("a non-budget error from the guard is rethrown, never swallowed as a fold trigger", () => {
+    const conversation: ConversationEntry[] = [{ kind: "learner", text: "a" }];
+    const deps = depsWith(conversation, 10_000_000);
+    // Inject a guard that throws something other than ContextBudgetError; ensureContextFits must
+    // not treat it as a fold trigger.
+    const boom = new Error("not a budget error");
+    const original = deps.frozen;
+    Object.defineProperty(deps, "frozen", {
+      get() {
+        throw boom;
+      },
+    });
+    expect(() => ensureContextFits(deps, conversation)).toThrow(boom);
+    Object.defineProperty(deps, "frozen", { value: original });
+  });
+});
+
+describe("wake-loop — tutor turns accumulate into the conversation", () => {
+  test("a non-empty assistant turn is appended as a tutor entry; an empty one is not", () => {
+    const conversation: ConversationEntry[] = [];
+    accumulateTutorTurn(conversation, "explained borrowing");
+    accumulateTutorTurn(conversation, "");
+    expect(conversation).toEqual([{ kind: "tutor", text: "explained borrowing" }]);
+  });
+
+  test("through a real faux session: the tutor's prose lands in the conversation", async () => {
+    // The regression: the live loop never appended assistant turns, so the conversation held only
+    // Digests. Drive a real prompt, then accumulate its last assistant text exactly as the loop does.
+    reg.setResponses([fauxAssistantMessage([fauxText("here is the lesson")])]);
+    const conversation: ConversationEntry[] = [];
+    const { create } = makeSession({ conversation });
+    const { session } = await create();
+    await session.prompt("teach me");
+    accumulateTutorTurn(conversation, session.getLastAssistantText());
+    expect(conversation.at(-1)).toEqual({ kind: "tutor", text: "here is the lesson" });
+    session.dispose();
   });
 });

@@ -27,10 +27,10 @@ exports[`quiz renders CJK + emoji options deterministically 1`] = `
 │ ○ 移動 🦀                            │
 │ ○ 借用                               │
 │                                      │
-│ [h] hint                             │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
 │ [enter] submit  [h] hint  [r] reveal │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -63,10 +63,10 @@ word word word word word word word word
 exports[`overlong flashcard back wraps inside the card 1`] = `
 "┌─flashcard────────────────────────────┐
 │ long?                                │
-│ [h] hint                             │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
 │ [space] flip  [h] hint  [r] reveal   │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -86,10 +86,10 @@ exports[`quiz with exactly two options (the schema minimum) 1`] = `
 │ ● true                               │
 │ ○ false                              │
 │                                      │
-│ [h] hint                             │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
 │ [enter] submit  [h] hint  [r] reveal │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -112,10 +112,10 @@ exports[`quiz with many options renders all of them 1`] = `
 │ ○ option 7                           │
 │ ○ option 8                           │
 │                                      │
-│ [h] hint                             │
+│ hints 0/3  [h] deeper  [r] just      │
+│ tell me                              │
 │ [enter] submit  [h] hint  [r] reveal │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         

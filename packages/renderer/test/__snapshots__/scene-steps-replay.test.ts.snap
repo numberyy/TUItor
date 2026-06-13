@@ -1,0 +1,59 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`the fixture replays to identical golden frames at every step (deterministic) 1`] = `
+"┌─code─────────────────────────────────────────────────────┐
+│ ▸   1 s owns the Stringlet s = String::from("hi");       │
+│     2                  let t = s;                        │
+│     3                  println!("{}", s);                │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+
+--- step ---
+┌─code─────────────────────────────────────────────────────┐
+│ ▸   1 s owns the String   let s = String::from("hi");    │
+│ ▸   2 ownership moves to tlet t = s;                     │
+│     3                     println!("{}", s);             │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+
+--- step ---
+┌─code─────────────────────────────────────────────────────┐
+│ ▸   1 s owns the String   let s = String::from("hi");    │
+│ ▸   2 ownership moves to tlet t = s;                     │
+│     3                     println!("{}", s);             │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+
+--- step ---
+┌─code─────────────────────────────────────────────────────┐
+│ ▸   1 s owns the String   let s = String::from("hi");    │
+│ ▸   2 ownership moves to tlet t = s;                     │
+│ ▸   3 error: s was moved  println!("{}", s);             │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;

@@ -1,4 +1,4 @@
-import type { AttemptOutcome, FsrsGrade, FsrsState } from "@tuitor/schemas";
+import type { AttemptOutcome, FsrsGrade, FsrsState, JudgeVerdict } from "@tuitor/schemas";
 import { type Card, createEmptyCard, fsrs, type Grade, Rating, State } from "ts-fsrs";
 
 // FSRS scheduling per plans/08: one short intraday learning step (10m), short-term
@@ -74,6 +74,19 @@ export function gradeFromOutcome(outcome: AttemptOutcome, hintsUsed: number): Fs
     case "judged":
       return outcome.report.fsrsGrade;
   }
+}
+
+// The judged adapter's grade mapping (plans/08; prerequisites §3): wrong → Again, gaps → Hard,
+// solid → Good. Lives here beside gradeFromOutcome — the Grader's grade-mapping seam — so the daemon
+// judge maps a verdict to a grade in one place and the Registrar still records an ordinary judged
+// Signal. No adapter assigns Easy automatically (Easy is the learner's explicit "too easy" only).
+const VERDICT_GRADE: Record<JudgeVerdict["verdict"], FsrsGrade> = {
+  wrong: "again",
+  gaps: "hard",
+  solid: "good",
+};
+export function gradeFromVerdict(verdict: JudgeVerdict["verdict"]): FsrsGrade {
+  return VERDICT_GRADE[verdict];
 }
 
 export function newCardState(nowMs: number): FsrsState {

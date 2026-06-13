@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
+import { type DispatchResponse, type Item, Item as ItemSchema } from "@tuitor/schemas";
 import { z } from "zod";
 import { connectAgent, disconnectAgent, emitMove, nextDigest, runWakeLoop } from "./client";
 import { type ProviderModelConfig, readProviderConfig } from "./config";
-import { type ConversationEntry, renderDigest } from "./context";
+import { ContextBudgetError, type ConversationEntry, compact, renderDigest } from "./context";
 import { assertContextFits, buildFrozenContext, createPiSession, type PiSessionDeps } from "./pi";
 import type { AgentPort } from "./port";
 import { type Script, ScriptedAgent } from "./scripted";
@@ -95,6 +96,39 @@ export async function runAgent(env: Record<string, string | undefined>): Promise
   await runWakeLoop(conn, port, clock, stop);
 }
 
+// How fetchProfileSnapshot reaches Dispatch: a read seam (method + params -> response). The live
+// agent connection satisfies it via emitMove; a stub satisfies it in tests, so the snapshot shape is
+// unit-testable with no socket. Mirrors the CLI's Caller seam.
+export type SnapshotReader = (
+  method: string,
+  params: Record<string, unknown>,
+  nowMs: number,
+) => Promise<DispatchResponse>;
+
+// Fetch the learner-profile snapshot the frozen context is built from, ONCE at session start
+// (ADR-0011: the snapshot is frozen for the session — mastery changes arrive as Digest deltas, they
+// never edit the cached prefix). Small by construction: the due-review count plus per-Concept
+// mastery for the Concepts the due Items touch. Reads only — dueReviews, then mastery per distinct
+// Concept — so it spends no tokens and the model reconstructs the live picture as snapshot + deltas.
+// A read that refuses or returns nothing degrades to a plain line rather than failing session start.
+// Deterministic: Concepts are visited in dueReviews order (de-duped, order-preserving), so the same
+// daemon state yields a byte-identical snapshot string (the cached prefix depends on it, ADR-0011).
+export async function fetchProfileSnapshot(read: SnapshotReader, nowMs: number): Promise<string> {
+  const dueRes = await read("dueReviews", {}, nowMs);
+  if (dueRes.result.outcome !== "ok") return "no review history yet";
+  const due: Item[] = z.array(ItemSchema).parse(dueRes.result.value ?? []);
+  const concepts = [...new Set(due.flatMap((i) => i.conceptLinks))];
+  const lines: string[] = [`${due.length} review(s) due`];
+  for (const concept of concepts) {
+    const mRes = await read("mastery", { concept }, nowMs);
+    if (mRes.result.outcome !== "ok") continue;
+    const m = mRes.result.value as { mastery?: number; coverage?: number };
+    const mastery = m.mastery === undefined ? "unexplored" : m.mastery.toFixed(2);
+    lines.push(`${concept}: mastery ${mastery}`);
+  }
+  return lines.join("\n");
+}
+
 // The pi-backed wake loop. Each tutoring tool emits its Dispatch move through the live connection
 // (emitMove), so the model's tool calls reach the daemon as the `agent` caller exactly as the
 // scripted adapter's moves do. On each pushed Digest the loop appends it to the assembler's
@@ -102,8 +136,9 @@ export async function runAgent(env: Record<string, string | undefined>): Promise
 // model is prompted — pi swallows in-hook errors, see assertContextFits), and prompts the model
 // with the rendered Digest. Respawn warm-resumes by construction (ADR-0017): the pi session file
 // under the data dir plus Registrar state carry the session across a crash; a fresh child rebuilds
-// the same assembler inputs and continues. The profile snapshot is a stub in v0.1 (the Registrar's
-// learnerProfile read wires in with the CLI resume flow, step 10).
+// the same assembler inputs and continues. The profile snapshot is fetched ONCE at session start
+// (ADR-0011: frozen for the session — mastery changes arrive as Digest deltas, never edit the cached
+// prefix), and each turn's measured token/cost usage is reported to the daemon's cost meter (v0.2).
 export async function runPiAgent(
   env: Record<string, string | undefined>,
   config: AgentConfig,
@@ -121,12 +156,23 @@ export async function runPiAgent(
   // keeps the two adapters' journaled cadence honest and aligned.
   let wake = 0;
   const monotonic = () => wake;
+  // The real profile snapshot, fetched once at session start (replaces the v0.1 stub). Frozen into
+  // the prefix for the whole session (ADR-0011). The fetch reads at wake 0 (before any turn).
+  const profileSnapshot = await fetchProfileSnapshot(
+    (method, params, nowMs) => emitMove(conn, { method, params }, nowMs),
+    monotonic(),
+  );
   const deps: PiSessionDeps = {
     config: provider,
     dataDir: config.dataDir,
     emit: (move) => emitMove(conn, move.call, monotonic()),
-    frozen: buildFrozenContext("(profile snapshot pending the resume flow, step 10)"),
+    frozen: buildFrozenContext(profileSnapshot),
     conversation,
+    // Each assistant turn's measured usage rides the daemon's cost meter. Fire-and-forget: the meter
+    // is observability, never pedagogy — a dropped report only lags the status bar, it gates nothing.
+    onUsage: (usage) => {
+      void emitMove(conn, { method: "reportUsage", params: usage }, monotonic());
+    },
   };
   const { session } = await createPiSession(deps);
 
@@ -145,9 +191,38 @@ export async function runPiAgent(
     if (stop.stopped) return;
     wake += 1;
     conversation.push({ kind: "digest", digest });
-    assertContextFits(deps);
+    ensureContextFits(deps, conversation);
     await session.prompt(renderDigest(digest));
+    accumulateTutorTurn(conversation, session.getLastAssistantText());
   }
+}
+
+// The loud budget guard with the compact() fold (ADR-0011; pi swallows in-hook throws, see
+// assertContextFits). assertContextFits throws ContextBudgetError naming compact(); on the first
+// such throw we fold the conversation (rewind-and-summarize) and retry the check ONCE. If the
+// folded context STILL overflows, the loud failure stands — the fold could not help, and ADR-0011
+// forbids silently truncating. The fold is spliced into the SAME conversation array the pi context
+// hook closes over (a reassign would leave the hook pointing at the pre-fold array), so the next
+// assemble() — both the guard's and pi's hook — sees the folded layout, prefix still byte-identical.
+export function ensureContextFits(deps: PiSessionDeps, conversation: ConversationEntry[]): void {
+  try {
+    assertContextFits(deps);
+  } catch (e) {
+    if (!(e instanceof ContextBudgetError)) throw e;
+    conversation.splice(0, conversation.length, ...compact(conversation));
+    assertContextFits(deps);
+  }
+}
+
+// Append the tutor's assistant turn to the append-only conversation so the fold and the next
+// turn's context carry the real back-and-forth (without this the conversation held only Digests,
+// never what the tutor said). An empty turn, or a tool-only turn with no prose (pi returns
+// undefined), appends nothing.
+export function accumulateTutorTurn(
+  conversation: ConversationEntry[],
+  tutorText: string | undefined,
+): void {
+  if (tutorText && tutorText.length > 0) conversation.push({ kind: "tutor", text: tutorText });
 }
 
 if (import.meta.main) {

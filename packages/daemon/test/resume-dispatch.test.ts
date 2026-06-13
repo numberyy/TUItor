@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_WARM_WINDOW_MS, type ExitTicket, type ResumePlan } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
-import { HINTS, MCQ, REF, req } from "./helpers";
+import { GATED_SCENE, HINTS, MCQ, REF, req } from "./helpers";
 
 // The resume/learn/exit-ticket surface over the real Dispatch seam (not the Sessions class
 // directly): the routes the CLI rides, with the clock injected per request exactly as the socket
@@ -149,6 +149,69 @@ describe("exit ticket at lesson session close", () => {
     const ticket = ok(d, "closeSessionWithTicket", {}, 2000, "s1") as ExitTicket;
     expect(ticket.source).toBe("empty");
     expect(ticket.items).toEqual([]);
+  });
+});
+
+describe("warm resume restores the mid-walkthrough step position (v0.2 gate steps)", () => {
+  // Seed a Track with a proposed gate Item and the gated Scene mounted, walk to the gate step.
+  function seedWalkthrough(d: Dispatch): void {
+    let t = 1000;
+    const next = () => (t += 1000);
+    ok(d, "learnTrack", { track: "t", topic: "Rust", session: "s1" }, next(), "s1");
+    ok(
+      d,
+      "upsertConcept",
+      { id: "gate-c1", label: "Move", track: "t", prereqs: [], session: "s1" },
+      next(),
+      "s1",
+    );
+    ok(d, "openActivity", { id: "gate-a1", session: "s1", kind: "lesson" }, next(), "s1");
+    ok(
+      d,
+      "propose",
+      {
+        proposal: {
+          id: "gate-i1",
+          graderType: "deterministic",
+          prompt: "predict?",
+          body: MCQ,
+          hints: HINTS,
+          artifactRef: REF,
+          conceptLinks: ["gate-c1"],
+          activityId: "gate-a1",
+        },
+        session: "s1",
+      },
+      next(),
+      "s1",
+    );
+    ok(d, "mount", { handle: "sc", artifact: { kind: "scene", scene: GATED_SCENE } }, next(), "s1");
+    ok(d, "advanceStep", { handle: "sc", to: 1 }, next(), "s1"); // walk onto the gate step
+  }
+
+  test("a warm restore carries the Scene's step so the walkthrough resumes where it was left", () => {
+    const d = dispatch();
+    seedWalkthrough(d);
+    // Resume within the window: warm restore. The restore plan carries the mid-walkthrough step.
+    const plan = ok(d, "resumeTrack", { track: "t", newSession: "s2" }, 9000, "s2") as ResumePlan;
+    expect(plan.mode).toBe("warm");
+    if (plan.mode === "warm") {
+      const sceneMount = plan.restore.find((m) => m.handle === "sc");
+      expect(sceneMount?.step).toBe(1);
+      expect(sceneMount?.artifactRef?.kind).toBe("scene");
+    }
+  });
+
+  test("a Scene still at its base step carries no step in the restore (additive, at-base = none)", () => {
+    const d = dispatch();
+    let t = 1000;
+    const next = () => (t += 1000);
+    ok(d, "learnTrack", { track: "t", topic: "Rust", session: "s1" }, next(), "s1");
+    ok(d, "mount", { handle: "sc", artifact: { kind: "scene", scene: GATED_SCENE } }, next(), "s1");
+    const plan = ok(d, "resumeTrack", { track: "t", newSession: "s2" }, 9000, "s2") as ResumePlan;
+    if (plan.mode === "warm") {
+      expect(plan.restore.find((m) => m.handle === "sc")?.step).toBeUndefined();
+    }
   });
 });
 

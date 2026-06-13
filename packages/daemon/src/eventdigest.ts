@@ -4,6 +4,8 @@ import {
   type Event,
   type EventKind,
   type MasteryDelta,
+  type StrugglePicture,
+  type WakeOverride,
 } from "@tuitor/schemas";
 
 // EventDigest (CONTEXT: Digest; doc 6 §4): raw semantic events in, coalesced wake-up Digests
@@ -23,9 +25,11 @@ export const WAKE_POLICY_VERSION = 1;
 
 // Per-kind wake behavior. `immediate` wakes the agent now (and flushes any pending burst
 // first, so nothing coalesced is lost or reordered). `coalesce` buffers into the current
-// mechanical-burst window. The window length and the idle threshold are the only constants;
-// they live in the table so they are diffable.
-export type WakeBehavior = "immediate" | "coalesce";
+// mechanical-burst window. `suppress` (v0.2, per-session override only — never in the static
+// table) drops the wake entirely but STILL records the event into the stream-struggle measures
+// and the idle clock: the agent is not woken, but nothing is unobserved. The window length and
+// the idle threshold are the only constants; they live in the table so they are diffable.
+export type WakeBehavior = "immediate" | "coalesce" | "suppress";
 
 export type WakePolicy = {
   version: number;
@@ -49,64 +53,163 @@ export const WAKE_POLICY: WakePolicy = {
     quiz_answered: "coalesce",
     hint_requested: "coalesce",
     answer_revealed: "coalesce",
+    // A Scene-walkthrough step transition coalesces (v0.2): the agent learns the learner's
+    // position from the next Digest, never woken per step. Position is a wake-economy fact, not
+    // a teaching one — the authoritative move is the `advanceStep` route, this is just its echo.
+    step_advanced: "coalesce",
   },
 };
 
-// One mechanical event reduced to a human-readable summary line for the burst Digest. Pure;
-// no clock, no record lookup.
-function summarize(e: Exclude<Event, { kind: "learner_message" }>): string {
+// One event reduced to a human-readable summary line for the burst Digest. Pure; no clock, no
+// record lookup. A learner message only reaches here when a session override coalesces it
+// (normally it wakes immediately and is summarized inline) — handled so the window can stay one
+// typed shape over the whole Event union.
+function summarize(e: Event): string {
   switch (e.kind) {
+    case "learner_message":
+      return `learner: ${e.text}`;
     case "quiz_answered":
       return `quiz ${e.item} answered ${e.correct ? "correctly" : "incorrectly"}`;
     case "hint_requested":
       return `hint ${e.level} taken on ${e.item}`;
     case "answer_revealed":
       return `answer revealed on ${e.item}`;
+    case "step_advanced":
+      return `walkthrough ${e.handle} stepped ${e.from} → ${e.to}`;
   }
 }
 
+// Stream-shaped struggle state, accumulated under the injected clock (doc 6 §4: EventDigest
+// derives idle/pause/burst — "gone unless captured"). Reset per coalescing window so the picture
+// is local to the current burst of activity, not a whole-session running total.
+type StreamStruggle = {
+  // Inter-event gaps observed within the current window and the longest of them (pause structure).
+  gaps: number;
+  longestGapMs: number;
+  // The time of the last event within THIS window (reset per window), so a gap is measured inside
+  // the window and the first event of a fresh window never counts a cross-window gap.
+  lastInWindowMs: number | undefined;
+  // The current run of consecutive incorrect quiz answers on one Item, rapid-fire (frantic
+  // resubmits read as struggle). Keyed by Item; reset when a correct answer or a different Item
+  // lands.
+  burstItem: string | undefined;
+  burstWrong: number;
+};
+
 export class EventDigest {
-  private readonly window: Exclude<Event, { kind: "learner_message" }>[] = [];
+  private readonly window: Event[] = [];
   // The time the current coalescing window opened (the first buffered event's `atMs`).
   private windowOpenedMs: number | undefined;
+  // The effective coalesce-window length for the open burst (the opening event's override, or the
+  // policy default). A per-kind `coalesceMs` override changes how long that burst stays open.
+  private windowCoalesceMs: number | undefined;
   // The time of the most recent event of any kind — the idle clock's reference.
   private lastEventMs: number | undefined;
+  // Per-session wake-policy overrides layered over the static table (v0.2). Never edits the table;
+  // the effective behavior is the static table with these applied. Cleared at session end.
+  private overrides: Partial<Record<EventKind, WakeOverride>> = {};
+  // Stream-shaped struggle, reset each window.
+  private stream: StreamStruggle = freshStream();
 
   constructor(
     private readonly session: string,
     private readonly policy: WakePolicy = WAKE_POLICY,
   ) {}
 
+  // Layer per-session wake-policy overrides (v0.2; prerequisites §2). Replaces the current
+  // override set wholesale — the effective policy is always the static table plus exactly the
+  // overrides last set. Clearing is `setOverrides({})` (session end calls it).
+  setOverrides(overrides: Partial<Record<EventKind, WakeOverride>>): void {
+    this.overrides = overrides;
+  }
+
+  // The effective wake behavior for a kind: the session override if present, else the static
+  // table. `suppress` exists only as an override (never in the table).
+  private behaviorOf(kind: EventKind): WakeBehavior {
+    return this.overrides[kind]?.wake ?? this.policy.behavior[kind];
+  }
+
+  // The effective coalesce window for a kind opening a burst: its override `coalesceMs` or the
+  // policy default.
+  private coalesceMsOf(kind: EventKind): number {
+    return this.overrides[kind]?.coalesceMs ?? this.policy.coalesceWindowMs;
+  }
+
   // Feed one event. Returns the Digests it wakes the agent with *now* (usually zero or one):
   // a learner message wakes immediately, flushing any pending mechanical burst first so the
   // coalesced events are never lost and always precede the message in wake order. A mechanical
   // event that lands a full window past the open burst closes that burst (emitting it) before
-  // joining a fresh one — so a long-running session emits one burst per quiet gap.
+  // joining a fresh one — so a long-running session emits one burst per quiet gap. A kind the
+  // session overrode to `suppress` records its struggle and idle effect but produces no wake.
   ingest(event: Event, records: DigestRecords = {}): Digest[] {
     const out: Digest[] = [];
     // Close the open burst if this event lands at or past the window edge (inclusive close):
-    // the boundary case (exactly coalesceWindowMs later) closes the prior window.
+    // the boundary case (exactly the window length later) closes the prior window. The window
+    // length is the one the opening event set (its override or the default).
     if (
       this.windowOpenedMs !== undefined &&
-      event.atMs - this.windowOpenedMs >= this.policy.coalesceWindowMs
+      this.windowCoalesceMs !== undefined &&
+      event.atMs - this.windowOpenedMs >= this.windowCoalesceMs
     ) {
       const burst = this.flushBurst(records);
       if (burst) out.push(burst);
     }
+    // Stream-struggle and the idle clock observe EVERY event, including suppressed ones — suppress
+    // drops the wake, never the observation (the agent stays informed via the struggle picture).
+    this.observe(event);
     this.lastEventMs = event.atMs;
 
-    if (event.kind === "learner_message") {
-      // Immediate wake: flush any still-open burst first so coalesced events precede the
-      // message in wake order (never lost, never reordered).
+    const behavior = this.behaviorOf(event.kind);
+    if (behavior === "suppress") return out; // recorded, not woken
+
+    if (behavior === "immediate") {
+      // Immediate wake (a learner message by default, or a mechanical kind overridden to it):
+      // flush any still-open burst first so coalesced events precede this wake (never lost, never
+      // reordered), then wake on this event. flushBurst already reset the window's stream; the
+      // immediate event's own observation rides this wake, so reset the stream after composing it.
       const burst = this.flushBurst(records);
       if (burst) out.push(burst);
-      out.push(this.compose("learner_message", [`learner: ${event.text}`], records));
+      const reason = event.kind === "learner_message" ? "learner_message" : "mechanical_burst";
+      out.push(this.compose(reason, [summarize(event)], records));
+      this.stream = freshStream();
       return out;
     }
-    // A coalescing event joins (or opens) the current mechanical window.
-    if (this.windowOpenedMs === undefined) this.windowOpenedMs = event.atMs;
+    // A coalescing event (any kind, including a learner message overridden to coalesce) joins or
+    // opens the current window; it summarizes like the rest at flush.
+    if (this.windowOpenedMs === undefined) {
+      this.windowOpenedMs = event.atMs;
+      this.windowCoalesceMs = this.coalesceMsOf(event.kind);
+    }
     this.window.push(event);
     return out;
+  }
+
+  // Update the stream-shaped struggle measures from one event, under the injected clock. The
+  // pause profile counts the inter-event gap (from the prior event) and tracks the longest; the
+  // burst tracks a run of consecutive wrong answers on one Item.
+  private observe(event: Event): void {
+    if (this.stream.lastInWindowMs !== undefined) {
+      const gap = event.atMs - this.stream.lastInWindowMs;
+      if (gap >= 0) {
+        this.stream.gaps += 1;
+        if (gap > this.stream.longestGapMs) this.stream.longestGapMs = gap;
+      }
+    }
+    this.stream.lastInWindowMs = event.atMs;
+    if (event.kind === "quiz_answered") {
+      if (event.correct) {
+        // A correct answer ends any burst on this Item.
+        if (this.stream.burstItem === event.item) {
+          this.stream.burstItem = undefined;
+          this.stream.burstWrong = 0;
+        }
+      } else if (this.stream.burstItem === event.item) {
+        this.stream.burstWrong += 1;
+      } else {
+        this.stream.burstItem = event.item;
+        this.stream.burstWrong = 1;
+      }
+    }
   }
 
   // Close the current coalescing window without a new event — driven by an injected clock, not
@@ -117,7 +220,8 @@ export class EventDigest {
     const out: Digest[] = [];
     if (
       this.windowOpenedMs !== undefined &&
-      nowMs - this.windowOpenedMs >= this.policy.coalesceWindowMs
+      this.windowCoalesceMs !== undefined &&
+      nowMs - this.windowOpenedMs >= this.windowCoalesceMs
     ) {
       const burst = this.flushBurst(records);
       if (burst) out.push(burst);
@@ -127,12 +231,16 @@ export class EventDigest {
       this.window.length === 0 &&
       nowMs - this.lastEventMs >= this.policy.idleThresholdMs
     ) {
+      const idleMs = nowMs - this.lastEventMs;
       out.push({
-        ...this.compose("idle", ["learner idle"], records),
-        idleMs: nowMs - this.lastEventMs,
+        ...this.compose("idle", ["learner idle"], records, idleMs),
+        idleMs,
       });
       // One idle wake per quiet stretch: advance the reference so a later tick doesn't re-wake.
       this.lastEventMs = nowMs;
+      // The idle wake carried the stream picture (e.g. the pause profile that led up to the
+      // silence); reset it so the next window starts clean.
+      this.stream = freshStream();
     }
     return out;
   }
@@ -146,26 +254,82 @@ export class EventDigest {
   private flushBurst(records: DigestRecords): Digest | undefined {
     if (this.window.length === 0) {
       this.windowOpenedMs = undefined;
+      this.windowCoalesceMs = undefined;
       return undefined;
     }
     const summaries = this.window.map(summarize);
     this.window.length = 0;
     this.windowOpenedMs = undefined;
-    return this.compose("mechanical_burst", summaries, records);
+    this.windowCoalesceMs = undefined;
+    const burst = this.compose("mechanical_burst", summaries, records);
+    // The window's stream-struggle has been folded into this burst's picture; reset it so the
+    // next window starts clean (pause structure is per-burst, not cumulative).
+    this.stream = freshStream();
+    return burst;
   }
 
-  private compose(reason: Digest["reason"], summaries: string[], records: DigestRecords): Digest {
+  // Compose the struggle picture from the stream-shaped measures (this EventDigest's state) and
+  // the record-shaped half the caller hands in (doc 6 §4: "composes both into one struggle
+  // picture"). Returns undefined when there is no evidence either side — a Digest then carries no
+  // struggle, never a fabricated empty object. Strictly observational: composing it touches no
+  // FSRS state (doc 8).
+  private composeStruggle(records: DigestRecords, idleMs?: number): StrugglePicture | undefined {
+    const picture: StrugglePicture = {};
+    if (idleMs !== undefined && idleMs > 0) picture.idleMs = idleMs;
+    if (this.stream.gaps > 0) {
+      picture.pauseProfile = { gaps: this.stream.gaps, longestGapMs: this.stream.longestGapMs };
+    }
+    if (this.stream.burstItem !== undefined && this.stream.burstWrong > 1) {
+      picture.recentBurst = { item: this.stream.burstItem, wrongResubmits: this.stream.burstWrong };
+    }
+    const rec = records.struggle;
+    if (rec) {
+      if (rec.wrongStreaks.length > 0) picture.wrongStreaks = rec.wrongStreaks;
+      if (rec.hintDepth.length > 0) picture.hintDepth = rec.hintDepth;
+      if (rec.immediateRevealRate !== undefined) {
+        picture.immediateRevealRate = rec.immediateRevealRate;
+      }
+    }
+    return Object.keys(picture).length > 0 ? picture : undefined;
+  }
+
+  private compose(
+    reason: Digest["reason"],
+    summaries: string[],
+    records: DigestRecords,
+    idleMs?: number,
+  ): Digest {
+    const struggle = this.composeStruggle(records, idleMs);
     return {
       version: DIGEST_VERSION,
       session: this.session,
       reason,
       summaries,
       masteryDeltas: records.masteryDeltas ?? [],
+      ...(struggle ? { struggle } : {}),
     };
   }
 }
 
+function freshStream(): StreamStruggle {
+  return {
+    gaps: 0,
+    longestGapMs: 0,
+    lastInWindowMs: undefined,
+    burstItem: undefined,
+    burstWrong: 0,
+  };
+}
+
 // Registrar-derived material the caller composes into a Digest (doc 6 §4: "composes Digests
 // from the raw event stream plus Registrar records"). v0.1 carries mastery deltas; struggle
-// is a v0.2 view composed the same way.
-export type DigestRecords = { masteryDeltas?: MasteryDelta[] };
+// is a v0.2 view composed the same way — the record-shaped half (wrong-streaks, hint depth,
+// immediate-reveal rate) the Registrar derives, merged with EventDigest's stream-shaped half.
+export type DigestRecords = {
+  masteryDeltas?: MasteryDelta[];
+  struggle?: {
+    wrongStreaks: { item: string; streak: number }[];
+    hintDepth: { item: string; maxLevel: number }[];
+    immediateRevealRate?: number;
+  };
+};

@@ -1,0 +1,157 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`gate affordance round-trips through Dispatch (golden frames) advancing onto the gate step is fine; advancing PAST it mounts the locked affordance 1`] = `
+"┌─text─────────────────────────────────────────────────────────┐
+│ s moves                                                      │
+│ ┌─quiz─────────────────────────────────────────────────────┐ │
+│ │ After \`let t = s;\`, using \`s\` is…?                       │ │
+│ │ ● fine                                                   │ │
+│ │ ○ a use-after-move error                                 │ │
+│ │                                                          │ │
+│ │ hints 0/3  [h] deeper  [r] just tell me                  │ │
+│ │ [enter] submit  [h] hint  [r] reveal                     │ │
+│ └──────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────┘
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+"
+`;
+
+exports[`gate affordance round-trips through Dispatch (golden frames) after an attempt on the gate Item, advancing past the gate is permitted (after-attempt frame) 1`] = `
+"┌─text─────────────────────────────────────────────────────────┐
+│ use after move                                               │
+└──────────────────────────────────────────────────────────────┘
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+"
+`;
+
+exports[`gate affordance round-trips through Dispatch (golden frames) full gated-walkthrough playback: base → s0 → gate(locked) → attempt → cross → reveal 1`] = `
+"┌─text─────────────────────────────────────────────────────────┐
+│ ownership intro                                              │
+└──────────────────────────────────────────────────────────────┘
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+
+--- step ---
+┌─text─────────────────────────────────────────────────────────┐
+│ s moves                                                      │
+└──────────────────────────────────────────────────────────────┘
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+
+--- step ---
+┌─text─────────────────────────────────────────────────────────┐
+│ s moves                                                      │
+└──────────────────────────────────────────────────────────────┘
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+
+--- step ---
+┌─text─────────────────────────────────────────────────────────┐
+│ s moves                                                      │
+│ ┌─quiz─────────────────────────────────────────────────────┐ │
+│ │ After \`let t = s;\`, using \`s\` is…?                       │ │
+│ │ ● fine                                                   │ │
+│ │ ○ a use-after-move error                                 │ │
+│ │                                                          │ │
+│ │ hints 0/3  [h] deeper  [r] just tell me                  │ │
+│ │ [enter] submit  [h] hint  [r] reveal                     │ │
+│ └──────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────┘
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+
+--- step ---
+┌─text─────────────────────────────────────────────────────────┐
+│ use after move                                               │
+└──────────────────────────────────────────────────────────────┘
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+"
+`;

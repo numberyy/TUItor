@@ -30,6 +30,10 @@ export const RestoreMount = z.object({
   handle: z.string(),
   placement: z.enum(["flow", "pinned", "overlay", "focus"]),
   artifactRef: MountArtifact.optional(),
+  // Scene-only: the step the walkthrough was folded to when the learner walked away, so a warm
+  // resume re-mounts the Scene AND restores its mid-walkthrough position (v0.2 gate steps).
+  // Absent for a Prefab or a stepless/at-base Scene; the renderer folds to it on re-mount.
+  step: z.number().int().min(-1).optional(),
 });
 export type RestoreMount = z.infer<typeof RestoreMount>;
 

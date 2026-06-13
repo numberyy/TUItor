@@ -1,3 +1,4 @@
+export { AnthropicJudge } from "./anthropic-judge";
 export {
   type AgentConn,
   applyMoves,
@@ -9,9 +10,12 @@ export {
 } from "./client";
 export {
   DEFAULT_CONTEXT_BUDGET,
+  DEFAULT_JUDGE_MODEL,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER,
+  judgeConfigured,
   type ProviderModelConfig,
+  readJudgeConfig,
   readProviderConfig,
 } from "./config";
 export {
@@ -27,7 +31,26 @@ export {
   type FrozenTool,
   renderDigest,
 } from "./context";
-export { loadScript, readConfig, runAgent } from "./main";
+export {
+  connectJudge,
+  gradeOne,
+  type JudgeConn,
+  loadJudgeScript,
+  pollNext,
+  readJudgeProcessConfig,
+  runJudge,
+  runJudgeLoop,
+} from "./judge";
+export { buildJudgePrompt, type JudgePort, parseVerdict } from "./judge-port";
+export {
+  accumulateTutorTurn,
+  ensureContextFits,
+  fetchProfileSnapshot,
+  loadScript,
+  readConfig,
+  runAgent,
+  type SnapshotReader,
+} from "./main";
 export {
   assertContextFits,
   buildFrozenContext,
@@ -35,7 +58,9 @@ export {
   createPiSession,
   type EmitMove,
   type PiSessionDeps,
+  type TurnUsage,
   tutorContextExtension,
+  usageReportExtension,
 } from "./pi";
 export type {
   AgentMove,
@@ -54,11 +79,21 @@ export {
   type ScriptStep,
 } from "./scripted";
 export {
+  ScriptedJudge,
+  ScriptedJudgeError,
+  type ScriptedJudgeOutput,
+} from "./scripted-judge";
+export {
   type AgentSpawnConfig,
   type AgentSupervisorHandle,
   type BackoffPolicy,
   DEFAULT_BACKOFF,
+  type JudgeSpawnConfig,
+  type SuperviseConfig,
+  type SuperviseSpec,
+  supervise,
   superviseAgent,
+  superviseJudge,
 } from "./supervisor";
 export { callTool, TUTORING_TOOLS, type TutoringTool } from "./tools";
 export { SchemaConversionError, zodToTypebox } from "./typebox";

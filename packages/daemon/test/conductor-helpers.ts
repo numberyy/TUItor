@@ -1,4 +1,4 @@
-import type { ArtifactRef, GraderType, Item, ItemBody, Signal } from "@tuitor/schemas";
+import type { ArtifactRef, GraderType, Item, ItemBody, JudgeRubric, Signal } from "@tuitor/schemas";
 import { Canvas, Conductor, type ItemProposal, openDb, Registrar } from "../src/index";
 
 // Test helpers for the Conductor: a controllable injected clock and a small, readable seeder
@@ -11,6 +11,11 @@ export const HINTS: Item["hints"] = [
   { level: 3, text: "h3" },
 ];
 export const MCQ: ItemBody = { format: "mcq", options: ["a", "b"], answerIndex: 0 };
+export const RUBRIC: JudgeRubric = {
+  version: 1,
+  criteria: [{ id: "c", description: "explains the concept correctly" }],
+  confidenceThreshold: 0.7,
+};
 export const PREFAB_REF: ArtifactRef = { artifact: "prefab", name: "quiz", props: {} };
 export const SCENE_REF: ArtifactRef = { artifact: "scene", sceneId: "s1" };
 
@@ -61,16 +66,17 @@ export function seedScheduled(
   reg: Registrar,
   id: string,
   conceptId: string,
-  opts: { graderType?: GraderType; ref?: ArtifactRef } = {},
+  opts: { graderType?: GraderType; ref?: ArtifactRef; rubric?: JudgeRubric } = {},
 ): void {
   concept(reg, conceptId);
-  // body.format is bound to graderType (plans/11 §4): pick a coherent body per type.
+  // body.format is bound to graderType (plans/11 §4): pick a coherent body per type. A judged Item
+  // optionally carries a structured judgeRubric (v0.2); without it, the judge always defers.
   const graderType = opts.graderType ?? "deterministic";
   const body: ItemBody =
     graderType === "self_asserted"
       ? { format: "flashcard", back: "b" }
       : graderType === "judged"
-        ? { format: "explain_back", rubric: "r" }
+        ? { format: "explain_back", rubric: "r", judgeRubric: opts.rubric }
         : MCQ;
   const proposal: ItemProposal = {
     id,

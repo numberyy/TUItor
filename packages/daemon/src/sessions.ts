@@ -74,6 +74,9 @@ export class Sessions {
           handle: m.handle,
           placement: m.placement,
           ...(m.artifact ? { artifactRef: m.artifact } : {}),
+          // Carry the Scene's mid-walkthrough step so a warm resume restores position, not just
+          // the artifact (v0.2 gate steps). Only a Scene past its base state carries one.
+          ...(m.step !== undefined && m.step >= 0 ? { step: m.step } : {}),
         }))
       : [];
     return { version: RESUME_VERSION, mode: "warm", track, session, idleMs, restore };

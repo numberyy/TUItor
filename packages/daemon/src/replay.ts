@@ -30,9 +30,29 @@ export type VerificationResult = { ok: true } | { ok: false; divergences: Diverg
 export function verify(recorded: JournalEntry[]): VerificationResult {
   const fresh = new Dispatch(openDb(":memory:"));
   const divergences: Divergence[] = [];
+  // A recorded session may include run_code / execution-grading calls (v0.2), which spawn a sandbox
+  // worker on the fresh Dispatch. Tear it down after the re-drive so verify leaves no live worker.
+  try {
+    return verifyInto(fresh, recorded, divergences);
+  } finally {
+    fresh.disposeSandbox();
+  }
+}
+
+function verifyInto(
+  fresh: Dispatch,
+  recorded: JournalEntry[],
+  divergences: Divergence[],
+): VerificationResult {
   recorded.forEach((entry, index) => {
-    if (entry.request.method === "taintSession") return; // taint rows are journaled effects, not re-driven calls
     const actual = fresh.handle(entry.request);
+    // A taintSession row must be re-driven so the fresh Dispatch reconstructs the taint state —
+    // otherwise taint-bearing responses (a runCode run's provenance, a memory-out read) diverge
+    // because the replayed session is clean where the recording was tainted (ADR-0010 + ADR-0020,
+    // finding). Its EFFECT applies above via handle(); we only skip diffing its OWN response,
+    // because the synthetic memory-out effect rows carry a `cause` the re-driven explicit route does
+    // not echo — a spurious divergence, not a real one. The taint it set is what later rows depend on.
+    if (entry.request.method === "taintSession") return;
     // A thinned row's recorded response was dropped by rotation and replaced with a
     // re-derivable placeholder ({outcome:"ok",value:null}); there is nothing recorded to diff
     // against, so re-drive it (to keep the request stream's effects in place for later rows) but

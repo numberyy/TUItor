@@ -3,7 +3,17 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DispatchResponse } from "@tuitor/schemas";
 import { Dispatch, type JournalEntry, openDb, playback, Registrar, verify } from "../src/index";
-import { HINTS, MCQ, REF, recordSampleSession, req } from "./helpers";
+import {
+  HINTS,
+  MCQ,
+  REF,
+  recordCodeSession,
+  recordGatedSession,
+  recordJudgeSession,
+  recordSampleSession,
+  recordWakePolicySession,
+  req,
+} from "./helpers";
 
 function mk() {
   const db = openDb(":memory:");
@@ -371,6 +381,153 @@ describe("Verification replay (the v0.1 integration suite, ADR-0010)", () => {
     if (!result.ok) {
       expect(result.divergences[0]?.callId).toBe(target?.request.callId);
     }
+  });
+
+  // The v0.2 gated-walkthrough fixture: a full gate-step session (mount → onto gate → Refused
+  // past gate → attempt → cross). Replay re-drives gate enforcement end-to-end (a feature isn't
+  // done until a recorded session exercises it in verification replay).
+  const GATE_FIXTURE = join(import.meta.dir, "fixtures", "gate-fix.json");
+  function loadGated(): JournalEntry[] {
+    return JSON.parse(readFileSync(GATE_FIXTURE, "utf8")) as JournalEntry[];
+  }
+
+  test("the checked-in gated fixture verifies against a fresh Dispatch", () => {
+    expect(verify(loadGated()).ok).toBe(true);
+  });
+
+  test("a freshly recorded gated session re-verifies (gate enforcement is replay-stable)", () => {
+    const { d } = mk();
+    recordGatedSession(d);
+    expect(verify(d.journal.read("gate-fix")).ok).toBe(true);
+  });
+
+  test("the recording captures the gate Refusal (advancing past an unattempted gate)", () => {
+    const entries = loadGated();
+    const refusals = entries.filter(
+      (e) => e.request.method === "advanceStep" && e.response.result.outcome === "refusal",
+    );
+    expect(refusals.length).toBe(1);
+    const r = refusals[0]?.response.result;
+    if (r?.outcome === "refusal") {
+      expect(r.refusal.refused).toBe("advanceGate");
+      expect(r.refusal.reason).toContain("gate-i1");
+    }
+  });
+
+  test("tampering the gated recording's final crossed step is caught by verify", () => {
+    const tampered = loadGated();
+    // The last advanceStep is the post-attempt crossing (ok, step 2). Flip its recorded step so
+    // a faithful re-drive diverges.
+    const target = [...tampered]
+      .reverse()
+      .find((e) => e.request.method === "advanceStep" && e.response.result.outcome === "ok");
+    if (target && target.response.result.outcome === "ok") {
+      target.response = {
+        ...target.response,
+        result: { outcome: "ok", value: { ...(target.response.result.value as object), step: 99 } },
+      };
+    }
+    expect(verify(tampered).ok).toBe(false);
+  });
+
+  // The v0.2 run_code + execution-grading fixture: a code session that runs code via run_code and
+  // grades predict-output attempts by execution. Replay re-drives the sandbox; the runs are
+  // deterministic under the injected seed, so the re-run is byte-identical (ADR-0010). A feature
+  // isn't done until a recorded session exercises it in verification replay.
+  const CODE_FIXTURE = join(import.meta.dir, "fixtures", "code-fix.json");
+  function loadCode(): JournalEntry[] {
+    return JSON.parse(readFileSync(CODE_FIXTURE, "utf8")) as JournalEntry[];
+  }
+
+  test("the checked-in code fixture verifies against a fresh Dispatch (sandbox replays deterministically)", () => {
+    expect(verify(loadCode()).ok).toBe(true);
+  });
+
+  test("a freshly recorded code session re-verifies (run_code + execution grading are replay-stable)", () => {
+    const { d } = mk();
+    recordCodeSession(d);
+    const ok = verify(d.journal.read("code-fix")).ok;
+    d.disposeSandbox();
+    expect(ok).toBe(true);
+  });
+
+  test("the recording captures a run_code call and both grade outcomes", () => {
+    const entries = loadCode();
+    expect(entries.some((e) => e.request.method === "runCode")).toBe(true);
+    const grades = entries.filter((e) => e.request.method === "gradeCodeAttempt");
+    expect(grades.length).toBe(2);
+    // The first prediction (42) is correct; the second (13) is wrong.
+    const verdicts = grades.map((e) =>
+      e.response.result.outcome === "ok"
+        ? (e.response.result.value as { correct: boolean }).correct
+        : null,
+    );
+    expect(verdicts).toEqual([true, false]);
+  });
+
+  // The v0.2 set_wake_policy fixture (step 4): a session that applies per-session wake overrides,
+  // records struggle, and re-clears the overrides. The wake-policy calls are journaled like any
+  // dispatch call, so verification replay re-drives them byte-identically over a fresh DB.
+  const WAKE_FIXTURE = join(import.meta.dir, "fixtures", "wake-fix.json");
+  function loadWake(): JournalEntry[] {
+    return JSON.parse(readFileSync(WAKE_FIXTURE, "utf8")) as JournalEntry[];
+  }
+
+  test("the checked-in wake-policy fixture verifies against a fresh Dispatch", () => {
+    expect(verify(loadWake()).ok).toBe(true);
+  });
+
+  test("a freshly recorded wake-policy session re-verifies (overrides are replay-stable)", () => {
+    const { d } = mk();
+    recordWakePolicySession(d);
+    expect(verify(d.journal.read("wake-fix")).ok).toBe(true);
+  });
+
+  test("the recording captures the wake-policy overrides and the unknown-kind Refusal", () => {
+    const entries = loadWake();
+    const calls = entries.filter((e) => e.request.method === "setWakePolicy");
+    // Three setWakePolicy calls: suppress, the unknown-kind (Refused), and the clear.
+    expect(calls.length).toBe(3);
+    const refused = calls.filter((e) => e.response.result.outcome === "refusal");
+    expect(refused.length).toBe(1);
+    if (refused[0]?.response.result.outcome === "refusal") {
+      expect(refused[0].response.result.refusal.refused).toBe("setWakePolicy");
+    }
+  });
+
+  // The v0.2 daemon-judge fixture (step 5): an explain-back session judged ONLINE — two judged Items
+  // enqueued via offline review, drained by the `judge` caller (one confident grade, one below-floor
+  // defer-to-learner with the learner's self-grade). The judge routes are journaled like any dispatch
+  // call (the verdicts are supplied directly, deterministically), so verification replay re-drives the
+  // whole drain byte-identically. A feature isn't done until a recorded session exercises it in replay.
+  const JUDGE_FIXTURE = join(import.meta.dir, "fixtures", "judge-fix.json");
+  function loadJudge(): JournalEntry[] {
+    return JSON.parse(readFileSync(JUDGE_FIXTURE, "utf8")) as JournalEntry[];
+  }
+
+  test("the checked-in judge fixture verifies against a fresh Dispatch", () => {
+    expect(verify(loadJudge()).ok).toBe(true);
+  });
+
+  test("a freshly recorded judge session re-verifies (the judge drain is replay-stable)", () => {
+    const { d } = mk();
+    recordJudgeSession(d);
+    expect(verify(d.journal.read("judge-fix")).ok).toBe(true);
+  });
+
+  test("the recording captures a confident grade and a below-floor defer", () => {
+    const entries = loadJudge();
+    const submits = entries.filter((e) => e.request.method === "judgeSubmit");
+    expect(submits.length).toBe(2);
+    const outcomes = submits.map((e) =>
+      e.response.result.outcome === "ok"
+        ? (e.response.result.value as { graded: boolean }).graded
+        : null,
+    );
+    // The first verdict graded (confident); the second deferred to the learner (below the floor).
+    expect(outcomes).toEqual([true, false]);
+    // The learner then self-graded the deferred row.
+    expect(entries.some((e) => e.request.method === "judgeSelfGrade")).toBe(true);
   });
 });
 

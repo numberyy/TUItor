@@ -1,7 +1,9 @@
 import type { Database } from "bun:sqlite";
 import {
   ArtifactRef,
+  AttemptContext,
   type Caller,
+  DifficultyEstimate,
   type Digest,
   type DispatchContext,
   type DispatchRequest,
@@ -14,22 +16,29 @@ import {
   type Item,
   ItemBody,
   Item as ItemSchema,
+  JudgeVerdict,
   MountArtifact,
   Placement,
   PROTOCOL_VERSION,
   type Provenance,
   RECAP_WANT,
   type Refusal,
+  RunRequest,
+  type RunResult,
   ScenePatch,
+  type SessionUsage,
+  SetWakePolicyParams,
   Signal,
   TaintCause,
+  UsageReport,
 } from "@tuitor/schemas";
 import { z } from "zod";
 import { Canvas } from "./canvas";
 import { Conductor } from "./conductor";
-import { EventDigest } from "./eventdigest";
+import { type DigestRecords, EventDigest } from "./eventdigest";
 import { Journal } from "./journal";
 import { type ItemProposal, Registrar, type Result } from "./registrar";
+import { Sandbox } from "./sandbox";
 import { Sessions } from "./sessions";
 
 // A Digest sink: where the EventDigest's wake-up Digests go. The server registers one per
@@ -51,7 +60,13 @@ export type DigestSink = (digest: Digest) => void;
 // byte-identically. The Registrar's own clock is wired to read the in-flight context, so a
 // single injected `nowMs` drives every timestamp a call writes.
 
-const KNOWN_CALLERS: ReadonlySet<Caller> = new Set(["renderer", "agent", "conductor", "mcp"]);
+const KNOWN_CALLERS: ReadonlySet<Caller> = new Set([
+  "renderer",
+  "agent",
+  "conductor",
+  "mcp",
+  "judge",
+]);
 
 // A route binds a method name to its param schema and a handler over the Registrar. A
 // route may declare a memory-out taint extractor (ADR-0020), so Dispatch propagates taint
@@ -64,7 +79,12 @@ const KNOWN_CALLERS: ReadonlySet<Caller> = new Set(["renderer", "agent", "conduc
 //     queue, a recap, a mounted Item, an exit ticket). The extractor looks the provenance up
 //     by id through the Registrar, so the propagation covers what the session consumed, not
 //     just what the response literally carries (finding).
-type RouteCtx = { reg: Registrar; canvas: Canvas; conductor: Conductor; sessions: Sessions };
+type RouteCtx = {
+  reg: Registrar;
+  canvas: Canvas;
+  conductor: Conductor;
+  sessions: Sessions;
+};
 type Route<P> = {
   params: z.ZodType<P>;
   handle: (ctx: RouteCtx, p: P, session: string) => Result<unknown>;
@@ -99,6 +119,11 @@ const ItemProposalSchema = z
     artifactRef: ArtifactRef,
     conceptLinks: z.array(z.string()),
     activityId: z.string(),
+    // Struggle-seeded curriculum metadata (v0.2; doc 8). Optional. The misconception refs are
+    // validated against the Track vocabulary in the propose handler (not the schema — the schema
+    // is pure shape, the vocabulary check needs the DB), refused with the mint alternative.
+    difficultyEstimate: DifficultyEstimate.optional(),
+    suggestedMisconceptions: z.array(z.string()).optional(),
   })
   .refine(
     // graderType binds body.format (plans/11 §4): refuse an incoherent pairing at the seam,
@@ -116,6 +141,41 @@ const TaintParams = z.object({ session: z.string(), cause: TaintCause });
 // push — daemon-instance state, not learner memory. The renderer emits these; the daemon
 // coalesces and pushes any produced Digests to the session's subscriber.
 const EmitEventParams = z.object({ event: Event });
+
+// gradeCodeAttempt params (v0.2 execution-checked grading; roadmap 02 exit criterion 2). The
+// learner's `response` is their predicted output (predict_output) or their edited source
+// (fix_this / fill_in_blank). The daemon runs the code in the sandbox and decides `correct` by
+// execution, never a model guess — the deterministic Grader's run-result mode (plans/08). The
+// outcome then rides the ordinary `attempted` Signal through the Registrar, so nobody bypasses it.
+const GradeCodeAttemptParams = z.object({
+  item: z.string(),
+  activity: z.string(),
+  response: z.string(),
+  hintsUsed: z.number().int().nonnegative(),
+  context: AttemptContext,
+});
+
+// Build the sandbox run for a code Item attempt: the source to execute, its language, and the
+// run's birth provenance. precomputeRun and gradeCodeAttempt share this so the run is constructed
+// once (no duplication, no drift between the precomputed run and the graded one).
+//
+// predict_output runs the read-only starter and grades on its stdout. fix_this / fill_in_blank
+// runs the learner's edited source, then evaluates the execution-check expression as the program's
+// FINAL value — read off run.value, never stdout. The intrinsics it needs (Boolean/String) are
+// captured into locals (__B/__S) at the very top, BEFORE the learner code runs, so a learner who
+// shadows globalThis.Boolean/String cannot forge the verdict (C2): the verdict is computed with
+// the pre-learner intrinsics and travels the value channel, which no learner statement can hijack.
+function buildCodeRun(
+  body: ItemBody & { format: "code_task" },
+  response: string,
+  provenance: Provenance,
+): { source: string; language: "js"; provenance: Provenance } {
+  if ((body.activity ?? "fix_this") === "predict_output") {
+    return { source: body.starter ?? "", language: "js", provenance };
+  }
+  const source = `const __B=Boolean,__S=String;\n${response}\n;(__B(${body.executionCheck}))`;
+  return { source, language: "js", provenance };
+}
 
 const provenanceOfItems = (value: unknown): Provenance[] =>
   Array.isArray(value)
@@ -207,7 +267,45 @@ const ROUTES = {
   }),
   propose: route({
     params: z.object({ proposal: ItemProposalSchema, session: z.string() }),
-    handle: ({ reg }, p) => reg.propose(p.proposal, p.session, false),
+    handle: ({ reg }, p) => {
+      // Struggle-seeded misconception refs must reference the Track's controlled vocabulary
+      // (plans/11 §5) — an existing tag, or one minted via mintMisconception. A free-form string
+      // is refused with the mint alternative, so the vocabulary never fragments (the same posture
+      // the Grader's misconception tags take). The Track comes from the proposal's first Concept
+      // link (Concepts are Track-scoped; an Item links ≥1, all in one Track).
+      const tags = p.proposal.suggestedMisconceptions ?? [];
+      if (tags.length > 0) {
+        const track = p.proposal.conceptLinks[0]
+          ? reg.trackOfConcept(p.proposal.conceptLinks[0])
+          : null;
+        if (!track) {
+          return refuseResult(
+            "propose",
+            "suggestedMisconceptions need a Track to validate against, but the proposal links no known Concept",
+            [
+              {
+                method: "upsertConcept",
+                description: "link the Item to a Concept in a Track first",
+              },
+            ],
+          );
+        }
+        const unknown = tags.filter((t) => !reg.misconceptionExists(track, t));
+        if (unknown.length > 0) {
+          return refuseResult(
+            "propose",
+            `unknown misconception tag(s) for track ${track}: ${unknown.join(", ")}; tags must reference the Track vocabulary, never free-form strings`,
+            [
+              {
+                method: "mintMisconception",
+                description: `mint ${unknown.join(", ")} on track ${track} first, or reference an existing tag`,
+              },
+            ],
+          );
+        }
+      }
+      return reg.propose(p.proposal, p.session, false);
+    },
   }),
   // The direct ratify call carries the full edited Item (doc 6 §1: ratify(item, edits?)).
   // This is the only path an `edited` verdict travels — the item_ratified Signal carries
@@ -219,7 +317,7 @@ const ROUTES = {
       verdict: z.enum(["kept", "edited", "dropped"]),
       edited: ItemSchema.optional(),
     }),
-    handle: ({ reg }, p) => {
+    handle: ({ reg }, p, session) => {
       if (p.verdict === "edited" && !p.edited) {
         return refuseResult(
           "ratify",
@@ -227,7 +325,7 @@ const ROUTES = {
           [{ method: "ratify", description: "supply the edited Item, or use the kept verdict" }],
         );
       }
-      return reg.ratify(p.item, p.verdict, p.edited);
+      return reg.ratify(p.item, p.verdict, p.edited, session);
     },
   }),
   schedule: route({
@@ -289,6 +387,18 @@ const ROUTES = {
     params: z.object({ concept: z.string(), nowMs: z.number().int().nonnegative().optional() }),
     handle: ({ reg }, p) => ok(reg.mastery(p.concept, p.nowMs)),
   }),
+  // Offloading-health metrics (v0.2; roadmap 02 §5, doc 8/D-9). `tuitor stats` reads this. Returns
+  // plain numbers + window metadata; no text-bearing record, so no taint seam. `track` scopes to one
+  // Track (null = all); the window is [windowFromMs (null = all time), nowMs (the injected clock)].
+  offloadingMetrics: route({
+    params: z.object({
+      track: z.string().nullish(),
+      windowFromMs: z.number().int().nonnegative().nullish(),
+      nowMs: z.number().int().nonnegative().optional(),
+    }),
+    handle: ({ reg }, p) =>
+      ok(reg.offloadingMetrics(p.nowMs, p.windowFromMs ?? null, p.track ?? null)),
+  }),
   // --- Canvas (doc 6 §2). The single mount door over the Artifact union. The taint check is
   // a *precondition of mount*, evaluated here before the Canvas ever sees the artifact
   // (CONTEXT: "Taint is checked at Dispatch, before any Tier logic runs"): a tainted session
@@ -318,6 +428,18 @@ const ROUTES = {
   patch: route({
     params: z.object({ handle: z.string(), patch: ScenePatch }),
     handle: ({ canvas }, p, session) => canvas.patch(session, p.handle, p.patch),
+  }),
+  // Advance (or rewind) a mounted Scene walkthrough, gate-enforced (ADR-0005 extended to Scenes;
+  // v0.2 gate steps). The daemon is authoritative over step position: the renderer's next/prev
+  // round-trips here. Backward is always permitted; a forward move that crosses a gate step whose
+  // linked Item has no attempt returns the Registrar's Refusal naming that Item. The Registrar's
+  // mayAdvanceGate is the gate rule — passed to the Canvas so the pedagogy check lives in one
+  // place and the Canvas stays pure mount mechanics. A gate may reference a proposed Item;
+  // mayAdvanceGate checks only the attempt, never ratification (ratification gates scheduling).
+  advanceStep: route({
+    params: z.object({ handle: z.string(), to: z.number().int().min(-1) }),
+    handle: ({ reg, canvas }, p, session) =>
+      canvas.advanceStep(session, p.handle, p.to, (item) => reg.mayAdvanceGate(item)),
   }),
   unmount: route({
     params: z.object({ handle: z.string() }),
@@ -393,6 +515,47 @@ const ROUTES = {
       return provenanceOfIds(reg, ticket?.items ?? []);
     },
   }),
+  // --- Judge (v0.2; prerequisites §3, plans/08). The daemon-side judge drains the Conductor's
+  // judge-deferred queue. The `judge`-caller child polls judgeNext, calls its model with the fixed
+  // rubric prompt, and submits a JudgeVerdict via judgeSubmit; the daemon grades through the
+  // Registrar (above the rubric's confidence floor) or defers to the learner self-grade with the
+  // judge's notes (below it). submitExplainBack enqueues a LIVE lesson explain-back onto the same
+  // queue; judgeDeferred is the renderer's read of pending defers (with notes) for the self-grade UI.
+  judgeNext: route({
+    params: z.object({}),
+    handle: ({ conductor }) => conductor.judgeNext(),
+  }),
+  judgeSubmit: route({
+    params: z.object({ id: z.number().int().nonnegative(), verdict: JudgeVerdict }),
+    handle: ({ conductor }, p) => conductor.judgeSubmit(p.id, p.verdict),
+  }),
+  // The learner self-grades a deferred-to-learner explain-back (the judge was below confidence): an
+  // ordinary self_asserted attempt, with the judge's rationale logged. The renderer drives this from
+  // the flashcard self-grade affordance, shown beside the judge's notes.
+  judgeSelfGrade: route({
+    params: z.object({
+      id: z.number().int().nonnegative(),
+      selfGrade: z.enum(["again", "hard", "good", "easy"]),
+    }),
+    handle: ({ conductor }, p) => conductor.judgeSelfGrade(p.id, p.selfGrade),
+  }),
+  // A live lesson explain-back: the renderer submits the learner's raw explanation; it enqueues for
+  // the judge (the same queue the offline review defers onto). No grade here — the judge grades it.
+  submitExplainBack: route({
+    params: z.object({ item: z.string(), response: z.string(), activity: z.string().optional() }),
+    handle: ({ conductor }, p, session) =>
+      conductor.enqueueJudge(p.item, session, p.response, p.activity),
+  }),
+  // The renderer's read of pending judge-deferred rows. Every row is text-bearing: the learner's
+  // `response` is born in the row's session (and the judge's `notes`, when present, share it), so a
+  // row born tainted propagates taint to the reading session from the moment it is enqueued — before
+  // any judge runs (ADR-0020). The taint is driven from the rows' own tainted+session_id columns,
+  // not the notes (null pre-defer), so a reader of a born-tainted-but-unjudged row is tainted too.
+  judgeDeferred: route({
+    params: z.object({}),
+    handle: ({ conductor }) => ok(conductor.judgeDeferred()),
+    taintConsumed: ({ conductor }) => conductor.deferredProvenance(),
+  }),
 } as const;
 
 function refuseResult(
@@ -413,10 +576,27 @@ export class Dispatch {
   private readonly sessions: Sessions;
   readonly journal: Journal;
   private now = 0;
+  // The injected randomness source for the in-flight call (ADR-0010): the run_code sandbox seeds
+  // its deterministic Date/Math.random from this, so a recorded run replays byte-identically.
+  // Falls back to nowMs when the context omits a seed — still deterministic on replay (the
+  // recorded request carries the same nowMs).
+  private seed = 0;
+  // The QuickJS sandbox (v0.2): brokers run_code and execution-checked grading off the main
+  // thread behind a WASM boundary. Lazily spawns its worker on first run.
+  private readonly sandbox = new Sandbox();
+  // The sandbox run precomputed for the in-flight call BEFORE the transaction opened (sandbox runs
+  // are not transactional). dispatch() consumes it for runCode / gradeCodeAttempt; undefined for
+  // every other method. Set once per handle() and cleared after the transaction.
+  private prerun: RunResult | undefined;
   // One EventDigest per session, created lazily on the first event. In-memory like the
   // Canvas's mount state — a session's wake economy is ephemeral; the durable record is the
   // Journal and the Registrar.
   private readonly digesters = new Map<string, EventDigest>();
+  // Per-session cumulative token/cost usage (v0.2 cost meter; prerequisites "cost meter"). In-memory
+  // like the EventDigest — a session's running cost is ephemeral session state, and the durable
+  // record is the journaled reportUsage calls (the cumulative is recomputable from them). The status
+  // bar reads the cumulative; reportUsage folds each turn's report in. Dropped at session close.
+  private readonly usage = new Map<string, SessionUsage>();
   // Where a session's Digests go. The server registers a sink when a client subscribes and
   // clears it when that client disconnects.
   private readonly sinks = new Map<string, DigestSink>();
@@ -487,6 +667,14 @@ export class Dispatch {
     }
     const req = parsed.data;
     this.now = req.context.nowMs;
+    this.seed = req.context.seed ?? req.context.nowMs;
+
+    // Sandbox runs happen BEFORE the DB transaction opens and are passed in (the freeze: sandbox
+    // runs are not transactional). A run can block for up to the cycle budget on a runaway, and it
+    // does no DB I/O, so holding the write lock across it would be pure contention for nothing. The
+    // precomputed result is stashed for dispatch() to consume; it is cleared after, so a non-sandbox
+    // call never sees a stale run.
+    this.prerun = this.precomputeRun(req);
 
     try {
       return this.db.transaction(() => {
@@ -517,6 +705,9 @@ export class Dispatch {
         });
       } catch {}
       return response;
+    } finally {
+      // Clear the precomputed run so the next (possibly non-sandbox) call never reads a stale one.
+      this.prerun = undefined;
     }
   }
 
@@ -547,6 +738,78 @@ export class Dispatch {
       this.ingestEvent(session, ep.data.event);
       return okResponse(req, { ingested: true });
     }
+    // setWakePolicy lives at Dispatch, not the Registrar: it tunes the session's EventDigest
+    // (daemon-instance state, not learner memory) with per-session overrides over the static wake
+    // table (prerequisites §2). An unknown EventKind in the override map fails the params parse —
+    // a Refusal, never a silent no-op. Session-scoped; cleared at session end.
+    if (req.method === "setWakePolicy") {
+      const wp = SetWakePolicyParams.safeParse(req.params);
+      if (!wp.success)
+        return refusalResponse(req, "setWakePolicy", `malformed params: ${wp.error.message}`);
+      const session = sessionOf(req);
+      if (session === null)
+        return refusalResponse(
+          req,
+          "setWakePolicy",
+          "a wake policy override must name its session",
+        );
+      this.setWakePolicy(session, wp.data.overrides);
+      return okResponse(req, { applied: Object.keys(wp.data.overrides).length });
+    }
+    // reportUsage lives at Dispatch, not the Registrar: the cost meter is daemon-instance state, not
+    // learner memory (prerequisites "cost meter"). The agent reports each turn's measured token/cost
+    // usage; Dispatch folds it into the session cumulative and returns the running total, which the
+    // status bar shows. Journaled automatically (a dispatch call), so the cumulative is recomputable
+    // from the journal. A report with no session has nothing to accumulate onto — refuse it.
+    if (req.method === "reportUsage") {
+      const up = UsageReport.safeParse(req.params);
+      if (!up.success)
+        return refusalResponse(req, "reportUsage", `malformed params: ${up.error.message}`);
+      const session = sessionOf(req);
+      if (session === null)
+        return refusalResponse(req, "reportUsage", "a usage report must name its session");
+      return okResponse(req, this.reportUsage(session, up.data));
+    }
+    // sessionUsage: the read side of the cost meter, the session cumulative for the status-bar meter.
+    // Daemon-instance state like reportUsage, so it is special-cased here, not a Registrar route. A
+    // sessionless request reads nothing meaningful — refuse it.
+    if (req.method === "sessionUsage") {
+      const session = sessionOf(req);
+      if (session === null)
+        return refusalResponse(req, "sessionUsage", "a usage read must name its session");
+      return okResponse(req, this.sessionUsage(session));
+    }
+    // runCode lives at Dispatch, not the Registrar: it brokers the QuickJS sandbox (a daemon
+    // resource, not learner memory). The run is deterministic under the injected seed, so a
+    // recorded run replays byte-identically. The result carries the calling session's provenance —
+    // run output is a text-bearing record (ADR-0020): a tainted session's run is marked, so reading
+    // it back out later propagates taint. A guest fault or limit hit is a structured RunResult
+    // ({ok:false}), never a Dispatch error — the degradation ladder lands on text.
+    if (req.method === "runCode") {
+      const rp = RunRequest.safeParse(req.params);
+      if (!rp.success)
+        return refusalResponse(req, "runCode", `malformed params: ${rp.error.message}`);
+      // The run was precomputed before the transaction (sandbox runs are not transactional);
+      // precomputeRun always produces it for a valid-params runCode call, so consume it. Its absence
+      // would mean precompute and dispatch disagree on what runs — a programming bug, surfaced as an
+      // internal error, never a silent re-run.
+      if (!this.prerun) throw new Error("runCode: no precomputed run");
+      return okResponse(req, this.prerun);
+    }
+    // gradeCodeAttempt: execution-checked grading (roadmap 02 exit criterion 2). The sandbox run
+    // decides correctness, then the result rides the ordinary `attempted` Signal through the
+    // Registrar — zero model involvement, and nobody bypasses the Registrar. The run happens BEFORE
+    // the Registrar's record transaction (sandbox runs are not transactional; the result is passed
+    // in), and is deterministic so verification replay re-runs it byte-identically.
+    if (req.method === "gradeCodeAttempt") {
+      const gp = GradeCodeAttemptParams.safeParse(req.params);
+      if (!gp.success)
+        return refusalResponse(req, "gradeCodeAttempt", `malformed params: ${gp.error.message}`);
+      const session = sessionOf(req);
+      if (session === null)
+        return refusalResponse(req, "gradeCodeAttempt", "a code attempt must name its session");
+      return this.gradeCodeAttempt(req, gp.data, session, this.prerun);
+    }
     const r = ROUTES[req.method as Method] as Route<unknown> | undefined;
     if (!r) {
       return refusalResponse(req, req.method, `unknown method ${req.method}`, [
@@ -576,7 +839,12 @@ export class Dispatch {
     let result: Result<unknown>;
     try {
       result = r.handle(
-        { reg: this.reg, canvas: this.canvas, conductor: this.conductor, sessions: this.sessions },
+        {
+          reg: this.reg,
+          canvas: this.canvas,
+          conductor: this.conductor,
+          sessions: this.sessions,
+        },
         p.data,
         session ?? "",
       );
@@ -591,6 +859,13 @@ export class Dispatch {
     // resumeTrack read is itself activity on the resumed Session, so it touches too; a closed
     // Session is left frozen (touchSession no-ops on it).
     if (session) this.reg.touchSession(session);
+    // A session's wake economy is ephemeral (in-memory EventDigest): when the session closes,
+    // drop its EventDigest so its per-session wake-policy overrides are cleared (prerequisites §2:
+    // overrides cleared at session end) and the lazy state does not leak across a session id reuse.
+    if (result.ok && req.method === "closeSession" && session) {
+      this.digesters.delete(session);
+      this.usage.delete(session);
+    }
     if (result.ok) {
       const ctx = {
         reg: this.reg,
@@ -674,17 +949,128 @@ export class Dispatch {
     return this.reg.sessionTainted(session);
   }
 
+  // Precompute the sandbox run for a sandbox-brokered method BEFORE the DB transaction opens, so the
+  // run (which can block on a runaway and does no DB I/O) never holds a write lock. Returns the
+  // RunResult dispatch() will consume, or undefined for a non-sandbox method or a request that can
+  // refuse before running (malformed params, a missing/non-code Item). Reads here are read-only.
+  private precomputeRun(req: DispatchRequest): RunResult | undefined {
+    const session = sessionOf(req);
+    if (req.method === "runCode") {
+      const rp = RunRequest.safeParse(req.params);
+      if (!rp.success) return undefined;
+      return this.runCode(rp.data.source, rp.data.language, session);
+    }
+    if (req.method === "gradeCodeAttempt") {
+      const gp = GradeCodeAttemptParams.safeParse(req.params);
+      if (!gp.success || session === null) return undefined;
+      const item = this.reg.itemState(gp.data.item);
+      if (item?.body.format !== "code_task") return undefined;
+      const built = buildCodeRun(item.body, gp.data.response, {
+        sessionId: session,
+        tainted: this.reg.sessionTainted(session),
+      });
+      return this.sandbox.run({ ...built, seed: this.seed });
+    }
+    return undefined;
+  }
+
+  // Run guest source in the QuickJS sandbox and stamp the result with the calling session's
+  // provenance. The seed is the in-flight context's (seed ?? nowMs), so the run is deterministic
+  // and replays byte-identically (ADR-0010). The run never throws — a guest fault, limit hit, or
+  // worker crash is a structured RunResult so Dispatch always returns ok with a result the renderer
+  // can display (the degradation ladder lands on text).
+  private runCode(source: string, language: "js" | "ts", session: string | null): RunResult {
+    const provenance: Provenance = {
+      sessionId: session ?? "",
+      tainted: session ? this.reg.sessionTainted(session) : false,
+    };
+    return this.sandbox.run({ source, language, seed: this.seed, provenance });
+  }
+
+  // Execution-checked grading (roadmap 02 exit criterion 2; plans/08 deterministic run-result
+  // mode). The sandbox ran BEFORE the transaction (precomputeRun); this consumes that result,
+  // decides correctness by execution, then records the attempt through the Registrar as an ordinary
+  // deterministic `attempted` Signal — the grade maps Good (correct, no hints) / Hard (correct,
+  // hints) / Again (wrong) in the Registrar, never here (gradeFromOutcome). For predict_output the
+  // learner's `response` is their predicted stdout, compared against the actual run of the read-only
+  // `starter`. For fix_this / fill_in_blank the `response` is the learner's edited source; the run
+  // evaluated the body's `executionCheck` as its FINAL value (with Boolean captured before the
+  // learner code, so a shadowed global cannot forge it), and the attempt is correct iff that value
+  // is "true". A non-code Item refuses. The run result rides back so the renderer can show the
+  // actual output beside the verdict.
+  private gradeCodeAttempt(
+    req: DispatchRequest,
+    p: {
+      item: string;
+      activity: string;
+      response: string;
+      hintsUsed: number;
+      context: AttemptContext;
+    },
+    session: string,
+    prerun: RunResult | undefined,
+  ): DispatchResponse {
+    const item = this.reg.itemState(p.item);
+    if (!item) return refusalResponse(req, "gradeCodeAttempt", `no such item ${p.item}`);
+    if (item.body.format !== "code_task") {
+      return refusalResponse(
+        req,
+        "gradeCodeAttempt",
+        `item ${p.item} is not a code task; execution grading applies only to code_task Items`,
+      );
+    }
+    const activity = item.body.activity ?? "fix_this";
+    // The run is guaranteed precomputed for a valid code Item (precomputeRun builds it from the same
+    // body). Its absence means the precompute path and this one disagree on what counts as runnable —
+    // a programming bug, not a learner outcome — so throw an internal error rather than silently
+    // re-deriving a run and masking the divergence.
+    if (!prerun) throw new Error(`gradeCodeAttempt: no precomputed run for code item ${p.item}`);
+    const run = prerun;
+    // predict_output: the learner's predicted stdout matches the actual stdout (trimmed — a trailing
+    // newline is not a wrong answer). fix_this / fill_in_blank: the execution-check's final VALUE is
+    // "true" (read off run.value, never stdout, so a console.log line cannot forge the verdict). A
+    // run error grades wrong rather than throwing (honest degradation — a broken exercise is not a
+    // pass).
+    const correct =
+      activity === "predict_output"
+        ? run.ok && run.output.trim() === p.response.trim()
+        : run.ok && run.value === "true";
+
+    const signal: Signal = {
+      kind: "attempted",
+      item: p.item,
+      activity: p.activity,
+      response: p.response,
+      outcome: { adapter: "deterministic", correct },
+      hintsUsed: p.hintsUsed,
+      context: p.context,
+    };
+    const recorded = this.reg.record(signal, session);
+    if (!recorded.ok)
+      return {
+        ...okResponse(req, null),
+        result: { outcome: "refusal", refusal: recorded.refusal },
+      };
+    return okResponse(req, { correct, run });
+  }
+
+  // Tear down the sandbox worker (daemon shutdown). Idempotent.
+  disposeSandbox(): void {
+    this.sandbox.dispose();
+  }
+
   // Feed one event into the session's EventDigest and push every produced Digest to the
   // session's sink (if any). The EventDigest is created lazily on first use. The wake economy
   // is deterministic under the injected clock: each event carries its own `atMs`, so a
   // recorded session's Digests recompose byte-identically on replay.
   private ingestEvent(session: string, event: Event): void {
-    let digester = this.digesters.get(session);
-    if (!digester) {
-      digester = new EventDigest(session);
-      this.digesters.set(session, digester);
-    }
-    const digests = digester.ingest(event);
+    // Events feed the wake economy ONLY — never authoritative state. A `step_advanced` event is
+    // the renderer's echo of a crossing that already happened through the advanceStep route; it
+    // must NOT move the Canvas's step here, or a renderer could cross a gate off-protocol by
+    // emitting an event instead of calling advanceStep. Pedagogy lives in the protocol (the
+    // gate-checked route), so this path coalesces the event and touches no mount state.
+    const digester = this.digesterFor(session);
+    const digests = digester.ingest(event, this.digestRecords(session));
     const sink = this.sinks.get(session);
     if (sink) {
       for (const d of digests) sink(d);
@@ -694,6 +1080,73 @@ export class Dispatch {
       queue.push(...digests);
       this.pending.set(session, queue);
     }
+  }
+
+  // The session's EventDigest, created lazily on first use. In-memory like the Canvas's mount
+  // state — a session's wake economy is ephemeral; the durable record is the Journal/Registrar.
+  private digesterFor(session: string): EventDigest {
+    let digester = this.digesters.get(session);
+    if (!digester) {
+      digester = new EventDigest(session);
+      this.digesters.set(session, digester);
+    }
+    return digester;
+  }
+
+  // The Registrar-derived records the EventDigest composes into a Digest (doc 6 §4): mastery
+  // deltas (placeholder, v0.1) plus the record-shaped struggle half (v0.2 — wrong-streaks, hint
+  // depth, immediate-reveal rate). Read-only and FSRS-untouching (doc 8): this just shapes the
+  // Digest the agent reads. Composed with the EventDigest's stream-shaped half into one picture.
+  private digestRecords(session: string): DigestRecords {
+    return { struggle: this.reg.struggleSnapshot(session) };
+  }
+
+  // Per-session wake-policy overrides (v0.2; prerequisites §2). Lives at Dispatch like emitEvent:
+  // it tunes the session's EventDigest, daemon-instance state, not learner memory. The overrides
+  // layer over the static table; the effective behavior is the table plus these. Journaled
+  // automatically (it is a dispatch call). Cleared at session end (clearWakeOverrides). An unknown
+  // EventKind in the map fails the SetWakePolicyParams parse upstream — a Refusal, never a silent
+  // no-op override.
+  private setWakePolicy(session: string, overrides: SetWakePolicyParams["overrides"]): void {
+    this.digesterFor(session).setOverrides(overrides);
+  }
+
+  // Fold one turn's measured usage into the session cumulative and return the running total (v0.2
+  // cost meter). costUsd accumulates only across reports that carried a cost — an all-token-no-cost
+  // session (the scripted adapter reports nothing; a future adapter might report tokens only) keeps
+  // costUsd undefined rather than a fabricated $0. The accumulator is in-memory; the durable record
+  // is the journaled reportUsage calls. Cleared at session close (no leak across a session id reuse).
+  private reportUsage(session: string, report: UsageReport): SessionUsage {
+    const prev = this.usage.get(session);
+    const inputTokens = (prev?.inputTokens ?? 0) + report.inputTokens;
+    const outputTokens = (prev?.outputTokens ?? 0) + report.outputTokens;
+    const costUsd =
+      report.costUsd !== undefined ? (prev?.costUsd ?? 0) + report.costUsd : prev?.costUsd; // no cost in this report: keep the prior cumulative (undefined if never any)
+    const next: SessionUsage = {
+      version: 1,
+      session,
+      inputTokens,
+      outputTokens,
+      totalTokens: inputTokens + outputTokens,
+      costUsd,
+    };
+    this.usage.set(session, next);
+    return next;
+  }
+
+  // The session's running usage, or a zeroed cumulative if none reported yet. The renderer reads this
+  // to render the status-bar meter; a session with no agent (review) simply shows zero.
+  sessionUsage(session: string): SessionUsage {
+    return (
+      this.usage.get(session) ?? {
+        version: 1,
+        session,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: undefined,
+      }
+    );
   }
 
   // A malformed envelope never became a valid Dispatch call, so it is not journaled: the
