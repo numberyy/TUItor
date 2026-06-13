@@ -489,15 +489,11 @@ describe("Mastery = coverage × retention (plans/11 §2)", () => {
 });
 
 describe("Taint provenance on text-bearing records (ADR-0020)", () => {
-  test("an item born in a tainted session carries that mark; a clean one does not", () => {
+  test("an item born in a tainted session carries that mark; one born in a clean session does not", () => {
     const clock = mkClock();
     const db = openDb(":memory:");
     const reg = new Registrar(db, clock);
-    reg.openTrack("trk", "Rust", "sess", true);
-    reg.openSession("sess", "trk", true);
-    reg.upsertConcept("c1", "Borrowing", "trk", [], "sess", true);
-    reg.openActivity("a1", "sess", "quiz");
-    const tainted: ItemProposal = {
+    const base: ItemProposal = {
       id: "dirty",
       graderType: "deterministic",
       prompt: "Which?",
@@ -507,8 +503,24 @@ describe("Taint provenance on text-bearing records (ADR-0020)", () => {
       conceptLinks: ["c1"],
       activityId: "a1",
     };
-    reg.propose(tainted, "sess", true);
-    reg.propose({ ...tainted, id: "clean" }, "sess", false);
+    // A tainted session authors "dirty".
+    reg.openTrack("trk", "Rust", "sess", true);
+    reg.openSession("sess", "trk", true);
+    reg.upsertConcept("c1", "Borrowing", "trk", [], "sess", true);
+    reg.openActivity("a1", "sess", "quiz");
+    reg.propose(base, "sess", true);
+    // A SEPARATE clean session authors "clean" — provenance follows the session, so this is the only
+    // way to get a clean Item (a tainted=false propose in a TAINTED session is still born tainted, the
+    // memory-out guarantee; that path is covered in taint.test.ts).
+    reg.openTrack("trk2", "Rust", "clean-sess", false);
+    reg.openSession("clean-sess", "trk2", false);
+    reg.upsertConcept("c2", "Borrowing", "trk2", [], "clean-sess", false);
+    reg.openActivity("a2", "clean-sess", "quiz");
+    reg.propose(
+      { ...base, id: "clean", conceptLinks: ["c2"], activityId: "a2" },
+      "clean-sess",
+      false,
+    );
 
     const dirty = reg.provenanceOf("dirty");
     expect(dirty?.tainted).toBe(true);

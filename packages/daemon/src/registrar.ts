@@ -516,7 +516,9 @@ export class Registrar {
            VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET label = excluded.label`,
         )
-        .run(id, track, label, session, tainted ? 1 : 0);
+        // Born tainted if asked OR the session is tainted, so a Concept authored from ingested
+        // material re-taints whoever loads it later (ADR-0020), like the propose/moment writes.
+        .run(id, track, label, session, tainted || this.sessionTainted(session) ? 1 : 0);
       this.db.query("DELETE FROM concept_edges WHERE concept_id = ?").run(id);
       for (const p of prereqs) {
         this.db.query("INSERT INTO concept_edges (concept_id, prereq_id) VALUES (?, ?)").run(id, p);
@@ -573,6 +575,12 @@ export class Registrar {
     // The Item's Episode is the Activity's (which is the session's Episode), so the anchor is a
     // real Episode the moment lives in.
     const episode = activity.episode_id ?? this.episodeOf(session);
+    // Born tainted if the AUTHOR asked OR the session is already tainted (e.g. ingested material), so
+    // the Item re-taints whoever loads it later (ADR-0020 memory-out) — through BOTH provenance paths:
+    // the row's tainted column (provenanceOf-by-id, e.g. recentStruggles) and the content's embedded
+    // provenance (provenanceOfItems, e.g. itemState/dueReviews). Without the session OR an Item
+    // authored from ingested untrusted material would be born "clean" and never propagate its taint.
+    const born = tainted || this.sessionTainted(session);
     return this.db.transaction(() => {
       // Insert with a provisional episodeAnchor (the Episode id), then re-stamp the stored
       // content with the moment id once the moment exists — the moment's item_id FK needs the
@@ -588,7 +596,7 @@ export class Registrar {
         artifactRef: proposal.artifactRef,
         conceptLinks: proposal.conceptLinks,
         episodeAnchor: episode ?? proposal.activityId,
-        provenance: { sessionId: session, tainted },
+        provenance: { sessionId: session, tainted: born },
         // Struggle-seeded curriculum metadata rides onto the stored Item (v0.2; doc 8). Pure
         // metadata — it never reaches the FSRS init in schedule(). Misconception refs were
         // validated against the Track vocabulary at the Dispatch propose seam.
@@ -607,7 +615,7 @@ export class Registrar {
           episode,
           JSON.stringify(provisional),
           session,
-          tainted ? 1 : 0,
+          born ? 1 : 0, // same provenance as the content's embedded tainted flag (see `born` above)
         );
       for (const c of provisional.conceptLinks) {
         this.db
@@ -802,7 +810,9 @@ export class Registrar {
              VALUES (?, ?, ?, 'untouched', 0, ?, ?)
              ON CONFLICT(track_id, concept_id) DO UPDATE SET position = excluded.position`,
           )
-          .run(track, c, i, session, tainted ? 1 : 0);
+          // Tainted if asked OR the session is tainted (ingested material), so the Syllabus entry
+          // re-taints a later reader (ADR-0020), consistent with the Item/Concept writes.
+          .run(track, c, i, session, tainted || this.sessionTainted(session) ? 1 : 0);
       });
     })();
   }
@@ -883,7 +893,9 @@ export class Registrar {
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(track_id, label) DO UPDATE SET description = excluded.description`,
       )
-      .run(track, label, description, session, tainted ? 1 : 0);
+      // Tainted if asked OR the session is tainted, so a misconception minted from ingested material
+      // re-taints a later reader (ADR-0020), consistent with the other text-bearing writes.
+      .run(track, label, description, session, tainted || this.sessionTainted(session) ? 1 : 0);
   }
 
   // --- record(signal): one transaction per Signal -----------------------------------

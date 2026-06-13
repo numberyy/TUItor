@@ -13,6 +13,7 @@ import { runLogin, runLoginFromCodex, runLogout, runWhoami } from "./auth";
 import { runBless } from "./bless";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
+import { buildLearnPlan } from "./ingestion";
 import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
 import { formatLibrary, formatStats } from "./stats";
@@ -131,15 +132,29 @@ export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
+  // Source ingestion (ADR-0023): if `topic` resolves to a readable local file, teach FROM it — the
+  // Track opens on the file's human label (not the path), and ingesting taints the session, capping
+  // the trust ladder at T2. A bare topic is unchanged (ingested:false → byte-identical old path).
+  const plan = buildLearnPlan(topic);
   const deps = liveDeps();
   const session = deps.sessionId();
   const conn = await connectOrSpawn(env);
   const caller = socketCaller(conn, session);
   // Override sessionId so the Caller's session matches the one learn opens (one sitting, one id).
-  await learn(caller, topic, { ...deps, sessionId: () => session });
-  // Seed the agent with the topic so a fresh lesson opens on it (the simpler honest path of design
-  // §4: an initial learner_message, immediate-wake, over carrying the topic on the session).
-  await runLiveSession(conn, session, `Teach me ${topic}`, { mode: screenModeFromEnv(env) });
+  await learn(caller, plan.label, { ...deps, sessionId: () => session });
+  if (plan.ingested) {
+    // Taint before the lesson opens: the material is untrusted content of unknown provenance, so
+    // the session runs no unreviewed T3 code (ADR-0020). Reuses the existing taintSession seam.
+    await caller.send(
+      "taintSession",
+      { session, cause: { origin: "ingestion", detail: `ingested ${plan.filename}` } },
+      deps.clock(),
+    );
+  }
+  // Seed the agent so a fresh lesson opens on the topic (or the inlined material) — the simpler
+  // honest path of design §4: an initial learner_message, immediate-wake. The material rides the
+  // conversation, not the frozen prefix, so the cache prefix is untouched.
+  await runLiveSession(conn, session, plan.seed, { mode: screenModeFromEnv(env) });
   disconnect(conn);
 }
 

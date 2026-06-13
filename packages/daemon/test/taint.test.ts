@@ -133,6 +133,47 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     expect(d.sessionTainted("B")).toBe(false);
   });
 
+  test("an Item authored with tainted=false in a TAINTED session is still born tainted → re-taints a later reader", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    reg.openTrack("t", "Rust", "A", false);
+    reg.openSession("A", "t", false);
+    // Session A is tainted by ingested material AFTER opening, before the agent authors anything.
+    d.handle(
+      req(
+        "taintSession",
+        { session: "A", cause: { origin: "ingestion", detail: "doc.md" } },
+        150,
+        "ti",
+        "A",
+      ),
+    );
+    reg.upsertConcept("c", "Borrow", "t", [], "A", false);
+    reg.openActivity("a", "A", "quiz");
+    // The agent authors the Item with the tainted PARAM false — but the session is tainted, so the
+    // row must be born tainted (the fix: row taint OR's in sessionTainted, like the moment write).
+    reg.propose(
+      {
+        id: "i",
+        graderType: "deterministic",
+        prompt: "Q",
+        body: MCQ,
+        hints: HINTS,
+        artifactRef: REF,
+        conceptLinks: ["c"],
+        activityId: "a",
+      },
+      "A",
+      false,
+    );
+    // A fresh clean session B loads the Item → it re-taints B (memory-out), because the Item carries
+    // the tainted provenance even though the author's explicit param was false (ADR-0020).
+    reg.openSession("B", "t", false);
+    expect(d.sessionTainted("B")).toBe(false);
+    d.handle(req("itemState", { item: "i" }, 200, "rb", "B"));
+    expect(d.sessionTainted("B")).toBe(true);
+  });
+
   test("a read returning a mix of clean and tainted-origin records still taints", () => {
     const { db, d } = mk();
     const reg = new Registrar(db, () => 100);
