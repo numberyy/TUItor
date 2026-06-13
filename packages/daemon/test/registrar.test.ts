@@ -608,6 +608,56 @@ describe("Subject tier groups Tracks and exposes sibling Concepts (v0.4; ADR-002
   });
 });
 
+describe("recentStruggles is the episodic-memory read on a returning Track (v0.4b; ADR-0018)", () => {
+  test("returns the Items recently graded again/hard, with the prompt, most recent first", () => {
+    const { reg, clock } = setup(); // track "trk", concept "c1", session "sess"
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1", { prompt: "Borrow or move?" });
+    proposeItem(reg, "i2", "a1", { prompt: "Drop order?" });
+    reg.record(attempt("i1", "a1", false), "sess"); // wrong -> again
+    clock.advance(1000);
+    reg.record(attempt("i2", "a1", true, 1), "sess"); // right with a hint -> hard
+
+    const s = reg.recentStruggles("trk");
+    expect(s.map((r) => r.item)).toEqual(["i2", "i1"]); // newest first
+    expect(s[0]).toMatchObject({ item: "i2", prompt: "Drop order?", grade: "hard" });
+    expect(s[1]).toMatchObject({ item: "i1", prompt: "Borrow or move?", grade: "again" });
+  });
+
+  test("good/easy grades are excluded — only struggles surface", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    reg.record(attempt("i1", "a1", true), "sess"); // right, no hint -> good
+    expect(reg.recentStruggles("trk")).toEqual([]);
+  });
+
+  test("de-dup keeps the latest grade per Item — one row, the most recent struggle grade", () => {
+    const { reg, clock } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    reg.record(attempt("i1", "a1", false), "sess"); // again
+    clock.advance(1000);
+    reg.record(attempt("i1", "a1", true, 1), "sess"); // later: hard (still a struggle, but the latest)
+    const s = reg.recentStruggles("trk");
+    expect(s).toHaveLength(1); // de-duped to one row, not one per attempt
+    expect(s[0]).toMatchObject({ item: "i1", grade: "hard", whenMs: 1_001_000 }); // the latest struggle
+  });
+
+  test("two struggles at the SAME clock tick get a deterministic total order (frozen-prefix stability)", () => {
+    const { reg } = setup();
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i_b", "a1", { prompt: "B?" });
+    proposeItem(reg, "i_a", "a1", { prompt: "A?" });
+    // Both wrong at the SAME tick (no clock.advance) → equal recorded_ms. The injected clock is not
+    // unique, so without the item_id tiebreaker the order is unspecified and this block of the frozen
+    // prefix could flip between reads (ADR-0011). The tiebreaker fixes it to item_id ASC.
+    reg.record(attempt("i_b", "a1", false), "sess");
+    reg.record(attempt("i_a", "a1", false), "sess");
+    expect(reg.recentStruggles("trk").map((r) => r.item)).toEqual(["i_a", "i_b"]);
+  });
+});
+
 describe("subjectOverview powers the home dashboard (v0.4; ADR-0022)", () => {
   test("groups Tracks under Subjects with concept count + mastery + due; ungrouped listed apart", () => {
     const { reg } = setup(); // track "trk" with concept "c1", session "sess"

@@ -169,6 +169,50 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     expect(d.sessionTainted("B")).toBe(true);
   });
 
+  test("a recentStruggles read of a tainted-origin struggle Item taints the resuming session (v0.4b)", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    // Tainted session A: a struggle Item born tainted, graded "again" (a wrong attempt).
+    reg.openTrack("t", "Rust", "A", false);
+    reg.openSession("A", "t", false);
+    reg.upsertConcept("c", "Borrow", "t", [], "A", false);
+    reg.openActivity("a", "A", "quiz");
+    reg.propose(
+      {
+        id: "dirty",
+        graderType: "deterministic",
+        prompt: "Which?",
+        body: MCQ,
+        hints: HINTS,
+        artifactRef: REF,
+        conceptLinks: ["c"],
+        activityId: "a",
+      },
+      "A",
+      true,
+    );
+    reg.record(
+      {
+        kind: "attempted",
+        item: "dirty",
+        activity: "a",
+        response: "x",
+        outcome: { adapter: "deterministic", correct: false },
+        hintsUsed: 0,
+        context: "lesson",
+      },
+      "A",
+    );
+    // Fresh session B opens clean, on the same Track.
+    reg.openSession("B", "t", false);
+    expect(d.sessionTainted("B")).toBe(false);
+    // B reads its recent struggles (the route resolves the Track from the session) — and is tainted
+    // by the tainted-origin struggle prompt it loads (ADR-0020 memory-out via the route's taintConsumed).
+    const r2 = d.handle(req("recentStruggles", { session: "B" }, 300, "rs", "B"));
+    expect(r2.result.outcome).toBe("ok");
+    expect(d.sessionTainted("B")).toBe(true);
+  });
+
   test("memory-out taint is itself sticky and idempotent across repeated reads", () => {
     const { db, d } = mk();
     const reg = new Registrar(db, () => 100);

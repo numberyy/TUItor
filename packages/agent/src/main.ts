@@ -141,6 +141,20 @@ export async function fetchProfileSnapshot(read: SnapshotReader, nowMs: number):
       for (const s of subjects) lines.push(`- ${s.label} (${s.id})`);
     }
   }
+  // The Items the learner recently struggled on in this Track (v0.4b; ADR-0018) — graded "again" or
+  // "hard", most recent first. The tutor opens by REVISITING one of these (a quick re-check) instead of
+  // re-teaching from zero. The agent client injects the session, so params stay empty. Read at session
+  // start and ordered by the daemon (recorded_ms DESC), so the block is byte-stable in the frozen prefix
+  // (ADR-0011). A refused read or no struggles omits the block — a degrade, never a failed session start.
+  const strugRes = await read("recentStruggles", {}, nowMs);
+  if (strugRes.result.outcome === "ok") {
+    const struggles = (strugRes.result.value as { struggles: { prompt: string; grade: string }[] })
+      .struggles;
+    if (struggles.length > 0) {
+      lines.push("Recently struggled (revisit these, don't re-teach from zero):");
+      for (const s of struggles) lines.push(`- ${s.prompt} (graded ${s.grade})`);
+    }
+  }
   return lines.join("\n");
 }
 

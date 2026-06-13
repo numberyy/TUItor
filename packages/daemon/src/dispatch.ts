@@ -582,6 +582,27 @@ const ROUTES = {
     params: z.object({ nowMs: z.number().int().nonnegative().optional() }),
     handle: ({ reg }, p) => ok(reg.subjectOverview(p.nowMs)),
   }),
+  // recentStruggles (v0.4b; ADR-0018): the episodic-memory read the tutor takes at a returning Track's
+  // open — the Items in this Track the learner recently got WRONG (again) or only barely right (hard),
+  // so it REVISITS instead of re-teaching from zero. Scoped to the session's Track; a sessionless or
+  // Review session (no Track) yields an empty list, never a crash. The struggle prompts are
+  // text-bearing learner-memory, so loading them propagates taint by Item id (ADR-0020) exactly like
+  // dueReviews/recentItems — a tainted-origin struggle taints the reading session before it reaches the
+  // tutor's frozen prefix.
+  recentStruggles: route({
+    params: z.object({ session: z.string() }),
+    handle: ({ reg }, p) => {
+      const track = reg.trackOfSession(p.session);
+      return ok({ struggles: track ? reg.recentStruggles(track) : [] });
+    },
+    taintConsumed: ({ reg }, value) => {
+      const v = value as { struggles?: { item: string }[] };
+      return provenanceOfIds(
+        reg,
+        (v.struggles ?? []).map((s) => s.item),
+      );
+    },
+  }),
   // Offloading-health metrics (v0.2; roadmap 02 §5, doc 8/D-9). `tuitor stats` reads this. Returns
   // plain numbers + window metadata; no text-bearing record, so no taint seam. `track` scopes to one
   // Track (null = all); the window is [windowFromMs (null = all time), nowMs (the injected clock)].

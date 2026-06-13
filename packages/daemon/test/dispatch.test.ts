@@ -631,3 +631,42 @@ describe("placeTrack surfaces a sibling Track's Concepts once two Tracks share a
     }
   });
 });
+
+describe("recentStruggles resolves the session's Track and returns its struggles (v0.4b; ADR-0018)", () => {
+  test("a wrong attempt surfaces as a struggle with the Item's prompt; a sessionless track returns empty", () => {
+    const { d, S } = seeded(); // session "s1", track "t", concept "c", proposed item "i" (prompt "Which?")
+    const ctx = (m: string, p: unknown, t: number, id: string) => d.handle(req(m, p, t, id, S));
+    const wrong = {
+      kind: "attempted",
+      item: "i",
+      activity: "a",
+      response: "b",
+      outcome: { adapter: "deterministic", correct: false },
+      hintsUsed: 0,
+      context: "lesson",
+    };
+    ctx("record", { signal: wrong, session: S }, 1005, "5");
+    const r = ctx("recentStruggles", { session: S }, 1006, "6");
+    expect(r.result.outcome).toBe("ok");
+    if (r.result.outcome === "ok") {
+      const struggles = (
+        r.result.value as {
+          struggles: { item: string; prompt: string; grade: string; whenMs: number }[];
+        }
+      ).struggles;
+      expect(struggles).toEqual([{ item: "i", prompt: "Which?", grade: "again", whenMs: 1005 }]);
+    }
+  });
+
+  test("a session with no Track returns an empty struggle list, never a crash", () => {
+    const { d } = mk();
+    const S = "noTrack";
+    // openSession requires a Track, so a session that names a Track but has no graded Items still
+    // resolves; a session never opened resolves to null Track -> empty. Use an unknown session id.
+    const r = d.handle(req("recentStruggles", { session: S }, 1000, "0", S));
+    expect(r.result.outcome).toBe("ok");
+    if (r.result.outcome === "ok") {
+      expect((r.result.value as { struggles: unknown[] }).struggles).toEqual([]);
+    }
+  });
+});

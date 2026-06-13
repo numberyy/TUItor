@@ -46,16 +46,19 @@ function item(id: string, concepts: string[]): unknown {
   };
 }
 
-// A reader stub: answers dueReviews with the given Items, mastery with a per-Concept number, and
-// `subjects` with the given Subject list (default empty → the snapshot omits the Subjects block).
+// A reader stub: answers dueReviews with the given Items, mastery with a per-Concept number,
+// `subjects` with the given Subject list (default empty → omits the Subjects block), and
+// `recentStruggles` with the given struggles (default empty → omits the struggle block).
 function reader(
   due: unknown[],
   mastery: Record<string, number | undefined>,
   subjects: { id: string; label: string }[] = [],
+  struggles: { item: string; prompt: string; grade: string }[] = [],
 ): SnapshotReader {
   return async (method, params) => {
     if (method === "dueReviews") return ok(due);
     if (method === "subjects") return ok({ subjects });
+    if (method === "recentStruggles") return ok({ struggles });
     if (method === "mastery") {
       const c = params.concept as string;
       if (!(c in mastery)) return refusal();
@@ -109,6 +112,28 @@ describe("fetchProfileSnapshot", () => {
   test("no Subjects yet → the snapshot omits the Subjects block entirely", async () => {
     const due = [item("i1", ["c1"])];
     const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, []), 0);
+    expect(snap).toBe("1 review(s) due\nc1: mastery 0.60");
+  });
+
+  test("lists what the learner recently struggled with (v0.4b; ADR-0018), byte-stable", async () => {
+    const due = [item("i1", ["c1"])];
+    const struggles = [
+      { item: "i1", prompt: "Borrow or move?", grade: "again" },
+      { item: "i2", prompt: "Drop order?", grade: "hard" },
+    ];
+    const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, [], struggles), 0);
+    expect(snap).toBe(
+      "1 review(s) due\nc1: mastery 0.60\n" +
+        "Recently struggled (revisit these, don't re-teach from zero):\n" +
+        "- Borrow or move? (graded again)\n- Drop order? (graded hard)",
+    );
+    // The struggle block is part of the frozen prefix, so it must be byte-stable across reads.
+    expect(snap).toBe(await fetchProfileSnapshot(reader(due, { c1: 0.6 }, [], struggles), 42));
+  });
+
+  test("no recent struggles → the snapshot omits the struggle block entirely", async () => {
+    const due = [item("i1", ["c1"])];
+    const snap = await fetchProfileSnapshot(reader(due, { c1: 0.6 }, [], []), 0);
     expect(snap).toBe("1 review(s) due\nc1: mastery 0.60");
   });
 });

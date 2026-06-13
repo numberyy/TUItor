@@ -34,6 +34,9 @@ How to teach:
   taught in this Subject (their Concepts + mastery); plan against it — reuse what the learner already
   knows, do NOT re-teach it, and resurface decaying old Concepts to test. This is how you know them
   across topics over time. (Skip placeTrack when the Track is already placed — the digest will tell you.)
+- If your profile lists things the learner recently struggled with, you already know them — open by
+  revisiting ONE (a quick re-check, a flashcard), not a cold re-introduction. Don't re-teach from zero
+  what they only half-missed; pick up where they slipped.
 - Lead with a mounted activity, never a bare greeting — the learner should see and do something at
   once. Teach one small thing, then check it: prefer a quiz or flashcard they attempt over an
   explanation they only read (retrieval beats re-reading).

@@ -221,6 +221,56 @@ export class Registrar {
     };
   }
 
+  // --- Episodic memory (v0.4b; ADR-0018) -------------------------------------------------------
+
+  // The Items in a Track the learner recently struggled on — graded "again" (wrong) or "hard"
+  // (right, but with hints) — most recent first, de-duped to the latest grade per Item. The tutor
+  // reads this at a returning Track's open so it REVISITS what went wrong instead of re-teaching
+  // from zero (ADR-0018: hand-rolled local retrieval over the GradeReport log the Registrar already
+  // owns — no embedding egress; sqlite-vec population stays future work). Items are Track-scoped
+  // through their Concepts (item_concepts -> concepts.track_id). GROUP BY item_id with MAX(recorded_ms)
+  // collapses an Item's grade history to its latest report; SQLite carries that row's fsrs_grade.
+  // The prompt comes off the stored Item content; an unparseable row degrades to the item id rather
+  // than throwing (a returning learner's open never crashes on a corrupt record).
+  recentStruggles(
+    track: string,
+    limit = 3,
+  ): { item: string; prompt: string; grade: string; whenMs: number }[] {
+    const rows = this.db
+      .query<{ item_id: string; recorded_ms: number; fsrs_grade: string }, [string, number]>(
+        `SELECT gr.item_id, MAX(gr.recorded_ms) AS recorded_ms, gr.fsrs_grade
+         FROM grade_reports gr
+         JOIN item_concepts ic ON ic.item_id = gr.item_id
+         JOIN concepts c ON c.id = ic.concept_id
+         WHERE c.track_id = ? AND gr.fsrs_grade IN ('again', 'hard')
+         GROUP BY gr.item_id
+         -- item_id breaks a recorded_ms tie (the injected clock is not unique) so the order is total
+         -- and this block of the FROZEN prefix stays byte-stable across reads (ADR-0011), matching the
+         -- tiebreaker every sibling deterministic query carries (listSubjects, recentItems).
+         ORDER BY recorded_ms DESC, gr.item_id ASC LIMIT ?`,
+      )
+      .all(track, limit);
+    return rows.map((r) => ({
+      item: r.item_id,
+      prompt: this.promptOf(r.item_id),
+      grade: r.fsrs_grade,
+      whenMs: r.recorded_ms,
+    }));
+  }
+
+  // The prompt text of an Item by id, read off its stored content (the Item JSON's `prompt`).
+  // Degrades to the item id when the row is missing or its content does not parse — episodic
+  // retrieval surfaces something useful rather than throwing on a corrupt record.
+  private promptOf(item: string): string {
+    const row = this.itemRow(item);
+    if (!row) return item;
+    try {
+      return (JSON.parse(row.content) as { prompt?: string }).prompt ?? item;
+    } catch {
+      return item;
+    }
+  }
+
   // Opening a Session also opens its Episode (CONTEXT: a Session maps to one Episode). The
   // Episode is the durable diary moments anchor to; its id is derived from the session so the
   // 1:1 is structural. Both rows write together so a Session always has its Episode.
