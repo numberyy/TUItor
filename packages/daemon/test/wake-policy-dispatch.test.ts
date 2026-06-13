@@ -274,4 +274,50 @@ describe("struggle composition flows into pushed Digests", () => {
       .filter((s) => s.startsWith("quiz i answered"));
     expect(answered).toEqual(["quiz i answered incorrectly"]);
   });
+
+  test("a self-asserted answer (flashcard/short-answer self-grade) also wakes the agent", () => {
+    const d = new Dispatch(openDb(":memory:"));
+    const call = setupSession(d);
+    call(
+      "propose",
+      {
+        proposal: {
+          id: "i",
+          graderType: "deterministic",
+          prompt: "Which?",
+          body: MCQ,
+          hints: HINTS,
+          artifactRef: REF,
+          conceptLinks: ["c1"],
+          activityId: "a1",
+        },
+        session: "s",
+      },
+      2000,
+    );
+    const selfGraded = (selfGrade: "again" | "good") => ({
+      kind: "attempted" as const,
+      item: "i",
+      activity: "a1",
+      response: "recalled it",
+      outcome: { adapter: "self_asserted" as const, selfGrade },
+      hintsUsed: 0,
+      context: "lesson" as const,
+    });
+    const got: Digest[] = [];
+    d.subscribe("s", (dg) => got.push(dg));
+    // A flashcard self-grade is the ONLY way to grade a flashcard — it must wake the agent too.
+    // "again" maps to a struggle (incorrect); "good"/"easy" would map to correct.
+    call("record", { signal: selfGraded("again"), session: "s" }, 2200, "renderer");
+    call(
+      "emitEvent",
+      { event: { kind: "learner_message", atMs: 3000, text: "next" } },
+      3000,
+      "renderer",
+    );
+    const answered = got
+      .flatMap((dg) => dg.summaries)
+      .filter((s) => s.startsWith("quiz i answered"));
+    expect(answered).toEqual(["quiz i answered incorrectly"]);
+  });
 });

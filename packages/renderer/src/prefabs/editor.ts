@@ -97,6 +97,7 @@ class EditorRenderable extends BoxRenderable {
       paddingLeft: 1,
       paddingRight: 1,
       focusable: true,
+      focusedBorderColor: theme.accent,
     });
 
     this.add(

@@ -392,13 +392,11 @@ const ROUTES = {
     handle: ({ reg }, p) => ok(reg.closeSession(p.session)),
   }),
   openActivity: route({
-    params: z.object({
-      id: z.string(),
-      session: z.string(),
-      kind: z.string(),
-      episode: z.string().optional(),
-    }),
-    handle: ({ reg }, p) => reg.openActivity(p.id, p.session, p.kind, p.episode),
+    // No `episode`: the Activity always belongs to the session's own Episode (the Registrar defaults
+    // it). A caller-supplied episode id could name a non-existent Episode and surface a raw FK error
+    // instead of a clean Refusal, and no shipped caller sets one — so it is not accepted at the seam.
+    params: z.object({ id: z.string(), session: z.string(), kind: z.string() }),
+    handle: ({ reg }, p) => reg.openActivity(p.id, p.session, p.kind),
   }),
   closeActivity: route({
     params: z.object({ id: z.string() }),
@@ -1575,24 +1573,11 @@ export class Dispatch {
           if (sink) this.pendingPushes.push(() => sink(op));
         }
       }
-      // A deterministic-graded attempt the LEARNER just made (a renderer-caller record from an
-      // interactive quiz/flashcard prefab) is answered the instant it lands, so emit a quiz_answered
-      // event: the agent wakes (coalesced) on the learner's answer instead of only on a typed message
-      // or the idle tick. Without this the `record` only updated memory and the quiz_answered wake
-      // economy had no producer (the agent never learned the learner responded). Gated to the renderer
-      // caller so the agent's OWN records (it has a `record` tool) never wake it in a loop. A judge-
-      // graded attempt defers correctness, so it emits nothing here (its grade rides grade-on-reconnect).
-      // Staged like emitEvent — the digest push flushes only after the transaction commits.
-      if (req.method === "record" && session && req.caller === "renderer") {
-        const sig = (p.data as { signal: Signal }).signal;
-        if (sig.kind === "attempted" && sig.outcome.adapter === "deterministic") {
-          this.ingestEvent(session, {
-            kind: "quiz_answered",
-            atMs: this.now,
-            item: sig.item,
-            correct: sig.outcome.correct,
-          });
-        }
+      // A learner's just-made answer wakes the agent (emitAnswerWake — quiz/flashcard/short-answer),
+      // so it learns of the response instead of waiting for a typed message or the idle tick. The
+      // code-task path (gradeCodeAttempt) emits the same way from its own branch.
+      if (req.method === "record" && session) {
+        this.emitAnswerWake(session, req.caller, (p.data as { signal: Signal }).signal);
       }
     }
     return result.ok
@@ -1697,6 +1682,28 @@ export class Dispatch {
   // hints) / Again (wrong) in the Registrar, never here (gradeFromOutcome). For predict_output the
   // learner's `response` is their predicted stdout, compared against the actual run of the read-only
   // `starter`. For fix_this / fill_in_blank the `response` is the learner's edited source; the run
+  // Wake the agent on a learner's just-made answer (the quiz_answered wake economy). Every interactive
+  // grading surface routes here so the agent learns of the answer the same way regardless of path: a
+  // deterministic attempt (MCQ, code task) carries its own correctness; a self-asserted self-grade
+  // (flashcard, short-answer) maps good|easy → correct and again|hard → struggled; a judged attempt
+  // defers correctness (it rides grade-on-reconnect), so it emits nothing. Renderer-caller only — the
+  // agent's OWN records never wake it. The event coalesces per the wake policy and flushes post-commit.
+  private emitAnswerWake(session: string, caller: string, signal: Signal): void {
+    if (caller !== "renderer" || signal.kind !== "attempted") return;
+    const o = signal.outcome;
+    let correct: boolean;
+    if (o.adapter === "deterministic") correct = o.correct;
+    else if (o.adapter === "self_asserted")
+      correct = o.selfGrade === "good" || o.selfGrade === "easy";
+    else return; // judged: correctness is deferred to grade-on-reconnect
+    this.ingestEvent(session, {
+      kind: "quiz_answered",
+      atMs: this.now,
+      item: signal.item,
+      correct,
+    });
+  }
+
   // evaluated the body's `executionCheck` as its FINAL value (with Boolean captured before the
   // learner code, so a shadowed global cannot forge it), and the attempt is correct iff that value
   // is "true". A non-code Item refuses. The run result rides back so the renderer can show the
@@ -1754,6 +1761,9 @@ export class Dispatch {
         ...okResponse(req, null),
         result: { outcome: "refusal", refusal: recorded.refusal },
       };
+    // Same wake as a prefab quiz: a learner who just finished a code exercise wakes the agent
+    // (the generic record post-block this path returns before never runs for gradeCodeAttempt).
+    this.emitAnswerWake(session, req.caller, signal);
     return okResponse(req, { correct, run });
   }
 

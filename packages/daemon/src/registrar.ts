@@ -212,12 +212,18 @@ export class Registrar {
         due: this.dueReviews(nowMs, t.id).length,
       };
     };
+    const subjects = this.listSubjects();
+    const claimed = new Set(subjects.map((s) => s.id));
     return {
-      subjects: this.listSubjects().map((s) => ({
+      subjects: subjects.map((s) => ({
         ...s,
         tracks: tracks.filter((t) => t.subject_id === s.id).map(summarize),
       })),
-      ungrouped: tracks.filter((t) => t.subject_id === null).map(summarize),
+      // Every Track NOT claimed by a listed Subject — null subject_id, or a dangling one whose Subject
+      // is gone — so the bucketing is total and a Track can never vanish from the home dashboard.
+      ungrouped: tracks
+        .filter((t) => t.subject_id === null || !claimed.has(t.subject_id))
+        .map(summarize),
     };
   }
 

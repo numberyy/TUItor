@@ -76,6 +76,7 @@ class FlashcardRenderable extends BoxRenderable {
       paddingLeft: 1,
       paddingRight: 1,
       focusable: true,
+      focusedBorderColor: theme.accent,
     });
     this.faceLine = new TextRenderable(ctx, { wrapMode: "word", content: this.renderFace() });
     this.add(this.faceLine);

@@ -286,8 +286,9 @@ export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentS
     noTools: "builtin",
     excludeTools: PI_CODING_TOOLS,
     customTools: buildTutoringToolDefs(deps.emit),
-    // Reasoning effort (the Codex tutor defaults to "high", config.ts). pi clamps it to the model's
-    // supported thinking levels and maps it to the provider's reasoning-effort param; omitted →
+    // Reasoning effort (the Codex tutor defaults to "low" for fast turns, config.ts; raise via
+    // TUITOR_AGENT_REASONING_EFFORT). pi clamps it to the model's supported thinking levels and maps
+    // it to the provider's reasoning-effort param; omitted →
     // pi uses the model's own default. The faux test model ignores it.
     ...(deps.config.reasoningEffort ? { thinkingLevel: deps.config.reasoningEffort } : {}),
     authStorage,

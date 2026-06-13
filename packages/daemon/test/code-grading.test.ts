@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import type { ItemBody } from "@tuitor/schemas";
+import type { Digest, ItemBody } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
 import { HINTS, PREDICT_BODY, REF, req } from "./helpers";
 
@@ -67,6 +67,38 @@ test("a wrong prediction grades wrong by execution", () => {
   const { call } = seededCode();
   const res = grade(call, "13");
   expect(res.result.value?.correct).toBe(false);
+});
+
+test("a LEARNER-submitted code attempt (renderer caller) wakes the agent, like a prefab quiz", () => {
+  const { d, S } = seededCode();
+  const got: Digest[] = [];
+  d.subscribe(S, (dg) => got.push(dg));
+  // The learner (renderer) finishes a code exercise correctly → a coalesced quiz_answered, the same
+  // wake a prefab MCQ produces (the gradeCodeAttempt path used to bypass it entirely).
+  d.handle(
+    req(
+      "gradeCodeAttempt",
+      { item: "ci", activity: "a", response: "42", hintsUsed: 0, context: "lesson" },
+      5000,
+      `${S}-g`,
+      S,
+      "renderer",
+    ),
+  );
+  d.handle(
+    req(
+      "emitEvent",
+      { event: { kind: "learner_message", atMs: 6000, text: "next" } },
+      6000,
+      `${S}-m`,
+      S,
+      "renderer",
+    ),
+  );
+  const answered = got
+    .flatMap((dg) => dg.summaries)
+    .filter((s) => s.startsWith("quiz ci answered"));
+  expect(answered).toEqual(["quiz ci answered correctly"]);
 });
 
 test("prediction comparison trims whitespace (trailing newline is not a wrong answer)", () => {

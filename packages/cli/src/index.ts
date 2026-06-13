@@ -114,6 +114,9 @@ async function runLiveSession(
   });
   const live = await startLiveSession(conn, session, deps);
   if (seed !== undefined) {
+    // Echo the opening "Teach me <topic>" into the transcript too — it is emitted straight over the
+    // socket (not through the footer), so without this the very first turn is one-sided.
+    live.shell.echoLearnerMessage(seed);
     await live.client.call({
       method: "emitEvent",
       params: { event: { kind: "learner_message", atMs: (deps.clock ?? Date.now)(), text: seed } },
@@ -164,34 +167,43 @@ export async function runHome(
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
-  const res = await call(conn, {
-    protocolVersion: PROTOCOL_VERSION,
-    callId: "home",
-    caller: "renderer",
-    method: "subjectOverview",
-    params: { nowMs: Date.now() },
-    context: { nowMs: Date.now() },
-  });
-  if (res.result.outcome !== "ok") {
-    process.stderr.write(
-      `home unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
-    );
+  try {
+    const res = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "home",
+      caller: "renderer",
+      method: "subjectOverview",
+      params: { nowMs: Date.now() },
+      context: { nowMs: Date.now() },
+    });
+    if (res.result.outcome !== "ok") {
+      process.stderr.write(
+        `home unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
+      );
+      return;
+    }
+    const overview = res.result.value as DashOverview;
+    const hasTracks =
+      overview.subjects.some((s) => s.tracks.length > 0) || overview.ungrouped.length > 0;
+    if (!hasTracks) {
+      process.stdout.write('Nothing yet — run  tuitor learn "<topic>"  to start.\n');
+      return;
+    }
+    // The dashboard renderer is fully destroyed (even if the picker throws) before the live Session
+    // opens its own — one renderer owns the terminal at a time.
+    const renderer = await createCliRenderer({ exitOnCtrlC: false });
+    let track: string | undefined;
+    try {
+      track = await runDashboard(renderer, overview);
+    } finally {
+      renderer.destroy();
+    }
+    if (track !== undefined) await resumeTrackLive(conn, env, track);
+  } catch (e) {
+    process.stderr.write(`couldn't open home: ${(e as Error).message}\n`);
+  } finally {
     disconnect(conn);
-    return;
   }
-  const overview = res.result.value as DashOverview;
-  const hasTracks =
-    overview.subjects.some((s) => s.tracks.length > 0) || overview.ungrouped.length > 0;
-  if (!hasTracks) {
-    process.stdout.write('Nothing yet — run  tuitor learn "<topic>"  to start.\n');
-    disconnect(conn);
-    return;
-  }
-  const renderer = await createCliRenderer({ exitOnCtrlC: false });
-  const track = await runDashboard(renderer, overview);
-  renderer.destroy();
-  if (track !== undefined) await resumeTrackLive(conn, env, track);
-  disconnect(conn);
 }
 
 export async function runResume(
@@ -200,8 +212,13 @@ export async function runResume(
   const conn = await connectOrSpawn(env);
   // `tuitor resume` re-enters the most recently active Track directly (the dashboard is bare `tuitor`).
   const track = env.TUITOR_RESUME_TRACK ?? "track:default";
-  await resumeTrackLive(conn, env, track);
-  disconnect(conn);
+  try {
+    await resumeTrackLive(conn, env, track);
+  } catch (e) {
+    process.stderr.write(`couldn't resume ${track}: ${(e as Error).message}\n`);
+  } finally {
+    disconnect(conn);
+  }
 }
 
 // `tuitor stats`: the offloading-health dashboard (v0.2; roadmap 02 §5, doc 8/D-9). One Dispatch

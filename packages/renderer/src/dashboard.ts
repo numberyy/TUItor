@@ -146,9 +146,13 @@ export function runDashboard(
   renderer.screenMode = "alternate-screen";
   return new Promise((resolve) => {
     let done = false;
+    const onCtrlC = (k: KeyEvent): void => {
+      if (k.ctrl && k.name === "c") finish(undefined);
+    };
     const finish = (track: string | undefined): void => {
       if (done) return;
       done = true;
+      renderer.keyInput.off("keypress", onCtrlC); // the listener's lifetime matches the dashboard's
       renderer.root.remove(dash.id);
       dash.destroyRecursively();
       resolve(track);
@@ -161,8 +165,6 @@ export function runDashboard(
     );
     renderer.root.add(dash);
     dash.focus();
-    renderer.keyInput.on("keypress", (k: KeyEvent) => {
-      if (k.ctrl && k.name === "c") finish(undefined);
-    });
+    renderer.keyInput.on("keypress", onCtrlC);
   });
 }
