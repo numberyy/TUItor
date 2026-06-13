@@ -375,12 +375,29 @@ export async function runResume(
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
-  // `tuitor resume` re-enters the most recently active Track directly (the dashboard is bare `tuitor`).
-  const track = env.TUITOR_RESUME_TRACK ?? "track:default";
   try {
+    // Resolve the Track to re-enter: an explicit override, else the most recently started Track from the
+    // overview (the same resolution `tuitor model` uses). NOT a hardcoded "track:default" — that never
+    // matched a real learner's Track, so bare `tuitor resume` always refused.
+    let track = env.TUITOR_RESUME_TRACK;
+    if (track === undefined) {
+      const ov = await call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: "resume-home",
+        caller: "renderer",
+        method: "subjectOverview",
+        params: { nowMs: Date.now() },
+        context: { nowMs: Date.now() },
+      });
+      if (ov.result.outcome === "ok") track = mostRecentTrack(ov.result.value as DashOverview);
+    }
+    if (track === undefined) {
+      process.stdout.write('Nothing to resume yet — run  tuitor learn "<topic>"  to start.\n');
+      return;
+    }
     await resumeTrackLive(conn, env, track);
   } catch (e) {
-    process.stderr.write(`couldn't resume ${track}: ${(e as Error).message}\n`);
+    process.stderr.write(`couldn't resume: ${(e as Error).message}\n`);
   } finally {
     disconnect(conn);
   }
