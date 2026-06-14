@@ -443,6 +443,46 @@ export class Registrar {
     return rows.map((r) => this.rowToItem(r));
   }
 
+  // Every SCHEDULED, FSRS-backed Item for the Anki export bridge (v0.4 ecosystem bridge), plus the
+  // Concept-id -> label map the CLI needs to build Anki tags. Reuses recentItems' query shape but
+  // UNBOUNDED (an export is the whole schedule, not a recap window): `track` scopes to one Track
+  // through item_concepts -> concepts.track_id (DISTINCT — an Item links >=1 Concept), omitted it
+  // spans every Track. The export read returns Items + labels only; ALL front/back/tag derivation
+  // and the skip-and-count of code_task/explain_back live in the CLI (presentation), never here.
+  //
+  // HONESTY NOTE (ADR-0020): this returns Item prompts/bodies and Concept LABELS — text-bearing
+  // learner memory — but it is an EXPORT/DISPLAY read: the CLI consumes it to write a LOCAL file the
+  // learner asked for, and it is NEVER loaded into an agent session (no session in the request), so
+  // ADR-0020 memory-out propagation does not apply (mirrors subjectOverview/conceptGraph — no taint
+  // seam). If this were ever fed into a session, the route would need a taintConsumed over the Item
+  // ids (provenanceOf) and Concept ids (provenanceOfConcept).
+  exportItems(track?: string): { items: Item[]; labels: Record<string, string> } {
+    const rows = track
+      ? this.db
+          .query<ItemRow, [string]>(
+            `SELECT DISTINCT i.* FROM items i
+             JOIN item_concepts ic ON ic.item_id = i.id
+             JOIN concepts c ON c.id = ic.concept_id
+             WHERE c.track_id = ? AND i.status = 'scheduled' AND i.fsrs IS NOT NULL
+             ORDER BY i.rowid`,
+          )
+          .all(track)
+      : this.db
+          .query<ItemRow, []>(
+            "SELECT * FROM items WHERE status = 'scheduled' AND fsrs IS NOT NULL ORDER BY rowid",
+          )
+          .all();
+    const items = rows.map((r) => this.rowToItem(r));
+    const labels: Record<string, string> = {};
+    for (const id of new Set(items.flatMap((i) => i.conceptLinks))) {
+      const label = this.db
+        .query<{ label: string }, [string]>("SELECT label FROM concepts WHERE id = ?")
+        .get(id)?.label;
+      if (label !== undefined) labels[id] = label;
+    }
+    return { items, labels };
+  }
+
   // Session taint flag — sticky, owned here like all session state. Dispatch flips it
   // (via taintSession or memory-out propagation) and journals the cause; the Registrar
   // only stores the bit. Removal can't untaint (the context already absorbed the source),

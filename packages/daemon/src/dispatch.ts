@@ -616,6 +616,20 @@ const ROUTES = {
     params: z.object({ track: z.string() }),
     handle: ({ reg }, p) => ok({ misconceptions: reg.listMisconceptions(p.track) }),
   }),
+  // The Anki export bridge read (v0.4 ecosystem bridge — "ride it, don't build it"): every SCHEDULED,
+  // FSRS-backed Item plus the Concept-id -> label map the CLI turns into Anki tags. `track` scopes to
+  // one Track, omitted it spans every Track. The CLI consumes this to WRITE A LOCAL FILE the learner
+  // asked for — there is ZERO network egress anywhere on this path (local-first invariant: learner
+  // data leaves the machine only as the LLM API call; an export is not that). All front/back/tag
+  // derivation and the skip-and-count of code_task/explain_back live in export.ts (presentation),
+  // never in the daemon. DISPLAY/EXPORT read, same posture as subjectOverview/conceptGraph: it
+  // returns text (prompts, bodies, labels) but is NEVER loaded into an agent session (no session in
+  // the request), so — like those reads — NO taint seam (if it ever fed a session, add a
+  // taintConsumed over the Item + Concept ids).
+  exportItems: route({
+    params: z.object({ track: z.string().optional() }),
+    handle: ({ reg }, p) => ok(reg.exportItems(p.track)),
+  }),
   // Decay-aware planning (v0.4 exit #3): per-Concept "when does this slip below `threshold` recall?"
   // for a Track, so the tutor opens by resurfacing what is actually fading — citing real numbers, not
   // vibes. The agent reads it at session start (the wake `nowMs` pins every prediction, byte-stable in

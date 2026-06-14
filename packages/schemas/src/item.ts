@@ -12,11 +12,19 @@ export const GraderType = z.enum(["deterministic", "self_asserted", "judged"]);
 export type GraderType = z.infer<typeof GraderType>;
 
 // Type-specific body, discriminated on content `format`.
-const McqBody = z.object({
-  format: z.literal("mcq"),
-  options: z.array(z.string()).min(2),
-  answerIndex: z.number().int().nonnegative(),
-});
+// answerIndex must point AT an option — an out-of-range index is a malformed Item, refused at the
+// schema seam (propose validates body against this), so nothing downstream (grading, export) has to
+// handle a corrupt MCQ. Zod 4's discriminatedUnion accepts this refined member.
+const McqBody = z
+  .object({
+    format: z.literal("mcq"),
+    options: z.array(z.string()).min(2),
+    answerIndex: z.number().int().nonnegative(),
+  })
+  .refine((b) => b.answerIndex < b.options.length, {
+    message: "answerIndex must be within options",
+    path: ["answerIndex"],
+  });
 const ClozeBody = z.object({
   format: z.literal("cloze"),
   text: z.string(),
@@ -173,3 +181,13 @@ export const Item = z
     message: "graderType does not admit this body format",
   });
 export type Item = z.infer<typeof Item>;
+
+// The Anki export bridge read's response (v0.4 ecosystem bridge): every scheduled Item plus the
+// Concept-id -> label map the CLI turns into Anki tags. Versioned/additive like every Dispatch shape;
+// the CLI parses the response against this before deriving rows. EXPORT/DISPLAY read — text-bearing but
+// never loaded into a session (ADR-0020 note on the route), so it carries no taint.
+export const ExportItems = z.object({
+  items: z.array(Item),
+  labels: z.record(z.string(), z.string()),
+});
+export type ExportItems = z.infer<typeof ExportItems>;

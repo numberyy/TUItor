@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { writeFileSync } from "node:fs";
 import { createCliRenderer } from "@opentui/core";
 import {
   type ConceptGraphView,
@@ -9,6 +10,7 @@ import {
 } from "@tuitor/renderer";
 import {
   type DispatchResponse,
+  ExportItems,
   type LibraryOverview,
   LibraryOverview as LibraryOverviewSchema,
   type OffloadingMetrics,
@@ -18,6 +20,7 @@ import {
 import { runLogin, runLoginFromCodex, runLogout, runWhoami } from "./auth";
 import { runBless } from "./bless";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
+import { buildAnkiRows, toAnkiTsv } from "./export";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
 import { buildLearnPlan } from "./ingestion";
 import { type LiveDeps, startLiveSession } from "./live";
@@ -461,6 +464,48 @@ export async function runLibrary(
   process.stdout.write(`${formatLibrary(overview, now)}\n`);
 }
 
+// `tuitor export anki [track] [outfile]`: the Anki export bridge (v0.4 ecosystem bridge). One Dispatch
+// read of every scheduled Item (optionally one Track), then the CLI derives the Anki Basic-note rows
+// (front/back/tags) and WRITES A LOCAL .txt the learner can File -> Import into Anki — Tab-separated, no
+// library, no network egress (local-first: an export is a local file, never an upload). Items with no
+// clean textual answer (code_task, explain_back) are skipped and the skipped COUNT is reported (never
+// silently dropped). An empty export writes an empty file rather than crashing.
+export async function runExport(
+  trackArg: string | undefined,
+  outfileArg: string | undefined,
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  const res = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "export-anki",
+    caller: "renderer",
+    method: "exportItems",
+    // The arg is a Track id (as `tuitor model` and the model screen surface it, e.g. track:rust-ownership)
+    // — passed RAW, NOT re-slugged: slugTrack would double-prefix a real id to track:track-... and match
+    // no Track, silently exporting nothing. (runModel passes [track] raw too; they must agree.)
+    params: trackArg ? { track: trackArg } : {},
+    context: { nowMs: Date.now() },
+  });
+  disconnect(conn);
+  if (res.result.outcome !== "ok") {
+    process.stderr.write(
+      `export unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
+    );
+    process.exit(1);
+  }
+  const { items, labels } = ExportItems.parse(res.result.value);
+  const { rows, skipped } = buildAnkiRows(items, labels);
+  const outfile = outfileArg ?? "./tuitor-anki.txt";
+  try {
+    writeFileSync(outfile, toAnkiTsv(rows));
+  } catch (e) {
+    process.stderr.write(`export failed: cannot write ${outfile}: ${(e as Error).message}\n`);
+    process.exit(1);
+  }
+  process.stdout.write(`exported ${rows.length} cards (skipped ${skipped}) to ${outfile}\n`);
+}
+
 const HELP = `tuitor — agent-driven terminal learning (v0.2-dev, pre-release)
 
 usage:
@@ -470,6 +515,7 @@ usage:
   tuitor model [track]     open your learner model: every Concept's mastery, decay, prereqs; pick one to focus
   tuitor stats             show your offloading-health numbers
   tuitor library           show the component library's reuse metric (uses, crashes, reuse/day)
+  tuitor export anki [track] [outfile]  export your scheduled cards to an Anki-importable .txt (local file, no upload)
   tuitor bless <id>        review a Generated Component's source and bless it into the library
   tuitor login             sign in to Codex (ChatGPT) for the agent loop (browser approval)
   tuitor login --from-codex import the Codex CLI's own login (~/.codex/auth.json)
@@ -525,6 +571,12 @@ if (import.meta.main) {
     await runResume();
   } else if (cmd === "model") {
     await runModel(process.argv[3]);
+  } else if (cmd === "export") {
+    if (process.argv[3] !== "anki") {
+      process.stderr.write("usage: tuitor export anki [track] [outfile]\n");
+      process.exit(2);
+    }
+    await runExport(process.argv[4], process.argv[5]);
   } else if (cmd === undefined) {
     await runHome();
   } else {
