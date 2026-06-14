@@ -1,4 +1,4 @@
-import type { Item } from "@tuitor/schemas";
+import type { ExportState, Item } from "@tuitor/schemas";
 
 // The Anki export bridge (v0.4 ecosystem bridge — "ride it, don't build it"). MVP = EXPORT ONLY.
 //
@@ -51,6 +51,25 @@ export function buildAnkiRows(items: Item[], labels: Record<string, string>): An
     rows.push({ front: escapeField(item.prompt), back: escapeField(back), tags });
   }
   return { rows, skipped };
+}
+
+// PURE: serialize the durable learner state to JSONL (v0.5 DATA-OWNERSHIP: own your data, local-first).
+// One JSON object per line, each tagged with a "kind" (track | concept | item | grade) so the file is
+// greppable and re-importable later — a flat, line-delimited stream rather than one nested document, so a
+// partial read still yields whole records. Order: tracks, then concepts, then items, then grades, so the
+// containers precede what references them. An EMPTY state yields an empty string (the caller writes an
+// empty file, never a crash — degradation lands somewhere useful). No network egress anywhere: the caller
+// writes a local file the learner named.
+export function toJsonl(state: ExportState): string {
+  const lines: string[] = [];
+  // Container-before-reference order so a re-import resolves refs in one pass: Subjects, then the Tracks
+  // that reference them, then Concepts, Items, and the grades that reference Items.
+  for (const s of state.subjects) lines.push(JSON.stringify({ kind: "subject", ...s }));
+  for (const t of state.tracks) lines.push(JSON.stringify({ kind: "track", ...t }));
+  for (const c of state.concepts) lines.push(JSON.stringify({ kind: "concept", ...c }));
+  for (const i of state.items) lines.push(JSON.stringify({ kind: "item", item: i }));
+  for (const g of state.grades) lines.push(JSON.stringify({ kind: "grade", ...g }));
+  return lines.join("\n");
 }
 
 // The clean textual answer for a body format, or null when the format has none (code_task, explain_back).

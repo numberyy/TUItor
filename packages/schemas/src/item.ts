@@ -191,3 +191,18 @@ export const ExportItems = z.object({
   labels: z.record(z.string(), z.string()),
 });
 export type ExportItems = z.infer<typeof ExportItems>;
+
+// The durable learner-state backup read's response (v0.5 DATA-OWNERSHIP: own your data, local-first):
+// the raw rows the CLI serializes to a JSONL file — every Subject, every Track, its Concepts, ALL its
+// Items (every status, so the backup is genuinely durable), and the grade_reports (review history).
+// Versioned/additive like every Dispatch shape; the CLI parses the response against this before tagging
+// each row with a "kind" and writing the local file. EXPORT read — text-bearing but never loaded into a
+// session (ADR-0020 note on the route), so it carries no taint.
+export const ExportState = z.object({
+  subjects: z.array(z.object({ id: z.string(), label: z.string() })),
+  tracks: z.array(z.object({ id: z.string(), topic: z.string(), subject: z.string().nullable() })),
+  concepts: z.array(z.object({ id: z.string(), track: z.string(), label: z.string() })),
+  items: z.array(Item),
+  grades: z.array(z.object({ item: z.string(), fsrsGrade: z.string(), recordedMs: z.number() })),
+});
+export type ExportState = z.infer<typeof ExportState>;

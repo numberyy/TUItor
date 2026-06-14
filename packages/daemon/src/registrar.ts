@@ -483,6 +483,163 @@ export class Registrar {
     return { items, labels };
   }
 
+  // forget a Track and everything under it (v0.5 DATA-OWNERSHIP: own your data, local-first). A
+  // destructive op must be SAFE: a non-existent Track is a structured Refusal, never a throw, so the
+  // CLI prints a clean one-liner. The tracks FKs cascade ON DELETE to concepts/items/sessions/
+  // grade_reports/episodes/etc., so deleting the Track row removes the rest — BUT the journal table
+  // carries session_id as a plain partition key with NO FK (db.ts §journal: a session's first calls
+  // are journaled before its session row exists), so its rows would survive a cascade. So FIRST
+  // collect the Track's session ids and DELETE their journal rows, THEN delete the Track — in ONE
+  // transaction. Ordering matters: once the Track is gone its sessions are cascaded away, so the
+  // session ids must be read (and their journal rows deleted) BEFORE the DELETE FROM tracks. Returns
+  // the counts removed so the CLI can report them; an already-removed Track never reaches here (the
+  // existence check refuses first).
+  forgetTrack(track: string): Result<{ concepts: number; items: number; sessions: number }> {
+    if (!this.trackExists(track)) {
+      return refuse("forgetTrack", `track ${track} does not exist`, []);
+    }
+    return this.db.transaction(() => {
+      // Count BEFORE deleting, by the SAME key the cascade removes by, so what we report equals what
+      // we delete (and equals what the dry-run preview counted via countTrack).
+      const counts = this.trackCounts(track);
+      const sessions = this.db
+        .query<{ id: string }, [string]>("SELECT id FROM sessions WHERE track_id = ?")
+        .all(track)
+        .map((r) => r.id);
+      // The journal has no FK on session_id, so its rows would outlive the cascade — delete them
+      // explicitly, scoped to THIS Track's sessions, before the Track (and its sessions) are gone.
+      for (const s of sessions) {
+        this.db.query("DELETE FROM journal WHERE session_id = ?").run(s);
+      }
+      this.db.query("DELETE FROM tracks WHERE id = ?").run(track);
+      return ok(counts);
+    })();
+  }
+
+  // The exact counts a forget WOULD remove (the CLI dry-run preview), or a Refusal if the Track does
+  // not exist. Counts the SAME population forgetTrack deletes — items by session scope (the cascade
+  // key), not concept scope — so the preview never undercounts what `--yes` destroys.
+  countTrack(track: string): Result<{ concepts: number; items: number; sessions: number }> {
+    if (!this.trackExists(track)) {
+      return refuse("countTrack", `track ${track} does not exist`, []);
+    }
+    return ok(this.trackCounts(track));
+  }
+
+  // Counts of a Track's dependents, keyed exactly as the ON DELETE cascade keys them: concepts and
+  // sessions by track_id, Items by their session's track (items.session_id -> sessions.track_id) — the
+  // same scope itemsOfTrack/the cascade use, so forget's report and the dry-run preview agree.
+  private trackCounts(track: string): { concepts: number; items: number; sessions: number } {
+    const count = (sql: string): number =>
+      this.db.query<{ n: number }, [string]>(sql).get(track)?.n ?? 0;
+    return {
+      concepts: count("SELECT COUNT(*) AS n FROM concepts WHERE track_id = ?"),
+      sessions: count("SELECT COUNT(*) AS n FROM sessions WHERE track_id = ?"),
+      items: count(
+        "SELECT COUNT(*) AS n FROM items i JOIN sessions s ON s.id = i.session_id WHERE s.track_id = ?",
+      ),
+    };
+  }
+
+  // Every Item under a Track — ALL statuses (proposed/ratified/scheduled), scoped by the SAME key the
+  // cascade deletes by (items.session_id -> a session of the Track). The backup uses this (not the
+  // scheduled-only exportItems query) so it is genuinely durable: a proposed/ratified Item the learner
+  // would lose to `forget` is in the JSONL. Omit `track` for every Item.
+  private itemsOfTrack(track?: string): Item[] {
+    const rows = track
+      ? this.db
+          .query<ItemRow, [string]>(
+            `SELECT i.* FROM items i JOIN sessions s ON s.id = i.session_id
+             WHERE s.track_id = ? ORDER BY i.rowid`,
+          )
+          .all(track)
+      : this.db.query<ItemRow, []>("SELECT * FROM items ORDER BY rowid").all();
+    return rows.map((r) => this.rowToItem(r));
+  }
+
+  // The durable learner state for a JSONL backup (v0.5 DATA-OWNERSHIP: own your data). Returns the
+  // raw rows the CLI serializes — every Track (id/topic/subject), its Concepts (id/label), its
+  // SCHEDULED Items (reusing exportItems' item query so the export matches what FSRS actually drives),
+  // and the grade_reports (item/fsrs_grade/recorded_ms) that are the review history. `track` scopes to
+  // one Track, omitted it spans every Track. Kept THIN: no presentation, no derived fields — the CLI
+  // tags and serializes. LOCAL-FIRST/EXPORT read, same honesty posture as exportItems/subjectOverview:
+  // it returns text (topics, labels, prompts) but is NEVER loaded into an agent session (no session in
+  // the request), so no taint seam (if it ever fed a session, add a taintConsumed over the ids).
+  exportState(track?: string): {
+    subjects: { id: string; label: string }[];
+    tracks: { id: string; topic: string; subject: string | null }[];
+    concepts: { id: string; track: string; label: string }[];
+    items: Item[];
+    grades: { item: string; fsrsGrade: string; recordedMs: number }[];
+  } {
+    // The Subjects the exported Tracks belong to (id + label), so a Track's subject_id reference
+    // resolves and the Subject label survives the backup. Scoped to the exported Track when given.
+    const subjects = track
+      ? this.db
+          .query<{ id: string; label: string }, [string]>(
+            `SELECT su.id, su.label FROM subjects su
+             JOIN tracks t ON t.subject_id = su.id WHERE t.id = ?`,
+          )
+          .all(track)
+      : this.db
+          .query<{ id: string; label: string }, []>(
+            "SELECT id, label FROM subjects ORDER BY created_ms, id",
+          )
+          .all();
+    const tracks = track
+      ? this.db
+          .query<{ id: string; topic: string; subject_id: string | null }, [string]>(
+            "SELECT id, topic, subject_id FROM tracks WHERE id = ?",
+          )
+          .all(track)
+      : this.db
+          .query<{ id: string; topic: string; subject_id: string | null }, []>(
+            "SELECT id, topic, subject_id FROM tracks ORDER BY created_ms, id",
+          )
+          .all();
+    const concepts = track
+      ? this.db
+          .query<{ id: string; track_id: string; label: string }, [string]>(
+            "SELECT id, track_id, label FROM concepts WHERE track_id = ? ORDER BY rowid",
+          )
+          .all(track)
+      : this.db
+          .query<{ id: string; track_id: string; label: string }, []>(
+            "SELECT id, track_id, label FROM concepts ORDER BY rowid",
+          )
+          .all();
+    // ALL Items under the Track (every status), so the backup is durable — not the scheduled-only
+    // exportItems set (that would silently drop proposed/ratified Items `forget` then deletes).
+    const items = this.itemsOfTrack(track);
+    // Grades scoped the SAME way as the items (by the Item's session->Track), so every exported grade
+    // references an exported Item — no dangling grade refs in the backup.
+    const grades = track
+      ? this.db
+          .query<{ item_id: string; fsrs_grade: string; recorded_ms: number }, [string]>(
+            `SELECT gr.item_id, gr.fsrs_grade, gr.recorded_ms FROM grade_reports gr
+             JOIN items i ON i.id = gr.item_id
+             JOIN sessions s ON s.id = i.session_id
+             WHERE s.track_id = ? ORDER BY gr.id`,
+          )
+          .all(track)
+      : this.db
+          .query<{ item_id: string; fsrs_grade: string; recorded_ms: number }, []>(
+            "SELECT item_id, fsrs_grade, recorded_ms FROM grade_reports ORDER BY id",
+          )
+          .all();
+    return {
+      subjects: subjects.map((s) => ({ id: s.id, label: s.label })),
+      tracks: tracks.map((t) => ({ id: t.id, topic: t.topic, subject: t.subject_id })),
+      concepts: concepts.map((c) => ({ id: c.id, track: c.track_id, label: c.label })),
+      items,
+      grades: grades.map((g) => ({
+        item: g.item_id,
+        fsrsGrade: g.fsrs_grade,
+        recordedMs: g.recorded_ms,
+      })),
+    };
+  }
+
   // Session taint flag — sticky, owned here like all session state. Dispatch flips it
   // (via taintSession or memory-out propagation) and journals the cause; the Registrar
   // only stores the bit. Removal can't untaint (the context already absorbed the source),

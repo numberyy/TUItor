@@ -630,6 +630,34 @@ const ROUTES = {
     params: z.object({ track: z.string().optional() }),
     handle: ({ reg }, p) => ok(reg.exportItems(p.track)),
   }),
+  // forget a Track and everything under it (v0.5 DATA-OWNERSHIP: own your data, local-first). A write
+  // that returns ok (the counts removed) or a structured Refusal — a non-existent Track refuses here,
+  // NEVER a throw, so the CLI prints a clean one-liner. The Registrar deletes the Track's journal rows
+  // (no FK cascade on journal) and the Track row (which cascades concepts/items/sessions/grade_reports)
+  // in ONE transaction. The CLI gates the destructive call behind an explicit --yes; without it the CLI
+  // runs a dry-run preview off countTrack (the SAME counts forgetTrack deletes), deleting nothing.
+  forgetTrack: route({
+    params: z.object({ track: z.string() }),
+    handle: ({ reg }, p) => reg.forgetTrack(p.track),
+  }),
+  // countTrack (v0.5 DATA-OWNERSHIP): the dry-run preview behind `tuitor forget` — the exact counts a
+  // forget WOULD remove (concepts/items/sessions), counted by the same key the cascade deletes by, so
+  // the preview never undercounts what --yes destroys. Non-mutating; refuses a non-existent Track.
+  countTrack: route({
+    params: z.object({ track: z.string() }),
+    handle: ({ reg }, p) => reg.countTrack(p.track),
+  }),
+  // exportState (v0.5 DATA-OWNERSHIP): the durable learner rows for a JSONL backup — Tracks, Concepts,
+  // scheduled Items, and grade_reports — that the CLI serializes to a LOCAL file the learner named.
+  // `track` scopes to one Track, omitted it spans every Track. There is ZERO network egress on this
+  // path (local-first: learner data leaves the machine only as the LLM API call; an export is not
+  // that). EXPORT/DISPLAY read, same posture as exportItems: it returns text (topics, labels, prompts)
+  // but is NEVER loaded into an agent session (no session in the request), so — like exportItems — NO
+  // taint seam (if it ever fed a session, add a taintConsumed over the Item + Concept ids).
+  exportState: route({
+    params: z.object({ track: z.string().optional() }),
+    handle: ({ reg }, p) => ok(reg.exportState(p.track)),
+  }),
   // Decay-aware planning (v0.4 exit #3): per-Concept "when does this slip below `threshold` recall?"
   // for a Track, so the tutor opens by resurfacing what is actually fading — citing real numbers, not
   // vibes. The agent reads it at session start (the wake `nowMs` pins every prediction, byte-stable in

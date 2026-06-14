@@ -11,6 +11,7 @@ import {
 import {
   type DispatchResponse,
   ExportItems,
+  ExportState,
   type LibraryOverview,
   LibraryOverview as LibraryOverviewSchema,
   type OffloadingMetrics,
@@ -21,7 +22,7 @@ import { runLogin, runLoginFromCodex, runLogout, runWhoami, tutorConfiguredOrRep
 import { runBless } from "./bless";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 import { runDoctor } from "./doctor";
-import { buildAnkiRows, toAnkiTsv } from "./export";
+import { buildAnkiRows, toAnkiTsv, toJsonl } from "./export";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
 import { buildLearnPlan } from "./ingestion";
 import { type LiveDeps, startLiveSession } from "./live";
@@ -520,6 +521,121 @@ export async function runExport(
   process.stdout.write(`exported ${rows.length} cards (skipped ${skipped}) to ${outfile}\n`);
 }
 
+// `tuitor export json [track] [outfile]`: the durable-state backup (v0.5 DATA-OWNERSHIP: own your data,
+// local-first). One Dispatch read of the learner's raw rows (Tracks, Concepts, scheduled Items,
+// grade_reports), then the CLI serializes them to JSONL — one kind-tagged JSON object per line — and
+// WRITES A LOCAL file the learner named (default ./tuitor-export.jsonl). Zero network egress (local-first:
+// an export is a local file, never an upload). An empty export writes an empty file rather than crashing;
+// a bad path is a clean error, never a stack trace. The `[track]` arg is passed RAW (like model/export
+// anki) — re-slugging a real track: id would match no Track and silently export nothing.
+export async function runExportJson(
+  trackArg: string | undefined,
+  outfileArg: string | undefined,
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  const res = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "export-json",
+    caller: "renderer",
+    method: "exportState",
+    params: trackArg ? { track: trackArg } : {},
+    context: { nowMs: Date.now() },
+  });
+  disconnect(conn);
+  if (res.result.outcome !== "ok") {
+    process.stderr.write(
+      `export unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
+    );
+    process.exit(1);
+  }
+  const state = ExportState.parse(res.result.value);
+  const outfile = outfileArg ?? "./tuitor-export.jsonl";
+  const body = toJsonl(state);
+  try {
+    writeFileSync(outfile, body);
+  } catch (e) {
+    process.stderr.write(`export failed: cannot write ${outfile}: ${(e as Error).message}\n`);
+    process.exit(1);
+  }
+  const records =
+    state.tracks.length + state.concepts.length + state.items.length + state.grades.length;
+  process.stdout.write(`exported ${records} records to ${outfile}\n`);
+}
+
+// `tuitor forget <track> [--yes]`: delete a Track and everything under it (v0.5 DATA-OWNERSHIP: own your
+// data). A destructive op must be SAFE, so without --yes this is a DRY RUN: it reads the Track's state
+// (exportState, deleting nothing) and prints what WOULD be removed, then tells the learner to re-run with
+// --yes. WITH --yes it calls forgetTrack and prints the counts removed. A missing Track is the route's
+// structured Refusal printed as a clean one-liner — never a crash. The `<track>` arg is passed RAW (like
+// model/export) — a real track: id resolves, re-slugging it would match no Track.
+export async function runForget(
+  track: string | undefined,
+  yes: boolean,
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  if (!track) {
+    process.stderr.write("usage: tuitor forget <track> [--yes]\n");
+    process.exit(2);
+    return;
+  }
+  const conn = await connectOrSpawn(env);
+  if (!yes) {
+    // DRY RUN: ask countTrack for the EXACT counts a real forget would remove (the same population the
+    // cascade deletes), deleting nothing. A missing Track is a Refusal -> "nothing to forget".
+    const res = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "forget-preview",
+      caller: "renderer",
+      method: "countTrack",
+      params: { track },
+      context: { nowMs: Date.now() },
+    });
+    disconnect(conn);
+    if (res.result.outcome === "refusal") {
+      process.stdout.write(`nothing to forget — no track ${track}\n`);
+      return;
+    }
+    if (res.result.outcome !== "ok") {
+      process.stderr.write(`forget unavailable: ${res.result.error.message}\n`);
+      process.exit(1);
+    }
+    const { concepts, items, sessions } = res.result.value as {
+      concepts: number;
+      items: number;
+      sessions: number;
+    };
+    process.stdout.write(
+      `would forget ${track} (${concepts} concepts, ${items} items, ${sessions} sessions). Re-run with --yes to delete.\n`,
+    );
+    return;
+  }
+  const res = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "forget",
+    caller: "renderer",
+    method: "forgetTrack",
+    params: { track },
+    context: { nowMs: Date.now() },
+  });
+  disconnect(conn);
+  if (res.result.outcome !== "ok") {
+    // A missing Track is the route's structured Refusal — print its reason as a clean one-liner.
+    process.stderr.write(
+      `${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
+    );
+    process.exit(1);
+  }
+  const { concepts, items, sessions } = res.result.value as {
+    concepts: number;
+    items: number;
+    sessions: number;
+  };
+  process.stdout.write(
+    `forgot ${track} (${concepts} concepts, ${items} items, ${sessions} sessions)\n`,
+  );
+}
+
 const HELP = `tuitor — agent-driven terminal learning (v0.2-dev, pre-release)
 
 usage:
@@ -530,6 +646,8 @@ usage:
   tuitor stats             show your offloading-health numbers
   tuitor library           show the component library's reuse metric (uses, crashes, reuse/day)
   tuitor export anki [track] [outfile]  export your scheduled cards to an Anki-importable .txt (local file, no upload)
+  tuitor export json [track] [outfile]  back up your durable learner state to JSONL (local file, no upload)
+  tuitor forget <track> [--yes]  delete a Track and everything under it (dry-run preview without --yes)
   tuitor bless <id>        review a Generated Component's source and bless it into the library
   tuitor login             sign in to Codex (ChatGPT) for the agent loop (browser approval)
   tuitor login --from-codex import the Codex CLI's own login (~/.codex/auth.json)
@@ -589,11 +707,25 @@ if (import.meta.main) {
   } else if (cmd === "model") {
     await runModel(process.argv[3]);
   } else if (cmd === "export") {
-    if (process.argv[3] !== "anki") {
-      process.stderr.write("usage: tuitor export anki [track] [outfile]\n");
+    if (process.argv[3] === "anki") {
+      await runExport(process.argv[4], process.argv[5]);
+    } else if (process.argv[3] === "json") {
+      await runExportJson(process.argv[4], process.argv[5]);
+    } else {
+      process.stderr.write(
+        "usage: tuitor export anki [track] [outfile]  |  tuitor export json [track] [outfile]\n",
+      );
       process.exit(2);
     }
-    await runExport(process.argv[4], process.argv[5]);
+  } else if (cmd === "forget") {
+    // forget <track> [--yes]: the flag may appear before or after the track arg. The track is the
+    // first non-flag positional; --yes anywhere arms the real delete (without it, a dry-run preview).
+    const rest = process.argv.slice(3);
+    const yes = rest.includes("--yes");
+    // The track is the first NON-flag positional, so a stray flag (e.g. --force) is never mistaken for
+    // a Track named "--force" on this destructive command.
+    const track = rest.find((a) => !a.startsWith("--"));
+    await runForget(track, yes);
   } else if (cmd === undefined) {
     await runHome();
   } else {
