@@ -644,7 +644,7 @@ export async function runForget(
   );
 }
 
-const HELP = `tuitor — agent-driven terminal learning (v0.2-dev, pre-release)
+const HELP = `tuitor — agent-driven terminal learning (pre-release — \`tuitor --version\`)
 
 usage:
   tuitor                   home: your Subjects → Tracks (mastery + due); pick one to continue
@@ -664,6 +664,7 @@ usage:
   tuitor doctor            check your terminal + tutor setup, and what to fix if anything's off
   tuitor mcp               run the experimental learner-model MCP server (stdio)
   tuitor ping              check that the daemon is up
+  tuitor --version         print the version
   tuitor --help            show this message
 
 This is a pre-release build: the loop exists (teach → record → review resurfaces), quizzes,
@@ -676,6 +677,13 @@ if (import.meta.main) {
   const cmd = process.argv[2];
   if (cmd === "--help" || cmd === "-h" || cmd === "help") {
     process.stdout.write(HELP);
+  } else if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+    // Read the version at runtime from this package's own package.json (relative to this module), so
+    // it never drifts from the published version and needs no build-time JSON import.
+    const pkg = (await Bun.file(new URL("../package.json", import.meta.url)).json()) as {
+      version: string;
+    };
+    process.stdout.write(`tuitor v${pkg.version}\n`);
   } else if (cmd === "ping") {
     await ping();
   } else if (cmd === "stats") {

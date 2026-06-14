@@ -52,6 +52,22 @@ describe("tuitor ping", () => {
     expect(code).toBe(2);
     expect(err).toContain("usage");
   });
+
+  test("--version prints the package version (read at runtime, never drifts)", async () => {
+    const proc = Bun.spawn({
+      cmd: ["bun", new URL("../src/index.ts", import.meta.url).pathname, "--version"],
+      env: env as Record<string, string>,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = await new Response(proc.stdout).text();
+    expect(await proc.exited).toBe(0);
+    // The literal version this package declares — proves --version reads its own package.json.
+    const pkg = (await Bun.file(new URL("../package.json", import.meta.url)).json()) as {
+      version: string;
+    };
+    expect(out.trim()).toBe(`tuitor v${pkg.version}`);
+  });
 });
 
 describe("client handshake refusal", () => {
