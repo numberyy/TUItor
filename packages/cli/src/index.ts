@@ -209,12 +209,31 @@ async function resumeConceptLive(
   conn: Conn,
   env: Record<string, string | undefined>,
   track: string,
+  conceptId: string,
   conceptLabel: string,
 ): Promise<void> {
   const deps = liveDeps();
   const newSession = deps.sessionId();
   const caller = socketCaller(conn, newSession);
   const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
+  // ADR-0020: seeding the chosen Concept's LABEL into this session loads text-bearing learner memory.
+  // If the Concept is tainted-origin (e.g. minted from an ingested PDF), TAINT this session so it runs
+  // no unreviewed T3 code — the same memory-out propagation a tainted Item load triggers. Resolve the
+  // Concept's provenance by id (the screen passes the id for exactly this), then taint before the seed.
+  const prov = await caller.send("conceptProvenance", { concept: conceptId }, deps.clock());
+  if (
+    prov.result.outcome === "ok" &&
+    (prov.result.value as { tainted?: boolean } | null)?.tainted === true
+  ) {
+    await caller.send(
+      "taintSession",
+      {
+        session: plan.session,
+        cause: { origin: "memory_out", detail: `focused concept ${conceptId}` },
+      },
+      deps.clock(),
+    );
+  }
   process.stdout.write(`${describeResume(plan)}\n`);
   await runLiveSession(conn, plan.session, `Let us focus on: ${conceptLabel}`, env, {
     mode: screenModeFromEnv(env),
@@ -292,15 +311,21 @@ export function buildConceptGraphView(
   return { track, concepts, misconceptions };
 }
 
-// The newest-CREATED Track in the overview (subjectOverview lists Tracks created_ms DESC within each
-// group, Subjects newest-first). Used by `tuitor model` with no track arg, so the screen defaults to
-// the most recently started Track. (Not "last worked on" — that would need a last_activity sort; this
-// is creation order.) Undefined when nothing has been learned yet.
-function mostRecentTrack(overview: DashOverview): string | undefined {
-  for (const s of overview.subjects) {
-    if (s.tracks.length > 0) return s.tracks[0]?.id;
-  }
-  return overview.ungrouped[0]?.id;
+// The newest-CREATED Track, resolved daemon-side (global created_ms order) — what `tuitor model` /
+// `tuitor resume` re-enter with no track arg. Resolving in the daemon (not by picking the first
+// Subject's first Track from the overview) means a newer Track under an OLDER Subject is not hidden.
+// Undefined when nothing has been learned yet, or the read refuses.
+async function fetchMostRecentTrack(conn: Conn): Promise<string | undefined> {
+  const res = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "most-recent-track",
+    caller: "renderer",
+    method: "mostRecentTrack",
+    params: {},
+    context: { nowMs: Date.now() },
+  });
+  if (res.result.outcome !== "ok") return undefined;
+  return (res.result.value as { track: string | null }).track ?? undefined;
 }
 
 // `tuitor model [track]`: the open learner model screen (D-9; v0.4). Paint every Concept in a Track with
@@ -316,21 +341,7 @@ export async function runModel(
   try {
     let track = trackArg;
     if (track === undefined) {
-      const ov = await call(conn, {
-        protocolVersion: PROTOCOL_VERSION,
-        callId: "model-home",
-        caller: "renderer",
-        method: "subjectOverview",
-        params: { nowMs: Date.now() },
-        context: { nowMs: Date.now() },
-      });
-      if (ov.result.outcome !== "ok") {
-        process.stderr.write(
-          `model unavailable: ${ov.result.outcome === "refusal" ? ov.result.refusal.reason : ov.result.error.message}\n`,
-        );
-        return;
-      }
-      track = mostRecentTrack(ov.result.value as DashOverview);
+      track = await fetchMostRecentTrack(conn);
       if (track === undefined) {
         process.stdout.write('Nothing mapped yet — run  tuitor learn "<topic>"  to start.\n');
         return;
@@ -381,7 +392,11 @@ export async function runModel(
     } finally {
       renderer.destroy();
     }
-    if (concept !== undefined) await resumeConceptLive(conn, env, track, concept);
+    if (concept !== undefined) {
+      // `concept` is the Concept id; map it to its label for the seed (the view already has both).
+      const label = view.concepts.find((c) => c.id === concept)?.label ?? concept;
+      await resumeConceptLive(conn, env, track, concept, label);
+    }
   } catch (e) {
     process.stderr.write(`couldn't open model: ${(e as Error).message}\n`);
   } finally {
@@ -394,21 +409,10 @@ export async function runResume(
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
-    // Resolve the Track to re-enter: an explicit override, else the most recently started Track from the
-    // overview (the same resolution `tuitor model` uses). NOT a hardcoded "track:default" — that never
-    // matched a real learner's Track, so bare `tuitor resume` always refused.
-    let track = env.TUITOR_RESUME_TRACK;
-    if (track === undefined) {
-      const ov = await call(conn, {
-        protocolVersion: PROTOCOL_VERSION,
-        callId: "resume-home",
-        caller: "renderer",
-        method: "subjectOverview",
-        params: { nowMs: Date.now() },
-        context: { nowMs: Date.now() },
-      });
-      if (ov.result.outcome === "ok") track = mostRecentTrack(ov.result.value as DashOverview);
-    }
+    // Resolve the Track to re-enter: an explicit override, else the newest-created Track (resolved
+    // daemon-side, the same as `tuitor model`). NOT a hardcoded "track:default" — that never matched a
+    // real learner's Track, so bare `tuitor resume` always refused.
+    const track = env.TUITOR_RESUME_TRACK ?? (await fetchMostRecentTrack(conn));
     if (track === undefined) {
       process.stdout.write('Nothing to resume yet — run  tuitor learn "<topic>"  to start.\n');
       return;
@@ -559,7 +563,11 @@ export async function runExportJson(
     process.exit(1);
   }
   const records =
-    state.tracks.length + state.concepts.length + state.items.length + state.grades.length;
+    state.subjects.length +
+    state.tracks.length +
+    state.concepts.length +
+    state.items.length +
+    state.grades.length;
   process.stdout.write(`exported ${records} records to ${outfile}\n`);
 }
 

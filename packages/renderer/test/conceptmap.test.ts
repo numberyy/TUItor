@@ -36,15 +36,15 @@ function key(name: string): never {
 }
 
 describe("the open learner model screen renders Concepts and focuses one on enter", () => {
-  test("the frame shows labels + mastery + decay + prereqs + misconceptions; arrow-down then enter focuses the next Concept by LABEL", async () => {
+  test("the frame shows labels + mastery + decay + prereqs + misconceptions; arrow-down then enter selects the next Concept by ID", async () => {
     const { renderer, renderOnce, captureCharFrame } = await setupRenderer(90, 20);
     let selected: string | undefined;
     let quit = false;
     const map = new ConceptMapRenderable(
       renderer,
       VIEW,
-      (label) => {
-        selected = label;
+      (conceptId) => {
+        selected = conceptId;
       },
       () => {
         quit = true;
@@ -61,11 +61,11 @@ describe("the open learner model screen renders Concepts and focuses one on ente
     expect(frame).toContain("needs: Borrowing"); // prereq resolved to a LABEL
     expect(frame).toContain("borrow-after-move"); // misconception tag
 
-    // The first row is selected by default; arrow-down moves to the second, enter selects it BY LABEL
-    // (the CLI seeds "Let us focus on: <label>").
+    // The first row is selected by default; arrow-down moves to the second, enter selects it by ID
+    // (the CLI resolves the id → its label for the seed, and its provenance for the taint check).
     map.onKeyDown?.(key("down"));
     map.onKeyDown?.(key("return"));
-    expect(selected).toBe("Lifetimes");
+    expect(selected).toBe("c2");
     expect(quit).toBe(false);
   });
 
@@ -76,8 +76,8 @@ describe("the open learner model screen renders Concepts and focuses one on ente
     const map = new ConceptMapRenderable(
       renderer,
       VIEW,
-      (label) => {
-        selected = label;
+      (conceptId) => {
+        selected = conceptId;
       },
       () => {
         quit = true;

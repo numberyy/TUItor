@@ -753,6 +753,24 @@ describe("recentStruggles is the episodic-memory read on a returning Track (v0.4
   });
 });
 
+describe("mostRecentTrack resolves bare resume/model (v0.5)", () => {
+  test("returns the GLOBALLY newest-created Track, even when it sits under an older Subject", () => {
+    const { reg, clock } = setup(); // "trk" created at the start clock
+    reg.placeTrackInSubject("trk", "subject:old", "Old"); // the older Subject
+    clock.advance(DAY);
+    reg.openTrack("trk-new", "Newer topic", "sess", false); // created LATER
+    reg.placeTrackInSubject("trk-new", "subject:new", "New");
+    // The newest-CREATED Track wins on a GLOBAL order — the old overview-based pick (first Subject's
+    // first Track) would have returned the older "trk" under "Old" and hidden the newer one.
+    expect(reg.mostRecentTrack()).toBe("trk-new");
+  });
+
+  test("undefined when nothing has been learned yet", () => {
+    const reg = new Registrar(openDb(":memory:"), mkClock());
+    expect(reg.mostRecentTrack()).toBeUndefined();
+  });
+});
+
 describe("subjectOverview powers the home dashboard (v0.4; ADR-0022)", () => {
   test("groups Tracks under Subjects with concept count + mastery + due; ungrouped listed apart", () => {
     const { reg } = setup(); // track "trk" with concept "c1", session "sess"

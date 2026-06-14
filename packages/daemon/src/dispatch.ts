@@ -604,17 +604,31 @@ const ROUTES = {
     params: z.object({ nowMs: z.number().int().nonnegative().optional() }),
     handle: ({ reg }, p) => ok(reg.subjectOverview(p.nowMs)),
   }),
+  // The newest Track to re-enter when `tuitor resume` / `tuitor model` get no arg — a GLOBAL created_ms
+  // order so a newer Track under an older Subject is not hidden behind the dashboard's per-Subject order.
+  mostRecentTrack: route({
+    params: z.object({}),
+    handle: ({ reg }) => ok({ track: reg.mostRecentTrack() ?? null }),
+  }),
   // The open learner-model screen (D-9; v0.4): every Concept in a Track with mastery + decay numbers +
-  // prereq ids, painted by `tuitor model`. DISPLAY-ONLY: it returns Concept LABELS (text) for the
-  // screen, never loaded into an agent session, so — like subjectOverview — NO taint seam (the request
-  // carries no session; if it ever fed a session, add a taintConsumed over the Concept ids). `track` is
-  // explicit (the renderer/CLI screen path); numbers pinned to nowMs (the injected clock) for replay.
+  // prereq ids, painted by `tuitor model`. The request carries no session, so the read itself has no
+  // taint seam. But the screen is NOT purely display-only: selecting a Concept seeds a session focused
+  // on it, which loads that Concept's LABEL into the session — so the SELECT path (resumeConceptLive)
+  // resolves the chosen Concept's provenance (conceptProvenance below) and taints the session if it is
+  // tainted-origin (ADR-0020). `track` is explicit; numbers pinned to nowMs (the injected clock).
   conceptGraph: route({
     params: z.object({
       track: z.string(),
       nowMs: z.number().int().nonnegative().optional(),
     }),
     handle: ({ reg }, p) => ok({ concepts: reg.conceptGraph(p.track, p.nowMs) }),
+  }),
+  // The taint provenance of one Concept by id — what the model-screen SELECT path reads before seeding a
+  // session focused on that Concept: a tainted-origin Concept (minted in an ingested session) taints the
+  // focused session (ADR-0020 memory-out). Ids + a flag only; null when the Concept is unknown.
+  conceptProvenance: route({
+    params: z.object({ concept: z.string() }),
+    handle: ({ reg }, p) => ok(reg.provenanceOfConcept(p.concept) ?? null),
   }),
   // The Track's misconception vocabulary for the model screen (plans/11 §5) — label + description, the
   // tags the tutor named. DISPLAY-ONLY, same posture as conceptGraph: descriptions are text, but the

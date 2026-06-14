@@ -12,7 +12,14 @@ import {
   type Refusal,
   type Signal,
 } from "@tuitor/schemas";
-import { gradeFromOutcome, newCardState, predictedDropMs, retrievability, schedule } from "./fsrs";
+import {
+  curveRetrievability,
+  gradeFromOutcome,
+  newCardState,
+  predictedDropMs,
+  retrievability,
+  schedule,
+} from "./fsrs";
 import { offloadingMetrics } from "./metrics";
 
 // The Registrar (CONTEXT; doc 6 §1): the one module that owns all learner-memory writes
@@ -209,6 +216,15 @@ export class Registrar {
       label: r.label,
       mastery: this.mastery(r.id, nowMs).mastery,
     }));
+  }
+
+  // The single newest-CREATED Track across ALL Subjects — what bare `tuitor resume` / `tuitor model`
+  // re-enter with no arg. A GLOBAL order (created_ms DESC, id tiebreaker), so the newest Track wins even
+  // when it sits under an older Subject — picking the first Subject's first Track would hide it.
+  mostRecentTrack(): string | undefined {
+    return this.db
+      .query<{ id: string }, []>("SELECT id FROM tracks ORDER BY created_ms DESC, id LIMIT 1")
+      .get()?.id;
   }
 
   // The home dashboard overview (v0.4; ADR-0022): every Subject with its Tracks, plus the ungrouped
@@ -1372,12 +1388,20 @@ export class Registrar {
         if (!soonest || dropMs < soonest.dropMs) soonest = { state: fsrs, dropMs };
       }
       if (!soonest) continue;
+      // CONTINUOUS elapsed days since the fragile Item's last review — the same forgetting curve the drop
+      // time uses, so retention and dropInDays agree. ts-fsrs's get_retrievability FLOORS elapsed to whole
+      // days, which would read "retention 100%, drops in 0.2d" for a sub-day card; curveRetrievability on
+      // the continuous elapsed is internally consistent.
+      const lastReviewMs = soonest.state.lastReview
+        ? new Date(soonest.state.lastReview).getTime()
+        : nowMs;
+      const elapsedDays = Math.max(0, (nowMs - lastReviewMs) / 86_400_000);
       out.push({
         concept: id,
         // The fragile Item's OWN current recall — paired with ITS drop time below, so "retention X%,
         // drops in Yd" is one coherent card about one Item, never a concept-average recall reported
         // next to a single card's drop (which read as self-contradictory, e.g. "94%, drops in 0.0d").
-        retention: retrievability(soonest.state, nowMs) ?? 0,
+        retention: curveRetrievability(elapsedDays, soonest.state.stability),
         stability: soonest.state.stability,
         dropInDays: Math.max(0, (soonest.dropMs - nowMs) / 86_400_000),
       });
@@ -1391,11 +1415,11 @@ export class Registrar {
   // so the screen and the agent's planner read the SAME numbers. Concepts in upsertConcept order (rowid
   // ASC) for a stable screen; prereqs in concept_edges insert order.
   //
-  // HONESTY NOTE (ADR-0020): this returns Concept LABELS — text-bearing learner memory — but it is a
-  // DISPLAY-ONLY read: the renderer/CLI paints it on the model screen and it is NEVER loaded into an
-  // agent session, so ADR-0020 memory-out propagation does not apply (mirrors subjectOverview's posture
-  // — no session in the request, no taint seam). If this were ever fed into a session, the route would
-  // need a taintConsumed seam resolving each Concept by id (provenanceOfConceptIds already exists).
+  // HONESTY NOTE (ADR-0020): this returns Concept LABELS — text-bearing learner memory. The read carries
+  // no session, so it has no taint seam. The labels are painted on the model screen (display); the ONE
+  // label that crosses into a session is the SELECTED Concept's, when `tuitor model` seeds a focused
+  // session — and that path (resumeConceptLive) reads provenanceOfConcept and taints the session if the
+  // Concept is tainted-origin, so the memory-out propagation holds for the only label that reaches one.
   conceptGraph(track: string, nowMs = this.clock()): ConceptNode[] {
     const concepts = this.db
       .query<{ id: string; label: string }, [string]>(

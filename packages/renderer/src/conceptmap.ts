@@ -54,7 +54,9 @@ export class ConceptMapRenderable extends BoxRenderable {
   constructor(
     ctx: CliRenderer,
     view: ConceptGraphView,
-    private readonly onSelect: (conceptLabel: string) => void,
+    // The chosen Concept's ID (not label): the CLI seeds a session focused on it AND must resolve the
+    // Concept's taint provenance by id (a tainted-origin Concept taints the focused session, ADR-0020).
+    private readonly onSelect: (conceptId: string) => void,
     private readonly onQuit: () => void,
   ) {
     super(ctx, {
@@ -130,7 +132,7 @@ export class ConceptMapRenderable extends BoxRenderable {
       this.selected = (this.selected + 1) % this.concepts.length;
       this.body.content = this.composeBody();
     } else if (k.name === "return") {
-      this.onSelect(this.concepts[this.selected]?.label ?? "");
+      this.onSelect(this.concepts[this.selected]?.id ?? "");
     } else if (k.name === "q" || k.name === "escape") {
       this.onQuit();
     }

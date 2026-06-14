@@ -254,6 +254,28 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     expect(d.sessionTainted("B")).toBe(true);
   });
 
+  test("conceptProvenance exposes a Concept's taint so `tuitor model` select can taint the focused session (v0.4)", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    reg.openTrack("t", "Rust", "A", false);
+    reg.openSession("A", "t", false);
+    reg.upsertConcept("c_dirty", "Ownership", "t", [], "A", true); // born tainted (ingested origin)
+    reg.upsertConcept("c_clean", "Slices", "t", [], "A", false);
+    // The read the model-screen SELECT path uses to decide whether to taint the focused session.
+    const dirty = d.handle(req("conceptProvenance", { concept: "c_dirty" }, 200, "cp0", "X"));
+    expect((dirty.result as { value: { tainted: boolean } }).value.tainted).toBe(true);
+    const clean = d.handle(req("conceptProvenance", { concept: "c_clean" }, 201, "cp1", "X"));
+    expect((clean.result as { value: { tainted: boolean } }).value.tainted).toBe(false);
+    // An unknown Concept resolves to null (the select path then taints nothing), never a crash.
+    expect(
+      (
+        d.handle(req("conceptProvenance", { concept: "nope" }, 202, "cp2", "X")).result as {
+          value: unknown;
+        }
+      ).value,
+    ).toBeNull();
+  });
+
   test("placeTrack taints the placing session when a sibling Track's Concept is tainted-origin (v0.4)", () => {
     const { db, d } = mk();
     const reg = new Registrar(db, () => 100);
