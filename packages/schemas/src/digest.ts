@@ -101,10 +101,25 @@ export const StrugglePicture = z.object({
 });
 export type StrugglePicture = z.infer<typeof StrugglePicture>;
 
+// Session posture (G1): the learner's INTENT for this sitting, set once at session open and carried
+// on the opening Digest so the agent reads intent instead of guessing it from the request prose.
+// `answer` is the quick-lookup posture (`tuitor ask`): a concise answer + at most one inline visual +
+// an offer to teach it properly — NO syllabus/curriculum spun up. `teach` is the full adaptive
+// curriculum (`tuitor learn`). Posture is the posture of the OPENING turn, NEVER a cap on depth: an
+// answer-posture session that the learner then says "teach me" to runs the full curriculum from there
+// (depth stays a posture, never a cap). Absent ⇒ "teach": existing journals and any non-opening Digest
+// parse unchanged and read as the teaching default (append-only, byte-identical-prefix safe).
+export const SessionPosture = z.enum(["answer", "teach"]);
+export type SessionPosture = z.infer<typeof SessionPosture>;
+
 export const Digest = z.object({
   version: z.literal(DIGEST_VERSION),
   session: z.string(),
   reason: WakeReason,
+  // The session's posture (G1, additive). Present on the OPENING Digest (the daemon sets it from the
+  // verb the CLI opened with — `ask`→"answer", `learn`→"teach"); absent on later wakes, which inherit
+  // the posture the agent already read. Absent ⇒ teach (the safe default; never a cap on depth).
+  posture: SessionPosture.optional(),
   // Plain-English summaries of what happened while dormant (e.g. "quiz answered 7/10").
   summaries: z.array(z.string()),
   masteryDeltas: z.array(MasteryDelta),

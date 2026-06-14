@@ -14,6 +14,7 @@ import type { AttemptContext, CodeActivity, HintLadder, RunResult } from "@tuito
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { cueLine } from "./cue";
 import { hintAffordance } from "./hint";
 import { outputPrefab } from "./output";
 
@@ -154,8 +155,10 @@ class EditorRenderable extends BoxRenderable {
     });
     this.add(this.hint.view);
 
+    // The advancement cue (G10): the editor auto-advances on submit (the grade wakes the agent); the
+    // cue names the submit/run chords and keeps "[tab] message tutor" discoverable while it holds focus.
     this.statusLine = new TextRenderable(ctx, {
-      content: { chunks: [dim("[ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint")] } as StyledText,
+      content: cueLine("[ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint"),
     });
     this.add(this.statusLine);
 

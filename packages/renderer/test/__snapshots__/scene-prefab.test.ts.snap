@@ -22,8 +22,8 @@ exports[`scene prefab — data visuals mounted as a first-class form a chart Sce
 
 exports[`scene prefab — data visuals mounted as a first-class form a heatmap Scene mounts as a prefab and renders 1`] = `
 "┌─heatmap──────────────────────────────────────────────────┐
-│    0    5                                                │
-│    5   10                                                │
+│     0     5                                              │
+│     5    10                                              │
 │                                                          │
 └──────────────────────────────────────────────────────────┘
                                                             

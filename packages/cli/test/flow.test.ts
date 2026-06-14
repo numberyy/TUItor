@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { Dispatch, openDb } from "@tuitor/daemon";
-import { DEFAULT_WARM_WINDOW_MS, type DispatchRequest, PROTOCOL_VERSION } from "@tuitor/schemas";
+import {
+  DEFAULT_WARM_WINDOW_MS,
+  type Digest,
+  type DispatchRequest,
+  PROTOCOL_VERSION,
+} from "@tuitor/schemas";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "../src/flow";
 
 // The learn/resume orchestration, driven over an in-process Dispatch exactly as it runs over the
@@ -46,6 +51,24 @@ describe("slugTrack", () => {
   test("a topic with no alphanumerics falls back to untitled, never an empty id", () => {
     expect(slugTrack("!!!")).toBe("track:untitled");
   });
+
+  // G5: the id is the Track's stable identity — it must be the TOPIC, not the request prose around it.
+  test("a request-verb framing slugs to the topic, not the imperative prose", () => {
+    expect(slugTrack("teach me binary search")).toBe("track:binary-search");
+    expect(slugTrack("teach me about quicksort")).toBe("track:quicksort");
+    expect(slugTrack("explain how recursion works")).toBe("track:recursion-works");
+    expect(slugTrack("what is a monad")).toBe("track:monad");
+    // The bare topic is unchanged — the create-or-reopen contract still maps "Rust Ownership" and a
+    // "teach me rust ownership" request to the same Track.
+    expect(slugTrack("teach me rust ownership")).toBe(slugTrack("Rust Ownership"));
+  });
+
+  test("a run-on topic is bounded, so a sentence never becomes the id", () => {
+    const slug = slugTrack(
+      "the complete history of the roman empire from founding to fall and beyond",
+    );
+    expect(slug.slice("track:".length).split("-").length).toBeLessThanOrEqual(8);
+  });
 });
 
 describe("learn create-or-reopen", () => {
@@ -62,6 +85,46 @@ describe("learn create-or-reopen", () => {
     expect(b.reopened).toBe(true);
     expect(b.track).toBe(a.track); // same Track, different Session
     expect(b.session).toBe("sB");
+  });
+
+  test("posture (G1) threads through learn -> learnTrack -> the opening Digest", async () => {
+    const d = new Dispatch(openDb(":memory:"));
+    let t = 1000;
+    const clock = () => (t += 1000);
+    // `tuitor ask` opens with posture "answer"; the daemon stamps it on the opening wake.
+    await learn(
+      inProcessCaller(d, "sA"),
+      "big-O of binary search",
+      deps("sA", clock),
+      undefined,
+      "answer",
+    );
+    const got: Digest[] = [];
+    d.subscribe("sA", (dg) => got.push(dg));
+    // The opening learner_message (what runAsk seeds) wakes the agent with the posture attached.
+    d.handle({
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "sA-msg",
+      caller: "renderer",
+      method: "emitEvent",
+      params: { event: { kind: "learner_message", atMs: clock(), text: "big-O of binary search" } },
+      context: { nowMs: t, session: "sA" },
+    });
+    expect(got[0]?.posture).toBe("answer");
+
+    // `tuitor learn` opens with posture "teach"; a learn with no posture omits it (the daemon default).
+    await learn(inProcessCaller(d, "sB"), "binary search", deps("sB", clock), undefined, "teach");
+    const teach: Digest[] = [];
+    d.subscribe("sB", (dg) => teach.push(dg));
+    d.handle({
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "sB-msg",
+      caller: "renderer",
+      method: "emitEvent",
+      params: { event: { kind: "learner_message", atMs: clock(), text: "Teach me binary search" } },
+      context: { nowMs: t, session: "sB" },
+    });
+    expect(teach[0]?.posture).toBe("teach");
   });
 
   test("learn runs the Syllabus propose -> ratify flow when one is supplied", async () => {

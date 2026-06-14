@@ -336,6 +336,13 @@ export type TimelineNode = z.infer<typeof TimelineNode>;
 // §3c). `values` is row-major; rows must be rectangular (the interpreter assumes a grid). Row/column
 // labels are optional. The agent supplies the numbers; the interpreter owns the color scale. No
 // geometry — the cell size is the renderer's.
+// `cursor` (G12, additive — SCENE_VERSION unchanged) is the "you are here" cell on the surface: the
+// renderer rings/marks the cell at {row,col} so a manipulable-param slider can patch it and the
+// learner literally watches the dot move across the loss surface (the promised "dot on the surface").
+// Optional + out-of-bounds is dropped (never a crash), so every prior heatmap parses unchanged.
+export const HeatmapCursor = z.object({ row: z.number().int(), col: z.number().int() }).strict();
+export type HeatmapCursor = z.infer<typeof HeatmapCursor>;
+
 export const HeatmapNode = z
   .object({
     type: z.literal("heatmap"),
@@ -343,6 +350,7 @@ export const HeatmapNode = z
     values: z.array(z.array(z.number())),
     rowLabels: z.array(z.string()).optional(),
     colLabels: z.array(z.string()).optional(),
+    cursor: HeatmapCursor.optional(),
   })
   .strict();
 export type HeatmapNode = z.infer<typeof HeatmapNode>;
@@ -856,9 +864,13 @@ function nodeOutline(node: SceneNode, depth: number): string {
         .join("\n");
     }
     case "heatmap": {
+      const cur = node.cursor;
       const lines = node.values.map((row, r) => {
         const label = node.rowLabels?.[r] ?? `row ${r}`;
-        return `${pad}${label}: ${row.join(" ")}`;
+        const cells = row.map((v, c) =>
+          cur && cur.row === r && cur.col === c ? `[${v}]` : `${v}`,
+        );
+        return `${pad}${label}: ${cells.join(" ")}`;
       });
       if (node.colLabels) lines.unshift(`${pad}columns: ${node.colLabels.join(" ")}`);
       return lines.join("\n");

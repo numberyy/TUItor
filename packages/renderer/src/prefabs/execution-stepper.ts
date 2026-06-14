@@ -13,6 +13,7 @@ import {
 import type { ExecutionFrame, ExecutionStepperProps } from "@tuitor/schemas";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { cueLine, exploratoryCue } from "./cue";
 
 // Execution-stepper Prefab (slice R3; catalog §4 — the Python-Tutor model, highest value for
 // coding). The learner pages a precomputed execution trace frame by frame, watching the machine
@@ -49,8 +50,8 @@ export const executionStepperPrefab: PrefabDef<ExecutionStepperProps> = {
     },
     events: [{ name: "stepped", payloadSchema: { type: "object" } }],
   }),
-  mount({ ctx, props }) {
-    return new ExecutionStepperRenderable(ctx, props);
+  mount({ ctx, props, onContinue }) {
+    return new ExecutionStepperRenderable(ctx, props, onContinue);
   },
 };
 
@@ -65,10 +66,19 @@ class ExecutionStepperRenderable extends BoxRenderable {
   private revealed = false;
   private readonly body: BoxRenderable;
   private readonly statusLine: TextRenderable;
+  // The advancement cue line (G10): the step keys + "[enter] continue · [tab] message tutor".
+  private readonly cueLineView: TextRenderable;
+  // Latched so the continue wake fires once after the learner reaches the end of the trace.
+  private continued = false;
 
   constructor(
     ctx: RenderContext,
     private readonly props: ExecutionStepperProps,
+    // The explicit-continue wake (G10/G11): after paging to the last frame the learner presses [enter]
+    // to continue, emitting a widget_continue so the agent renders the next step. Absent on a non-live
+    // mount (the trace still pages; only the continue is inert). [enter] mid-trace stays the predict
+    // commit / a plain advance — only the last-frame [enter] continues.
+    private readonly onContinue?: () => void,
   ) {
     super(ctx, {
       id: "execution-stepper",
@@ -87,6 +97,12 @@ class ExecutionStepperRenderable extends BoxRenderable {
     this.add(this.body);
     this.statusLine = new TextRenderable(ctx, { content: "" });
     this.add(this.statusLine);
+    // The consistent advancement cue (G10): tells the learner to step through then [enter] to continue,
+    // and always keeps "[tab] message tutor" reachable+discoverable while the stepper holds focus.
+    this.cueLineView = new TextRenderable(ctx, {
+      content: cueLine(exploratoryCue(props.continueCue)),
+    });
+    this.add(this.cueLineView);
 
     // Warm-resume restore (ADR-0013): re-seed the paged-to frame and any in-progress prediction. An
     // out-of-range frame is clamped (never a crash); a restored predict frame with a prediction
@@ -127,6 +143,15 @@ class ExecutionStepperRenderable extends BoxRenderable {
         this.redraw();
         return;
       }
+      return;
+    }
+    // At the last frame (revealed, no pending prediction), [enter] is the explicit continue (G10/G11):
+    // there is nowhere further to step, so it emits the widget_continue wake once (latched) and the
+    // agent renders the next step. Before the end, [enter] is not bound here (n/space/right advance).
+    if (k.name === "return" && this.frame === this.props.frames.length - 1) {
+      if (this.continued) return;
+      this.continued = true;
+      this.onContinue?.();
       return;
     }
     // Otherwise n/[space]/[right] steps forward, p/[left] steps back (the Scene-walkthrough keys).

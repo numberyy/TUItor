@@ -2,6 +2,16 @@ import { z } from "zod";
 import { Scene, ScenePatch } from "./scene";
 import { SyllabusStatus } from "./syllabus";
 
+// The learner-facing advancement cue (G10) carried by an EXPLORATORY prefab: the one consistent line the
+// renderer shows so the learner always knows how to proceed and that talking to the tutor stays reachable
+// ("explore, then [enter] to continue — [tab] message tutor"). Unlike a quiz (which auto-advances on
+// answer), an exploratory widget has no answer to grade, so the learner must explicitly continue (emitting
+// the `widget_continue` wake). The cue text the renderer DEFAULTS to is the renderer's; this optional field
+// lets the agent OVERRIDE the wording per widget ("drag both sliders, then [enter] to continue") — additive,
+// absent ⇒ the renderer's default cue. Shared here so all exploratory prefabs read one shape, not a literal each.
+export const ContinueCue = z.string().min(1);
+export type ContinueCue = z.infer<typeof ContinueCue>;
+
 // New canvas-prefab props (adaptive-canvas scope §4). The interactive-shell prefabs the taxonomy
 // needs beyond the v0.1 assessment widgets and the worked-example: an execution stepper, a
 // learner-paced animation transport, a manipulable parameter (slider) bound to a live redraw, and a
@@ -70,6 +80,9 @@ export const ExecutionStepperProps = z
     source: z.string(),
     language: z.string(),
     frames: z.array(ExecutionFrame).min(1),
+    // Optional per-widget advancement-cue override (G10). Absent ⇒ the renderer's default exploratory
+    // cue. The widget_continue wake fires when the learner reaches the end and explicitly continues.
+    continueCue: ContinueCue.optional(),
     // Warm-resume restore (ADR-0013): the frame index the learner had paged to (-1 = before any
     // frame, the base, mirroring the Scene/worked-example base-step convention) and any in-progress
     // prediction text. Absent on a fresh mount.
@@ -106,6 +119,9 @@ export const AnimationTransportProps = z
     // whose steps cross a gate disallows scrubbing PAST an unattempted gate — enforced renderer-side
     // off the Scene's gate steps, not by this flag (the flag is only the learner-control affordance).
     scrubbable: z.boolean().optional(),
+    // Optional per-widget advancement-cue override (G10). Absent ⇒ the renderer's default exploratory
+    // cue. The widget_continue wake fires when the learner reaches the end and explicitly continues.
+    continueCue: ContinueCue.optional(),
     restore: z
       .object({
         step: z.number().int().min(-1).optional(),
@@ -159,6 +175,10 @@ export const ManipulableParamProps = z
     scene: Scene,
     params: z.array(Manipulable).min(1),
     bindings: z.array(ParamBinding),
+    // Optional per-widget advancement-cue override (G10). Absent ⇒ the renderer's default exploratory
+    // cue ("explore, then [enter] to continue"). The widget_continue wake fires on the explicit continue;
+    // dragging the sliders stays tokenless (client-side patches), only the continue wakes the agent.
+    continueCue: ContinueCue.optional(),
     restore: z
       .object({
         // The learner's last parameter positions by id, re-seeded on re-mount.

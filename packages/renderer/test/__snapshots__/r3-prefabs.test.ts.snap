@@ -1,0 +1,41 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`manipulable cursor on the loss surface (G12) the base frame rings the seed cursor cell and shows the continue cue 1`] = `
+"┌─manipulate───────────────────────────────────────────────────────────┐
+│ ▸ gradient step  [●───────────────────] 0                            │
+│ ┌─heatmap──────────────────────────────────────────────────────────┐ │
+│ │     b-    b0    b+                                               │ │
+│ │ w- ◀   9▶    6     9                                             │ │
+│ │ w0     6     1     6                                             │ │
+│ │ w+     9     6     9                                             │ │
+│ │                                                                  │ │
+│ └──────────────────────────────────────────────────────────────────┘ │
+│ [↑↓] pick slider   [←→ / -+] adjust                                  │
+│ explore, then [enter] to continue   [tab] message tutor              │
+└──────────────────────────────────────────────────────────────────────┘
+                                                                        
+                                                                        
+                                                                        
+                                                                        
+"
+`;
+
+exports[`manipulable cursor on the loss surface (G12) nudging the slider walks the ringed cursor across the surface to the minimum 1`] = `
+"┌─manipulate───────────────────────────────────────────────────────────┐
+│ ▸ gradient step  [━━━━━━━━━━━━━━━━━━━●] 2                            │
+│ ┌─heatmap──────────────────────────────────────────────────────────┐ │
+│ │     b-    b0    b+                                               │ │
+│ │ w-     9     6     9                                             │ │
+│ │ w0     6 ◀   1▶    6                                             │ │
+│ │ w+     9     6     9                                             │ │
+│ │                                                                  │ │
+│ └──────────────────────────────────────────────────────────────────┘ │
+│ [↑↓] pick slider   [←→ / -+] adjust                                  │
+│ explore, then [enter] to continue   [tab] message tutor              │
+└──────────────────────────────────────────────────────────────────────┘
+                                                                        
+                                                                        
+                                                                        
+                                                                        
+"
+`;

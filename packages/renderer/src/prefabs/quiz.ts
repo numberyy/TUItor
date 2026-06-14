@@ -12,6 +12,7 @@ import type { AttemptContext, HintLadder } from "@tuitor/schemas";
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { cueLine } from "./cue";
 import { hintAffordance } from "./hint";
 
 // Quiz Prefab: multiple-choice and short-answer. Arrow keys move the MCQ selection, Enter
@@ -116,8 +117,10 @@ class QuizRenderable extends BoxRenderable {
     });
     this.add(this.hint.view);
 
+    // The advancement cue (G10): a quiz AUTO-advances on answer (submitting wakes the agent), so the
+    // cue names the submit action and keeps "[tab] message tutor" discoverable while it holds focus.
     this.statusLine = new TextRenderable(ctx, {
-      content: { chunks: [dim("[enter] submit  [h] hint  [r] reveal")] } as StyledText,
+      content: cueLine("[enter] submit  [h] hint  [r] reveal"),
     });
     this.add(this.statusLine);
 

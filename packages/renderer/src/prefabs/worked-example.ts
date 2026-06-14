@@ -12,6 +12,7 @@ import {
 import type { AttemptContext, HintLadder, WorkedExampleStep } from "@tuitor/schemas";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { cueLine } from "./cue";
 
 // Worked-example / step-reveal Prefab (audit P0-2). The first INTERACTIVE prefab that is an ENCODING
 // event, not an assessment: every other interactive prefab (quiz/flashcard/editor/explain-back) is a
@@ -192,8 +193,11 @@ class WorkedExampleRenderable extends BoxRenderable {
   }
 
   private renderStatus(): StyledText {
+    // The advancement cue (G10): a worked example advances step-by-step on [space] (its mount is an
+    // encoding event, so finishing wakes the agent). The walkable states name the [space] action and
+    // keep "[tab] message tutor" discoverable; the prediction-typing and terminal states stay plain.
     if (this.step < 0) {
-      return { chunks: [dim("[space] start")] } as StyledText;
+      return cueLine("[space] start");
     }
     if (this.step >= this.props.steps.length) {
       return { chunks: [fg(theme.muted)("done")] } as StyledText;
@@ -203,6 +207,6 @@ class WorkedExampleRenderable extends BoxRenderable {
       return { chunks: [dim("type your prediction, then [enter] to reveal")] } as StyledText;
     }
     const last = this.step === this.props.steps.length - 1;
-    return { chunks: [dim(last ? "[space] finish" : "[space] next step")] } as StyledText;
+    return cueLine(last ? "[space] finish" : "[space] next step");
   }
 }

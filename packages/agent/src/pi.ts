@@ -29,7 +29,7 @@ import {
 } from "./context";
 import type { AgentPort, DispatchMove, EmitTurnMove } from "./port";
 import { PEDAGOGY_PROMPT } from "./prompt";
-import { callTool, TUTORING_TOOLS, type TutoringTool } from "./tools";
+import { callTool, type TutoringTool, tutoringToolsFor, WEB_SEARCH_PROVIDER } from "./tools";
 import { zodToTypebox } from "./typebox";
 
 // The pi adapter (ADR-0002, ADR-0017; doc 6 §6): the AgentPort implementation backed by pi's
@@ -97,10 +97,13 @@ function toPiTool(t: TutoringTool, emit: EmitMove): ToolDefinition {
   } as ToolDefinition;
 }
 
-// Build the full tutoring tool set as pi ToolDefinitions. This is the only set the model sees;
-// pi's read/bash/edit/write are disabled at session creation.
-export function buildTutoringToolDefs(emit: EmitMove): ToolDefinition[] {
-  return TUTORING_TOOLS.map((t) => toPiTool(t, emit));
+// Build the tutoring tool set as pi ToolDefinitions for this session's provider. This is the only set
+// the model sees; pi's read/bash/edit/write are disabled at session creation. Provider-gated tools
+// (web_search) are included only when the provider hosts them (tutoringToolsFor), so a non-codex
+// session never sees web search — it simply isn't advertised (G8: degrade silently, never a hard dep).
+// The set MUST match buildFrozenContext's so the frozen prefix advertises exactly what is callable.
+export function buildTutoringToolDefs(emit: EmitMove, provider: string): ToolDefinition[] {
+  return tutoringToolsFor(provider).map((t) => toPiTool(t, emit));
 }
 
 // A measured per-turn usage report (v0.2 cost meter; prerequisites "cost meter"). pi exposes the
@@ -435,11 +438,19 @@ export type PiSessionDeps = {
 // The frozen context the assembler and pi both build from. The profile snapshot is captured once
 // at session start (ADR-0011); the tools are advertised to the assembler's prefix as name +
 // description + typebox schema, so the prefix reflects exactly what the model can call.
-export function buildFrozenContext(profileSnapshot: string): FrozenContext {
+// The tools advertised in the prefix are this session's provider-gated set (G8): web_search is in the
+// prefix only when the provider hosts it, so the frozen prefix reflects EXACTLY what the model may call
+// (ADR-0011 honesty). The set is fixed for the session (one provider per loop), so the prefix stays
+// byte-identical across the session's turns; it legitimately differs across providers (different
+// callable set). Defaults to the codex provider so the no-arg test callers see the full set.
+export function buildFrozenContext(
+  profileSnapshot: string,
+  provider = WEB_SEARCH_PROVIDER,
+): FrozenContext {
   return {
     systemPrompt: PEDAGOGY_PROMPT,
     profileSnapshot,
-    tools: TUTORING_TOOLS.map((t) => ({
+    tools: tutoringToolsFor(provider).map((t) => ({
       name: t.method,
       description: t.description,
       parameters: zodToTypebox(t.params),
@@ -527,7 +538,7 @@ export async function createPiSession(
     // registry entirely, including the extras (grep/find/ls), so none can ever be advertised.
     noTools: "builtin",
     excludeTools: PI_CODING_TOOLS,
-    customTools: buildTutoringToolDefs(deps.emit),
+    customTools: buildTutoringToolDefs(deps.emit, deps.config.provider),
     // Reasoning effort (the Codex tutor defaults to "low" for fast turns, config.ts; raise via
     // TUITOR_AGENT_REASONING_EFFORT). pi clamps it to the model's supported thinking levels and maps
     // it to the provider's reasoning-effort param; omitted →
@@ -687,7 +698,7 @@ export async function createPiAgent(deps: PiAgentDeps): Promise<PiAgent> {
     config: deps.config,
     dataDir: deps.dataDir,
     model: deps.model,
-    frozen: buildFrozenContext(deps.profileSnapshot),
+    frozen: buildFrozenContext(deps.profileSnapshot, deps.config.provider),
     conversation,
     traceNow: deps.traceNow,
     traceTimer: deps.traceTimer,

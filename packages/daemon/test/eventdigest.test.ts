@@ -19,9 +19,9 @@ function message(atMs: number, text = "why?"): Event {
 }
 
 describe("Wake-policy table is pinned and exhaustive", () => {
-  test("the policy version is 2 (a behavior change is a deliberate bump, not silent drift)", () => {
-    expect(WAKE_POLICY_VERSION).toBe(2);
-    expect(POLICY.version).toBe(2);
+  test("the policy version is 3 (a behavior change is a deliberate bump, not silent drift)", () => {
+    expect(WAKE_POLICY_VERSION).toBe(3);
+    expect(POLICY.version).toBe(3);
   });
 
   test("every event kind has a wake behavior (exhaustive over the EventKind union)", () => {
@@ -38,6 +38,9 @@ describe("Wake-policy table is pinned and exhaustive", () => {
     // A walkthrough step transition coalesces too (v0.2): the agent learns position from a Digest,
     // never woken per step.
     expect(POLICY.behavior.step_advanced).toBe("coalesce");
+    // An exploratory-widget continue coalesces too (v3; G10/G11): the explicit advance wakes the agent
+    // to render the next step, but as a mechanical burst, not an urgent immediate wake.
+    expect(POLICY.behavior.widget_continue).toBe("coalesce");
   });
 });
 
@@ -356,6 +359,39 @@ describe("Wake-policy overrides: suppress drops the wake but records the event",
     const ed = new EventDigest("s");
     ed.setOverrides({ learner_message: { wake: "suppress" } });
     expect(ed.ingest(message(0, "explain"))).toEqual([]);
+  });
+});
+
+// --- G1: opening posture stamped on the FIRST composed Digest only -------------------------
+
+describe("Opening posture (G1)", () => {
+  test("the posture set before the first wake rides ONLY the opening Digest", () => {
+    const ed = new EventDigest("s");
+    ed.setOpeningPosture("answer");
+    const first = ed.ingest(message(0, "big-O of binary search"));
+    expect(first[0]?.posture).toBe("answer");
+    // A later wake omits posture — the agent inherits the one it already read (absent ⇒ teach).
+    const second = ed.ingest(message(1000, "follow-up"));
+    expect(second[0]?.posture).toBeUndefined();
+  });
+
+  test("teach posture stamps the opening Digest the same way", () => {
+    const ed = new EventDigest("s");
+    ed.setOpeningPosture("teach");
+    expect(ed.ingest(message(0, "teach me binary search"))[0]?.posture).toBe("teach");
+  });
+
+  test("with no posture set, the opening Digest carries none (the teach default, absent on the wire)", () => {
+    const ed = new EventDigest("s");
+    expect(ed.ingest(message(0, "hi"))[0]?.posture).toBeUndefined();
+  });
+
+  test("posture rides a coalesced burst's opening Digest too (first composed, not first ingest)", () => {
+    const ed = new EventDigest("s");
+    ed.setOpeningPosture("answer");
+    // No immediate wake yet (a mechanical kind coalesces); the FIRST composed Digest is the burst flush.
+    ed.ingest(answered(0, "i", true));
+    expect(ed.flush()[0]?.posture).toBe("answer");
   });
 });
 

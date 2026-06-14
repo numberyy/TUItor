@@ -128,6 +128,34 @@ export function liveActivity(session: string): string {
   return `${session}:live`;
 }
 
+// A coalescing single-flight wrapper for an idempotent async producer (adversarial P2). Triggering it
+// while a run is in flight does NOT start a second concurrent run — it schedules exactly ONE trailing
+// run after the current one settles, so the last trigger's effect always lands without two runs ever
+// overlapping. Used for the cost-meter refresh: a burst of `usage` ops would otherwise fire overlapping
+// refreshes that race on the driver's single status-bar handle (read-then-unmount-then-remount is
+// check-then-act) and could stack or orphan the pinned bar. `run` MUST guard its own errors (the
+// cost-meter caller catches to stderr); the coalescer settles the in-flight latch in `finally` so it
+// never wedges, but it does not invent error handling — a `run` that can reject must own that itself.
+export function coalesceSingleFlight(run: () => Promise<void>): () => void {
+  let inFlight = false;
+  let queued = false;
+  const fire = (): void => {
+    if (inFlight) {
+      queued = true;
+      return;
+    }
+    inFlight = true;
+    run().finally(() => {
+      inFlight = false;
+      if (queued) {
+        queued = false;
+        fire();
+      }
+    });
+  };
+  return fire;
+}
+
 // Stand up the live session: a renderer in this process, a Shell with the learner-message footer,
 // and the live driver fed by the socket Canvas push stream — subscribed AFTER the renderer is up so
 // the late-attach snapshot lands on a ready Shell (warm resume restores the canvas; cold starts
@@ -180,11 +208,23 @@ export async function startLiveSession(
   //    learner, so this is the ONLY surface for them — review never waits on a model.
   // Fire-and-forget like every renderer push; a rejected read is surfaced loudly to stderr (never
   // swallowed) and only lags a footer/self-grade card — it gates no pedagogy.
+  //
+  // refreshCostMeter SINGLE-FLIGHT (adversarial P2): a burst of `usage` ops would otherwise fire
+  // overlapping fire-and-forget refreshes that race on the driver's one status-bar handle
+  // (read-then-unmount-then-remount is check-then-act) and can stack or orphan the pinned bar. The
+  // coalescer holds one refresh in flight and folds concurrent `usage` ops into a single trailing
+  // refresh, so the final cumulative number always lands without ever running two refreshes at once.
+  // Built on the first `usage` op (the driver is in hand there); the same coalescer then serves every
+  // later `usage` op, so two refreshes never overlap for the life of the session.
+  let refreshCost: (() => void) | undefined;
   const onApplied = (op: CanvasOp, drv: LiveDriver): void => {
     if (op.type === "usage") {
-      drv
-        .refreshCostMeter()
-        .catch((e) => process.stderr.write(`cost-meter refresh failed: ${String(e)}\n`));
+      refreshCost ??= coalesceSingleFlight(async () => {
+        await drv
+          .refreshCostMeter()
+          .catch((e) => process.stderr.write(`cost-meter refresh failed: ${String(e)}\n`));
+      });
+      refreshCost();
     }
     if (op.type === "mount") {
       drv

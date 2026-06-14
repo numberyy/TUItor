@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { createTestRenderer } from "@opentui/core/testing";
 import { type DaemonRunHandle, runDaemon } from "@tuitor/daemon";
 import { PROTOCOL_VERSION } from "@tuitor/schemas";
 import { call, connectOrSpawn, disconnect } from "../src/client";
-import { liveActivity, startLiveSession } from "../src/live";
+import { coalesceSingleFlight, liveActivity, startLiveSession } from "../src/live";
 import { reapDaemonsForDataDir } from "./daemon-reap";
 
 // The CLI live session end-to-end through the REAL socket with the SCRIPTED agent (design §4-§5,
@@ -322,4 +322,63 @@ async function waitForAttempt(
 
 test("liveActivity names a stable session-scoped activity", () => {
   expect(liveActivity("sess:1")).toBe("sess:1:live");
+});
+
+// The cost-meter reentrancy guard (adversarial P2): the coalescer behind onApplied's `usage` refresh.
+describe("coalesceSingleFlight (cost-meter reentrancy guard)", () => {
+  // A queue of resolvers, one per started run, so a test can release runs one at a time and observe
+  // that two never overlap.
+  function makeRun() {
+    const releasers: Array<() => void> = [];
+    let active = 0;
+    let maxActive = 0;
+    let runs = 0;
+    const run = () => {
+      runs += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise<void>((resolve) => {
+        releasers.push(() => {
+          active -= 1;
+          resolve();
+        });
+      });
+    };
+    const releaseOne = async () => {
+      releasers.shift()?.();
+      // Drain microtasks so the .finally chain (and any queued trailing run) settles.
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    return { run, releaseOne, stats: () => ({ runs, maxActive, active }) };
+  }
+
+  test("never runs two refreshes concurrently and folds a burst into one trailing run", async () => {
+    const h = makeRun();
+    const fire = coalesceSingleFlight(h.run);
+
+    // A burst of triggers while the first run is parked: only ONE run starts now.
+    fire();
+    fire();
+    fire();
+    fire();
+    expect(h.stats().runs).toBe(1);
+    expect(h.stats().maxActive).toBe(1);
+
+    // Release the first run → the single coalesced trailing run fires (the four extra triggers folded
+    // into exactly one), still never overlapping.
+    await h.releaseOne();
+    expect(h.stats().runs).toBe(2);
+    expect(h.stats().maxActive).toBe(1);
+
+    // Release the trailing run → nothing is queued, so no further run starts.
+    await h.releaseOne();
+    expect(h.stats().runs).toBe(2);
+    expect(h.stats().active).toBe(0);
+
+    // A fresh trigger after everything settled starts cleanly (the latch reset).
+    fire();
+    expect(h.stats().runs).toBe(3);
+    await h.releaseOne();
+  });
 });

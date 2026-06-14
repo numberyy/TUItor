@@ -44,6 +44,7 @@ import {
   type TreeNodeItem,
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
+import { cueLine } from "./prefabs/cue";
 import { flashcardPrefab } from "./prefabs/flashcard";
 import { quizPrefab } from "./prefabs/quiz";
 import { theme } from "./theme";
@@ -98,6 +99,12 @@ export class SceneRenderable extends BoxRenderable {
   // The live gate-affordance mount (the linked Item's quiz/flashcard) shown when a forward
   // advance is Refused, so an attempt unlocks the gate. Cleared once the gate is crossed.
   private gateAffordance: Renderable | undefined;
+  // The learner-facing navigation cue (G13/I3): a live (gated) walkthrough tells the learner how to
+  // step forward AND back. Back-navigation already works (prev() folds backward without a re-gate —
+  // a passed step's gate was already satisfied), but nothing SAID so, so the learner felt one-way.
+  // Shown only on the live path (a gate is wired): the renderer-local body the transport/manipulable
+  // wrap brings its own cue, so an un-gated SceneRenderable stays cue-free (no double footer).
+  private navCue: TextRenderable | undefined;
 
   constructor(ctx: RenderContext, scene: Scene, gate?: SceneGate, restoreStep?: number) {
     super(ctx, {
@@ -182,6 +189,12 @@ export class SceneRenderable extends BoxRenderable {
     }
     if (this.busy) return;
     this.busy = true;
+    // The position the round-trip started from. A backward move (the fast-path above) bypasses the busy
+    // latch, so the learner can press [←] while this forward advance is in flight (the new "[←] back"
+    // cue actively invites it). If they do, currentStep moves and this forward result is STALE — applying
+    // it would snap them forward again. Guard both branches on the start position so a late forward
+    // result never clobbers a backward fold the learner made mid-flight.
+    const from = this.currentStep;
     try {
       const res = (
         await this.gate.client.call({
@@ -189,6 +202,9 @@ export class SceneRenderable extends BoxRenderable {
           params: { handle: this.gate.handle, to: index },
         })
       ).result;
+      // A backward move landed during the round-trip — the learner left this position. Honor it: do not
+      // snap forward, and do not mount a gate affordance for a crossing they no longer want.
+      if (this.currentStep !== from) return;
       if (res.outcome === "ok") {
         this.clearGateAffordance();
         this.applyStep(index);
@@ -264,8 +280,18 @@ export class SceneRenderable extends BoxRenderable {
     this.gateAffordance = buildGateAffordance(this.ctx, parsed, this.gate);
     if (this.gateAffordance) {
       this.add(this.gateAffordance);
+      // Re-append the nav cue AFTER the gate affordance so it truly sits last (redraw added it right
+      // after the body, before this later mount) — the cue belongs under the whole widget, never wedged
+      // between the body and the locked quiz.
+      this.reappendNavCue();
       this.gateAffordance.focus();
     }
+  }
+
+  // Move the nav cue to the end of the child list (re-add removes-then-appends in opentui). Called after
+  // a later child (the gate affordance) mounts so the cue stays the last row.
+  private reappendNavCue(): void {
+    if (this.navCue) this.add(this.navCue);
   }
 
   // The first gate a forward advance crosses — the one the Refusal names. A gate at index g
@@ -315,6 +341,25 @@ export class SceneRenderable extends BoxRenderable {
       this.title = `${titleFor(root)} (text outline)`;
     }
     this.add(this.body);
+    this.redrawNavCue();
+  }
+
+  // The navigation cue (G13/I3): on the live (gated) path only, a dim footer naming forward/back step
+  // keys plus the standing "[tab] message tutor" affordance (cueLine, the one shared cue shape). "[←]
+  // back" appears only when a back exists (currentStep > -1) — going back is always safe here (a passed
+  // step's gate was already satisfied, so prev() never re-gates). Re-rendered each fold so the back
+  // affordance tracks the position. redraw() adds it right after the body; when a gate affordance mounts
+  // LATER (mountGateAffordance), reappendNavCue moves it back to the end so it truly sits under the
+  // whole widget, never wedged between the body and the locked quiz.
+  private redrawNavCue(): void {
+    if (!this.gate) return;
+    if (this.navCue) {
+      this.remove(this.navCue.id);
+      this.navCue.destroyRecursively();
+    }
+    const back = this.currentStep > -1 ? "   [←]/p back" : "";
+    this.navCue = new TextRenderable(this.ctx, { content: cueLine(`[n]/→ next${back}`) });
+    this.add(this.navCue);
   }
 }
 
@@ -692,19 +737,32 @@ function renderHeatmap(ctx: RenderContext, node: HeatmapNode): TextRenderable {
     0,
     ...(node.values.map((_, r) => (node.rowLabels?.[r] ?? "").length) ?? [0]),
   );
+  // The "you are here" dot (G12): a manipulable-param slider patches node.cursor to walk a marked cell
+  // across the surface. An out-of-bounds cursor draws nothing (never a crash) — the agent may patch a
+  // value the grid does not have. The cell carries the same density bg; the cursor adds a bold ring
+  // (◀v▶) so the dot reads under captureCharFrame (glyphs, not color) AND for a color-blind learner.
+  const cur = node.cursor;
   const chunks: TextChunk[] = [];
   if (node.colLabels && node.colLabels.length > 0) {
     chunks.push(plain(" ".repeat(rowLabelW ? rowLabelW + 1 : 0)));
-    for (const c of node.colLabels) chunks.push(fg(theme.muted)(`${c.slice(0, 4).padEnd(4)} `));
+    for (const c of node.colLabels) chunks.push(fg(theme.muted)(` ${c.slice(0, 4).padEnd(4)} `));
     chunks.push(plain("\n"));
   }
   node.values.forEach((row, r) => {
     if (rowLabelW > 0) {
       chunks.push(fg(theme.muted)(`${(node.rowLabels?.[r] ?? "").padEnd(rowLabelW)} `));
     }
-    row.forEach((v) => {
+    row.forEach((v, c) => {
       const t = (v - min) / span;
-      chunks.push(bg(heatColor(t))(fg(theme.text)(`${String(v).slice(0, 4).padStart(4)} `)));
+      const num = String(v).slice(0, 4);
+      const here = cur && cur.row === r && cur.col === c;
+      // Six cells per value so the two-sided cursor ring sits flush WITHOUT eating a value digit: "◀" +
+      // 4-padded value + "▶" on the cursor cell, a plain space-padded value otherwise (both width 6, so
+      // the grid columns stay aligned). The 4-char value keeps a digit a 3-wide cell would have dropped
+      // (e.g. 12.5, -9.5) — the cell numbers are part of what a loss-surface heatmap teaches.
+      const cell = here ? `◀${num.padStart(4)}▶` : ` ${num.padStart(4)} `;
+      const styled = bg(heatColor(t))(fg(theme.text)(cell));
+      chunks.push(here ? bold(styled) : styled);
     });
     chunks.push(plain("\n"));
   });

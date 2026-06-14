@@ -169,7 +169,8 @@ export async function runLearn(
   const conn = await connectOrSpawn(env);
   const caller = socketCaller(conn, session);
   // Override sessionId so the Caller's session matches the one learn opens (one sitting, one id).
-  await learn(caller, plan.label, { ...deps, sessionId: () => session });
+  // Posture "teach" (G1): the full curriculum — stamped on the opening Digest so the agent plans.
+  await learn(caller, plan.label, { ...deps, sessionId: () => session }, undefined, "teach");
   if (plan.ingested && plan.path) {
     // The entry-trust decision (ADR-0027 slice 3). Default is RESTRICTED — but the learner can vouch
     // for the source: `--trust`, a remembered always-trust (persisted per-path, honored here), or the
@@ -188,6 +189,31 @@ export async function runLearn(
   // honest path of design §4: an initial learner_message, immediate-wake. The material rides the
   // conversation, not the frozen prefix, so the cache prefix is untouched.
   await runLiveSession(conn, session, plan.seed, env, { mode: screenModeFromEnv(env) });
+  disconnect(conn);
+}
+
+// `tuitor ask "<question>"`: the QUICK posture (G1). The session opens with posture "answer" stamped on
+// the opening Digest, so the agent gives a concise answer (+ at most one inline visual) and offers
+// "[t] teach me this properly" — it does NOT spin up a syllabus/curriculum. Reuses the whole learn+live
+// machinery (same Track/Session/seed/live spine), differing only in the posture and the seed: no
+// PLAN_FIRST solicitation (that asks for a curriculum), and never file-ingestion (a question is not a
+// source to teach FROM). Posture is the opening turn's, never a cap — if the learner takes the teach
+// offer the agent runs the full curriculum from there.
+export async function runAsk(
+  question: string,
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  if (!tutorConfiguredOrReport(env)) process.exit(1);
+  const deps = liveDeps();
+  const session = deps.sessionId();
+  const conn = await connectOrSpawn(env);
+  const caller = socketCaller(conn, session);
+  // The Track opens on the question itself (slugged like any topic), with posture "answer" threaded to
+  // the daemon so the OPENING Digest carries it. Same session id the Caller uses (one sitting, one id).
+  await learn(caller, question, { ...deps, sessionId: () => session }, undefined, "answer");
+  // A bare question seed — concise-answer posture, NO PLAN_FIRST (that solicits a curriculum). The
+  // posture on the Digest is the load-bearing signal; this seed just states the question.
+  await runLiveSession(conn, session, question, env, { mode: screenModeFromEnv(env) });
   disconnect(conn);
 }
 
@@ -715,6 +741,7 @@ const HELP = `tuitor — agent-driven terminal learning (pre-release — \`tuito
 
 usage:
   tuitor                   home: your Subjects → Tracks (mastery + due); pick one to continue
+  tuitor ask "<question>"  a quick answer (one concise move + an offer to teach it properly), no syllabus
   tuitor learn "<topic>"   create or reopen a Track and begin a lesson
   tuitor learn <file> [--trust]  teach from a local file; restricted by default, --trust to vouch for it
   tuitor trust --list      list the outside sources you've chosen to always trust
@@ -794,6 +821,16 @@ if (import.meta.main) {
       process.exit(2);
     }
     await runLearn(topic, process.env, { trust });
+  } else if (cmd === "ask") {
+    // `tuitor ask "<question>"`: the quick-answer posture (G1). The question is the remaining args
+    // joined, so an unquoted multi-word question still works (a bare `tuitor ask` with no question is a
+    // usage error, never an empty Track).
+    const question = process.argv.slice(3).join(" ").trim();
+    if (!question) {
+      process.stderr.write('usage: tuitor ask "<question>"\n');
+      process.exit(2);
+    }
+    await runAsk(question);
   } else if (cmd === "trust") {
     // `tuitor trust --list` (default) / `tuitor trust --forget <path>`: manage the persisted
     // always-trust list (ADR-0027 slice 3).

@@ -22,6 +22,7 @@ import {
   PluginHost,
 } from "./plugin-host";
 import type { PrefabDef } from "./prefab";
+import { MESSAGE_TUTOR_HINT } from "./prefabs/cue";
 import { mountScene, type SceneGate } from "./scene";
 import { theme } from "./theme";
 
@@ -136,6 +137,14 @@ export class Shell {
   // widgets were paused. The banner is REPARENTED into the focus layer on takeover and back to the shell
   // column on restore, so it shows in BOTH modes. Built once on the first persistent notice.
   private restrictedBanner?: TextRenderable;
+  // The PERSISTENT focus-layer footer hint (G10/I1): a full-terminal `focus` lesson HIDES the shell
+  // column, taking the learner-message input ("message your tutor…") off screen — so a focused learner
+  // could neither see how to reach the tutor nor know the Tab cycle exists. This one-row hint is pinned
+  // at the BOTTOM of the focus layer for exactly that takeover, always showing "[tab] message tutor" so
+  // the affordance stays reachable+discoverable at any depth (the host owns the Tab cycle itself; this
+  // is its visible half). Built on mountFocus, destroyed with the layer on restore — it belongs to the
+  // takeover, not the shell column (in flow/pinned the real input is on screen, so no hint is needed).
+  private focusHint?: TextRenderable;
   // The progress tree (progress-UX design §5): ONE BoxRenderable in the transcript floor that owns the
   // whole "tutor is thinking…" surface — header (clock + live usage), tool rows, the reasoning trace, and
   // the streaming prose tail. Built lazily by setThinking(true); setThinking(false) destroyRecursively-s
@@ -259,9 +268,23 @@ export class Shell {
     def: PrefabDef<P>,
     props: P,
     placement: Placement = "flow",
+    // The explicit-continue seam (G10/G11): the live driver wires this for an exploratory prefab so it
+    // can emit a widget_continue wake on the learner's explicit continue (the driver owns the handle +
+    // clock the event needs). Absent on a non-live mount — the widget renders, only the wake is inert.
+    onContinue?: () => void,
+    // The revisit seam (G13/I3): the live driver wires this for the overview-map so the learner can
+    // re-open a prior Concept (which wakes the agent). Absent on a non-live mount — the map renders, only
+    // the revisit is inert.
+    onRevisit?: (concept: string) => void,
   ): { id: string; renderable: Renderable } {
     Placement.parse(placement);
-    const renderable = def.mount({ ctx: this.renderer, props, client: this.client });
+    const renderable = def.mount({
+      ctx: this.renderer,
+      props,
+      client: this.client,
+      onContinue,
+      onRevisit,
+    });
     return this.place(renderable, placement);
   }
 
@@ -303,6 +326,11 @@ export class Shell {
       width: "100%",
       height: "100%",
     });
+    // The lesson grows to fill the column so the "[tab] message tutor" hint below it is pinned to the
+    // BOTTOM of the takeover (not floating right under the lesson's natural height): a column child with
+    // flexGrow:1 takes the slack, pushing the flexShrink:0 hint to the floor. Without this the hint sat
+    // mid-screen and the comment below over-promised the layout.
+    renderable.flexGrow = 1;
     layer.add(renderable);
     // The persistent RESTRICTED badge follows the takeover so it stays visible in the full-screen lesson
     // (dogfood Finding 2): move it from the hidden shell column into the focus layer, pinned at the top.
@@ -310,6 +338,17 @@ export class Shell {
       this.root.remove(this.restrictedBanner.id);
       layer.insertBefore(this.restrictedBanner, renderable);
     }
+    // The persistent focus-layer footer hint (G10/I1): the takeover hid the learner-message input, so
+    // pin "[tab] message tutor" at the BOTTOM of the focus layer — the affordance stays discoverable
+    // even in a full-screen lesson. Created per takeover (the lesson `renderable` grows into the space
+    // above it via flexGrow on the layer column); destroyed with the layer on restore.
+    this.focusHint = new TextRenderable(this.renderer, {
+      id: "focus-hint",
+      width: "100%",
+      flexShrink: 0,
+      content: { chunks: [fg(theme.muted)(MESSAGE_TUTOR_HINT)] } as StyledText,
+    });
+    layer.add(this.focusHint);
     this.renderer.root.add(layer);
     this.focusTakeover = { id: renderable.id, layer, renderable };
     this.mounted.set(renderable.id, renderable);
@@ -334,6 +373,9 @@ export class Shell {
       t.layer.remove(this.restrictedBanner.id);
       this.root.insertBefore(this.restrictedBanner, this.transcript);
     }
+    // The focus-layer footer hint belongs to the takeover (G10/I1) — it is inside t.layer, so the
+    // destroyRecursively below tears it down; drop the reference so no stale handle survives.
+    this.focusHint = undefined;
     this.renderer.root.remove(t.layer.id);
     t.layer.destroyRecursively();
     this.root.visible = true;

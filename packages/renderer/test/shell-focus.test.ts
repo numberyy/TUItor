@@ -108,4 +108,20 @@ describe("Shell.mountFocus — full-terminal takeover", () => {
     expect(frame).toContain("RESTRICTED — two");
     expect(frame).not.toContain("RESTRICTED — one");
   });
+
+  // G10 / slice I1: a full-terminal focus lesson HIDES the learner-message input ("message your tutor…"),
+  // so the learner could neither reach the tutor nor know the Tab cycle existed. The focus layer now pins
+  // a persistent "[tab] message tutor" hint, and it is torn down with the layer on restore.
+  test("a focus takeover shows the persistent [tab] message tutor hint, gone on restore", async () => {
+    const { setup, shell } = await focusShell();
+    const focused = shell.mount(markdownPrefab, { text: "FULLSCREEN-SIM" }, "focus");
+    await setup.renderOnce();
+    const inFocus = setup.captureCharFrame();
+    expect(inFocus).toContain("FULLSCREEN-SIM");
+    expect(inFocus).toContain("[tab] message tutor");
+
+    shell.unmount(focused.id);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("[tab] message tutor");
+  });
 });

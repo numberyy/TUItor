@@ -120,5 +120,11 @@ export {
   superviseAgent,
   superviseJudge,
 } from "./supervisor";
-export { callTool, TUTORING_TOOLS, type TutoringTool } from "./tools";
+export {
+  callTool,
+  TUTORING_TOOLS,
+  type TutoringTool,
+  tutoringToolsFor,
+  WEB_SEARCH_PROVIDER,
+} from "./tools";
 export { SchemaConversionError, zodToTypebox } from "./typebox";

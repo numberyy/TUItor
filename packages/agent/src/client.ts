@@ -283,7 +283,18 @@ export async function runWakeLoop(
 ): Promise<void> {
   const emit = bindEmit(conn);
   while (!stop.stopped) {
-    const digest = await nextDigest(conn);
+    let digest: Digest;
+    try {
+      digest = await nextDigest(conn);
+    } catch (err) {
+      // Parked on the next Digest when the daemon stops supervising us (socket close → the digest
+      // waiter rejects with CONNECTION_LOST): this is the agent's normal end-of-life, not a fault —
+      // tuitord owns our lifetime and there is no wake to recover for. End the loop quietly so a clean
+      // shutdown does not surface an unhandled rejection. A rejection that is NOT a lost connection (or
+      // any error raised DURING a turn, below) is a real failure and still throws — never swallowed.
+      if (conn.socket.data.lost) return;
+      throw err;
+    }
     if (stop.stopped) return;
     await port.turn(digest, emit, clock());
   }

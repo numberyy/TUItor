@@ -55,9 +55,10 @@ The pi adapter and the **ContextAssembler** sit behind this same AgentPort seam:
 - **Config (config.ts)** — env-driven provider/model config (one model, ADR-0011). The API key is
   read from the environment and **never stored**; a missing key fails loud at startup, not at the
   first provider call.
-- **Pedagogy prompt (prompt.ts)** — tone and flow only, well under 2k tokens. The teaching rules
-  that must not be lost live in **Registrar** preconditions, not here (ADR-0005), and the prompt
-  says so.
+- **Pedagogy prompt (prompt.ts)** — tone, flow, and the per-domain "what to draw" playbook (~3K
+  tokens after the adaptive-canvas rewrite). It sits at the head of the byte-identical frozen prefix,
+  so its size is paid once per cache window, not per turn (ADR-0011). The teaching rules that must
+  not be lost live in **Registrar** preconditions, not here (ADR-0005), and the prompt says so.
 
 The process entrypoint (`main.ts`) selects the adapter by `TUITOR_AGENT_ADAPTER` (`scripted` | `pi`).
 The pi path runs the model loop: each pushed Digest is appended to the assembler's conversation, the

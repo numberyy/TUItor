@@ -3,6 +3,7 @@ import {
   PROTOCOL_VERSION,
   type ResumePlan,
   ResumePlan as ResumePlanSchema,
+  type SessionPosture,
 } from "@tuitor/schemas";
 
 // The learn/resume orchestration (roadmap 01 CLI; doc 7 §1). `tuitor learn "<topic>"` creates or
@@ -32,12 +33,41 @@ export type FlowDeps = {
 
 // A Track id from a topic: a lowercase slug, so `tuitor learn "Rust Ownership"` twice reopens the
 // same Track (doc 7 §1 — learn creates-or-reopens). Non-alphanumeric runs collapse to one dash.
+//
+// G5: the id is the Track's stable IDENTITY, so it must be the TOPIC, not the request prose around it.
+// A bare `tuitor learn` arg is raw learner prose ("teach me about quicksort, please"); slugging that
+// verbatim bakes the imperative framing (and any of its typos) into the permanent id. The agent's
+// chosen label is not available at mint time (the Track id is minted before the agent runs), so we
+// SANITIZE the prose to the topic instead: strip a leading request-verb phrase and bound the word
+// count so a run-on sentence never becomes the identity. Idempotent on an already-clean topic
+// ("Rust Ownership" → "rust-ownership" unchanged), so the create-or-reopen contract is preserved.
+//
+// The leading request frame to strip: an optional politeness/"can you" preamble, an imperative verb
+// ("teach me about …") OR a question phrase ("what is …", "how does …"), and a trailing article. What
+// remains is the topic. Conservative by design — it only eats a recognized opener, so a bare topic
+// ("Rust Ownership", "the roman empire") is untouched.
+const TRACK_VERB = "teach|learn|explain|show|tell|help|describe|cover";
+const TRACK_QUESTION =
+  "what\\s+is|what\\s+are|how\\s+to|how\\s+does|how\\s+do|why\\s+(?:is|are|does|do)";
+const TRACK_ARTICLE = "(?:a|an|the)\\s+";
+const TRACK_FILLER = new RegExp(
+  `^(?:please\\s+)?(?:can\\s+you\\s+|could\\s+you\\s+)?` +
+    `(?:(?:${TRACK_VERB})\\s+(?:me\\s+)?(?:about\\s+|how\\s+(?:to\\s+|does\\s+|do\\s+)?)?` +
+    `|(?:${TRACK_QUESTION})\\s+)` +
+    `(?:${TRACK_ARTICLE})?`,
+);
+const TRACK_SLUG_MAX_WORDS = 8;
 export function slugTrack(topic: string): string {
-  const slug = topic
+  const sanitized = topic
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return `track:${slug || "untitled"}`;
+    .replace(TRACK_FILLER, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, TRACK_SLUG_MAX_WORDS)
+    .join("-");
+  return `track:${sanitized || "untitled"}`;
 }
 
 function okValue(res: DispatchResponse): unknown {
@@ -64,11 +94,19 @@ export async function learn(
   topic: string,
   deps: FlowDeps,
   syllabus?: { concepts: string[]; approved: string[] },
+  // The opening posture (G1): `tuitor ask`→"answer" (a concise answer, no syllabus), `tuitor learn`→
+  // "teach" (the full curriculum). Threaded onto learnTrack so the daemon stamps the OPENING Digest.
+  // Omitted ⇒ the daemon's teach default (byte-identical with the pre-G1 path).
+  posture?: SessionPosture,
 ): Promise<{ track: string; session: string; reopened: boolean }> {
   const track = deps.trackId(topic);
   const session = deps.sessionId();
   const opened = okValue(
-    await caller.send("learnTrack", { track, topic, session }, deps.clock()),
+    await caller.send(
+      "learnTrack",
+      { track, topic, session, ...(posture ? { posture } : {}) },
+      deps.clock(),
+    ),
   ) as { reopened: boolean };
 
   if (syllabus && syllabus.concepts.length > 0) {

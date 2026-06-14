@@ -29,9 +29,9 @@ exports[`quiz renders CJK + emoji options deterministically 1`] = `
 │                                      │
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
-│ [enter] submit  [h] hint  [r] reveal │
+│ [enter] submit  [h] hint  [r]        │
+│ reveal   [tab] message tutor         │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -66,8 +66,8 @@ exports[`overlong flashcard back wraps inside the card 1`] = `
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
 │ [space] flip  [h] hint  [r] reveal   │
+│  [tab] message tutor                 │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -88,9 +88,9 @@ exports[`quiz with exactly two options (the schema minimum) 1`] = `
 │                                      │
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
-│ [enter] submit  [h] hint  [r] reveal │
+│ [enter] submit  [h] hint  [r]        │
+│ reveal   [tab] message tutor         │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -114,9 +114,9 @@ exports[`quiz with many options renders all of them 1`] = `
 │                                      │
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
-│ [enter] submit  [h] hint  [r] reveal │
+│ [enter] submit  [h] hint  [r]        │
+│ reveal   [tab] message tutor         │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
 "

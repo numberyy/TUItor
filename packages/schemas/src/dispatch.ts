@@ -118,8 +118,12 @@ export type DispatchResponse = z.infer<typeof DispatchResponse>;
 // slice 4): the review pane's "approve & always trust this source" persists exactly this path, so
 // the next session ingesting it opens Trusted. Optional — absent for paste/memory_out, where the
 // pane offers only a session-scoped approve (there is no path to vouch for).
+// `web` (G8) is a fourth caller-driven cause: a web search pulled untrusted outside content into the
+// session to ground a lesson, so the same mechanism as ingestion applies (cap at T2 — rich scenes/charts
+// still render since they are our trusted code drawing data; fresh T3 generation is review-gated). Like
+// paste/memory_out it has no single `sourcePath` to vouch for, so it offers only a session-scoped approve.
 export const RestrictionCause = z.object({
-  origin: z.enum(["paste", "ingestion", "memory_out"]),
+  origin: z.enum(["paste", "ingestion", "memory_out", "web"]),
   detail: z.string(),
   records: z.array(z.string()).optional(),
   sourcePath: z.string().optional(),
@@ -139,7 +143,9 @@ export function restrictionNotice(cause: RestrictionCause): string {
       ? "This lesson is built from an outside source"
       : cause.origin === "paste"
         ? "You pasted in outside material"
-        : "This session loaded learner memory from an outside source";
+        : cause.origin === "web"
+          ? "This lesson pulled in content from a web search"
+          : "This session loaded learner memory from an outside source";
   return `${why}, so any custom widget the tutor writes will pause for your review before it runs. (Restricted session — run  tuitor learn --trust <file>  to vouch for a source you trust.)`;
 }
 

@@ -15,7 +15,14 @@ import { z } from "zod";
 // parallel events were dead vocabulary. Removing union members changes the schema shape, so the version
 // bumps in lockstep with WAKE_POLICY_VERSION (which bumped for the same removal) — the version honestly
 // tracks the shape. Backward-compatible for parsing existing journals (those events were never emitted).
-export const EVENT_VERSION = 2;
+//
+// v3 ADDS `widget_continue` (G10/G11): an explicit learner "continue" from an EXPLORATORY widget
+// (manipulable-param / animation-transport / execution-stepper) that has no answer to grade — the
+// renderer-side advance path that mirrors `quiz_answered`'s wake economy so the agent renders the next
+// step. Exploration itself stays tokenless (client-side); only the explicit continue wakes the agent.
+// Adding a union member changes the schema shape, so the version bumps in lockstep with WAKE_POLICY_VERSION
+// (which gains the matching `widget_continue` row). Backward-compatible for parsing existing journals.
+export const EVENT_VERSION = 3;
 
 // A learner-authored message — the only event that wakes the agent immediately (doc 6 §4).
 const LearnerMessage = z.object({
@@ -62,10 +69,25 @@ const ComponentCrash = z.object({
   traceback: z.string(),
 });
 
+// An explicit learner "continue" from an exploratory widget (v3; G10/G11). An exploratory prefab
+// (manipulable-param / animation-transport / execution-stepper) has no answer to grade, so a quiz_answered
+// wake never fires for it; without an advance path the learner dead-ends ("explore, then…?"). This is that
+// path: the learner presses the widget's continue affordance ([enter]/type-to-continue, the cue G10 adds),
+// the renderer emits this, and the agent wakes to render the next step — the same wake economy as
+// quiz_answered (renderer-caller only; the agent's own moves never wake it). It COALESCES, never an
+// immediate wake (an exploratory continue is a mechanical advance, not an urgent message). `handle` is the
+// widget's mount handle so the agent knows which surface the learner finished with.
+const WidgetContinue = z.object({
+  kind: z.literal("widget_continue"),
+  atMs: z.number().int().nonnegative(),
+  handle: z.string(),
+});
+
 export const Event = z.discriminatedUnion("kind", [
   LearnerMessage,
   QuizAnswered,
   StepAdvanced,
+  WidgetContinue,
   ComponentCrash,
 ]);
 export type Event = z.infer<typeof Event>;
@@ -77,6 +99,7 @@ export const EventKind = z.enum([
   "learner_message",
   "quiz_answered",
   "step_advanced",
+  "widget_continue",
   "component_crash",
 ]);
 export type EventKind = z.infer<typeof EventKind>;

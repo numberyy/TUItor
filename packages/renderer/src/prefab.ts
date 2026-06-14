@@ -14,6 +14,22 @@ export type PrefabMount<P> = {
   ctx: RenderContext;
   props: P;
   client: DispatchClient;
+  // The explicit-continue seam (G10/G11). An EXPLORATORY prefab (manipulable-param /
+  // animation-transport) has no answer to grade, so a quiz_answered wake never fires for it; the
+  // learner advances by an explicit continue. When that happens the prefab calls `onContinue`, which
+  // the live driver wires to emit a `widget_continue` event (with the daemon mount handle + the client
+  // clock — both of which the prefab does not own, so the driver supplies the closure). Absent on a
+  // non-live mount (playback/test/embedded), so an exploratory widget still renders + explores; only
+  // the wake is inert there. Non-exploratory prefabs ignore it.
+  onContinue?: () => void;
+  // The revisit seam (G13/I3 — back-navigation across the lesson). The persistent overview-map is the
+  // revisit surface: the learner selects a prior Concept and re-opens it. The renderer cannot re-draw a
+  // past Concept's widgets on its own (the agent authored them; the transcript is append-only), so a
+  // revisit WAKES the agent — the live driver wires `onRevisit(concept)` to a learner_message naming the
+  // Concept (the same immediate-wake path the review-to-unlock re-mount uses), with the daemon handle/
+  // clock the prefab does not own. Absent on a non-live mount: the map still renders + the cursor still
+  // moves; only the revisit is inert. Prefabs that are not a revisit surface ignore it.
+  onRevisit?: (concept: string) => void;
 };
 
 export type PrefabDef<P> = {

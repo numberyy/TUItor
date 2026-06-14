@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { type DaemonRunHandle, resolvePaths, runDaemon } from "@tuitor/daemon";
 import {
   type AgentConn,
+  type AgentPort,
   applyMoves,
   connectAgent,
   disconnectAgent,
   emitMove,
   nextDigest,
+  runWakeLoop,
   type Script,
   ScriptError,
   ScriptedAgent,
@@ -147,5 +149,29 @@ describe("agent client surfaces a daemon death instead of hanging forever", () =
     await expect(emitMove(conn, { method: "mayReveal", params: { item: "x" } }, 1)).rejects.toThrow(
       /connection lost/,
     );
+  });
+
+  // G7: the wake loop parked on the next Digest is the agent's IDLE state — tuitord owns its lifetime
+  // and stopping the daemon (or the test daemon ending) closes the socket. That close must end the loop
+  // QUIETLY, not surface an unhandled "daemon connection lost" rejection (the negative-path stderr noise
+  // that masks a real future regression in a log-scan review). A real fault DURING a turn still throws —
+  // covered by the scripted-adapter loud-failure tests above.
+  test("the wake loop parked on the next Digest ends quietly when the daemon goes away", async () => {
+    const socketPath = resolvePaths(env).socketPath;
+    const r = await connectRenderer(socketPath, SESSION);
+    renderer = r;
+    const conn = await connectAgent(socketPath, SESSION);
+    agent = conn;
+    // A port whose turn must never run — the loop parks on the first Digest, then the daemon dies, so
+    // no Digest ever arrives. If turn fired, the connection-loss path was misclassified.
+    const port: AgentPort = {
+      turn: async () => {
+        throw new Error("turn must not run: the loop parked, then the connection dropped");
+      },
+    };
+    const loop = runWakeLoop(conn, port, () => 1, { stopped: false });
+    await daemon.stop();
+    // Resolves (no throw): the parked-then-lost connection is the normal end-of-life, not a fault.
+    await expect(loop).resolves.toBeUndefined();
   });
 });

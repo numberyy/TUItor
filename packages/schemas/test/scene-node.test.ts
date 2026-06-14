@@ -514,6 +514,11 @@ describe("heatmap node — row-major numeric matrix", () => {
   test("non-numeric cells are refused", () => {
     expect(SceneNode.safeParse({ ...base, values: [["a"]] }).success).toBe(false);
   });
+  test("an optional integer cursor parses (G12 — the dot on the surface)", () => {
+    expect(SceneNode.safeParse({ ...base, cursor: { row: 1, col: 0 } }).success).toBe(true);
+    // The cursor is the slider's patch target; a fractional cell is refused (cells are integer-indexed).
+    expect(SceneNode.safeParse({ ...base, cursor: { row: 1.5, col: 0 } }).success).toBe(false);
+  });
 });
 
 describe("comparison-table node — subjects vs criteria", () => {

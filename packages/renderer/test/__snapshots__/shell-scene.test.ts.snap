@@ -9,11 +9,11 @@ exports[`Shell.mountScene — live gated Scene through Dispatch through the real
 │ │ ○ a use-after-move error                                 │ │
 │ │                                                          │ │
 │ │ hints 0/3  [h] deeper  [r] just tell me                  │ │
-│ │ [enter] submit  [h] hint  [r] reveal                     │ │
+│ │ [enter] submit  [h] hint  [r] reveal   [tab] message     │ │
+│ │ tutor                                                    │ │
 │ └──────────────────────────────────────────────────────────┘ │
+│ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
-                                                                
                                                                 
                                                                 
                                                                 
@@ -25,8 +25,8 @@ exports[`Shell.mountScene — live gated Scene through Dispatch through the real
 exports[`Shell.mountScene — live gated Scene through Dispatch through the real daemon: the gate locks before an attempt and crosses after one 2`] = `
 "┌─text─────────────────────────────────────────────────────────┐
 │ use after move                                               │
+│ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
                                                                 
                                                                 
                                                                 

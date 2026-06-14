@@ -11,6 +11,7 @@ import { type AnimationTransportProps, type Scene, sceneTextOutline } from "@tui
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { SceneRenderable } from "../scene";
 import { theme } from "../theme";
+import { cueLine, exploratoryCue } from "./cue";
 
 // Animation-transport Prefab (slice R3; catalog §4 — play/pause/scrub/step over any Scene). A
 // learner-paced wrapper around a Scene's authored steps: the body is a SceneRenderable (TRUE reuse —
@@ -22,11 +23,22 @@ import { theme } from "../theme";
 // Never auto-run faster than comprehension (§3f): autoplay is OPT-IN (`autoplayMs`, a per-step dwell)
 // and always pausable, and it HALTS at a gate step — the engagement precondition wins over the
 // transport. A scene with no `autoplayMs` is step-only (the default); a non-scrubbable scene hides
-// the scrub affordance but the body's own gate still guards forward travel. Determinism: the
-// default mount and every golden frame are learner-paced (no timer fires), so a frame is a pure
-// function of the props + the paged-to step. The ladder lands: an unrenderable Scene degrades inside
-// the SceneRenderable to its text outline, and a transport that cannot mount one at all falls to the
-// markdown outline (transportMarkdown).
+// the scrub affordance. Determinism: the default mount and every golden frame are learner-paced (no
+// timer fires), so a frame is a pure function of the props + the paged-to step. The ladder lands: an
+// unrenderable Scene degrades inside the SceneRenderable to its text outline, and a transport that
+// cannot mount one at all falls to the markdown outline (transportMarkdown).
+//
+// G3 — the engagement guarantee on the autoplay/scrub path: the body the transport wraps is a
+// RENDERER-LOCAL SceneRenderable (no DispatchClient on the prefab seam, so no live gate), which folds
+// past a gate step freely. So if an agent authors a transport over a scene that carries a gate step
+// (predict-then-reveal), neither manual paging nor autoplay would force the prediction — the watched
+// reveal the daemon's mount precondition forbids would sneak in through the transport. The transport
+// therefore enforces the gate ITSELF, renderer-side, off the Scene's own gate steps (exactly what the
+// AnimationTransportProps schema promises): FORWARD travel halts AT a gate step and refuses to fold
+// past it, surfacing the gate's prompt as a checkpoint. There is no daemon here to record an attempt
+// and unlock, so a transport-wrapped gate is a hard stop — the lesson must mount it as a live gated
+// Scene to let the learner attempt-and-cross. Backward travel is never blocked (a gate guards only
+// forward reveal).
 
 export type { AnimationTransportProps } from "@tuitor/schemas";
 
@@ -46,8 +58,8 @@ export const animationTransportPrefab: PrefabDef<AnimationTransportProps> = {
     },
     events: [],
   }),
-  mount({ ctx, props }) {
-    return new AnimationTransportRenderable(ctx, props);
+  mount({ ctx, props, onContinue }) {
+    return new AnimationTransportRenderable(ctx, props, onContinue);
   },
 };
 
@@ -62,10 +74,22 @@ class AnimationTransportRenderable extends BoxRenderable {
   // `autoplayMs` is set, and any gate halt or end-of-steps flips it back off.
   playing = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  // The advancement cue line (G10): the transport keys + "[enter] continue · [tab] message tutor".
+  private readonly cueLineView: TextRenderable;
+  // Latched so a rapid double-[enter] emits the continue wake once.
+  private continued = false;
+  // The gate-checkpoint notice (G3): shown when forward travel is held at a gate step the transport
+  // refuses to fold past (the wrapped scene carries a gate but the transport has no daemon to attempt
+  // against). Empty otherwise.
+  private readonly gateNotice: TextRenderable;
 
   constructor(
     ctx: RenderContext,
     private readonly props: AnimationTransportProps,
+    // The explicit-continue wake (G10/G11): the learner pages/plays tokenlessly, then [enter] emits a
+    // widget_continue so the agent renders the next step. Absent on a non-live mount (the transport
+    // still pages; only the continue is inert).
+    private readonly onContinue?: () => void,
   ) {
     super(ctx, {
       id: "animation-transport",
@@ -101,6 +125,17 @@ class AnimationTransportRenderable extends BoxRenderable {
 
     this.statusLine = new TextRenderable(ctx, { content: "" });
     this.add(this.statusLine);
+    // The gate checkpoint notice (G3): sits between the status line and the cue, empty until forward
+    // travel is held at a gate step.
+    this.gateNotice = new TextRenderable(ctx, { content: "" });
+    this.add(this.gateNotice);
+    // The consistent advancement cue (G10): an exploratory widget has no answer to grade, so the cue
+    // tells the learner to explore then [enter] to continue, and always keeps "[tab] message tutor"
+    // reachable+discoverable while the transport holds focus.
+    this.cueLineView = new TextRenderable(ctx, {
+      content: cueLine(exploratoryCue(props.continueCue)),
+    });
+    this.add(this.cueLineView);
 
     if (props.restore?.playing && props.autoplayMs) this.play();
     this.repaint();
@@ -127,11 +162,27 @@ class AnimationTransportRenderable extends BoxRenderable {
     } else if (k.name === "p" || k.name === "left") {
       this.pause();
       this.stepBackward();
+    } else if (k.name === "return") {
+      // The explicit continue (G10/G11): paging/scrubbing stays tokenless; only this [enter] emits the
+      // widget_continue wake, once (latched), so the agent renders the next step.
+      if (this.continued) return;
+      this.continued = true;
+      this.pause();
+      this.onContinue?.();
     }
   }
 
   private stepForward(): void {
     if (!this.scene) return;
+    // G3: refuse to fold PAST a gate step — the gate at step g guards advancing g→g+1, so a forward
+    // move while sitting ON a gated step is held here. The body has no daemon to attempt against, so
+    // the transport never reveals the gated step; it surfaces the checkpoint and the learner must
+    // reach the live gated Scene to cross. Backward moves never hit this.
+    if (this.gateAt(this.scene.step)) {
+      this.showGateCheckpoint(this.scene.step);
+      return;
+    }
+    this.clearGateCheckpoint();
     this.scene.next();
     // settle the (renderer-local, synchronous) fold, then repaint the readout
     this.repaint();
@@ -139,8 +190,9 @@ class AnimationTransportRenderable extends BoxRenderable {
 
   private stepBackward(): void {
     if (!this.scene) return;
-    // Backward scrub honors the scrubbable affordance; the body's own gate never blocks backward.
+    // Backward scrub honors the scrubbable affordance; a gate never blocks backward travel (G3).
     if (!this.scrubbable) return;
+    this.clearGateCheckpoint();
     this.scene.prev();
     this.repaint();
   }
@@ -170,12 +222,18 @@ class AnimationTransportRenderable extends BoxRenderable {
     if (!this.playing || !this.props.autoplayMs || !this.scene) return;
     this.timer = setTimeout(() => {
       if (!this.playing || !this.scene) return;
+      // G3: a gate step ahead halts autoplay — route through stepForward so the same checkpoint
+      // refusal+notice fires (the engagement precondition wins over the transport, ADR-0011 §3f).
+      if (this.gateAt(this.scene.step)) {
+        this.showGateCheckpoint(this.scene.step);
+        this.pause();
+        return;
+      }
       const before = this.scene.step;
       this.scene.next();
       const after = this.scene.step;
       this.repaint();
-      // Halt at a gate (the body refused to advance, so the position did not move) or at the end:
-      // the engagement precondition wins over the transport — the learner must act to continue.
+      // Halt at the end (the body folded the last step) — the learner must act to continue.
       if (after === before || after >= this.stepCount - 1) {
         this.pause();
         return;
@@ -187,6 +245,30 @@ class AnimationTransportRenderable extends BoxRenderable {
   private repaint(): void {
     this.positionLine.content = this.renderPosition();
     this.statusLine.content = this.renderStatus();
+  }
+
+  // G3: does step `index` carry a gate? A gate at step g guards advancing PAST it (g→g+1), so the
+  // transport blocks a forward fold while sitting on a gated step. -1 (base) is never gated.
+  private gateAt(index: number): boolean {
+    if (index < 0) return false;
+    return (this.props.scene.steps ?? [])[index]?.gate !== undefined;
+  }
+
+  // Surface the held-at-gate checkpoint (G3): the transport refuses to reveal past this gate because
+  // it has no daemon to attempt against. The notice names the gate's Item so the learner knows a
+  // prediction is owed, and points them back (the live gated Scene is where they can attempt-and-cross).
+  private showGateCheckpoint(index: number): void {
+    const item = (this.props.scene.steps ?? [])[index]?.gate?.item;
+    this.gateNotice.content = {
+      chunks: [
+        fg(theme.accent)("checkpoint — "),
+        dim(`predict before the reveal${item ? ` (${item})` : ""}; [←] back to review`),
+      ],
+    } as StyledText;
+  }
+
+  private clearGateCheckpoint(): void {
+    this.gateNotice.content = "";
   }
 
   private renderPosition(): StyledText {

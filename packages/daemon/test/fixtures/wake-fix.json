@@ -375,7 +375,7 @@
         "outcome": "refusal",
         "refusal": {
           "refused": "setWakePolicy",
-          "reason": "malformed params: [\n  {\n    \"code\": \"invalid_key\",\n    \"origin\": \"record\",\n    \"issues\": [\n      {\n        \"code\": \"invalid_value\",\n        \"values\": [\n          \"learner_message\",\n          \"quiz_answered\",\n          \"step_advanced\",\n          \"component_crash\"\n        ],\n        \"path\": [],\n        \"message\": \"Invalid option: expected one of \\\"learner_message\\\"|\\\"quiz_answered\\\"|\\\"step_advanced\\\"|\\\"component_crash\\\"\"\n      }\n    ],\n    \"path\": [\n      \"overrides\",\n      \"not_a_kind\"\n    ],\n    \"message\": \"Invalid key in record\"\n  }\n]",
+          "reason": "malformed params: [\n  {\n    \"code\": \"invalid_key\",\n    \"origin\": \"record\",\n    \"issues\": [\n      {\n        \"code\": \"invalid_value\",\n        \"values\": [\n          \"learner_message\",\n          \"quiz_answered\",\n          \"step_advanced\",\n          \"widget_continue\",\n          \"component_crash\"\n        ],\n        \"path\": [],\n        \"message\": \"Invalid option: expected one of \\\"learner_message\\\"|\\\"quiz_answered\\\"|\\\"step_advanced\\\"|\\\"widget_continue\\\"|\\\"component_crash\\\"\"\n      }\n    ],\n    \"path\": [\n      \"overrides\",\n      \"not_a_kind\"\n    ],\n    \"message\": \"Invalid key in record\"\n  }\n]",
           "permitted": []
         }
       }

@@ -245,5 +245,19 @@ export async function fetchProfileSnapshot(read: SnapshotReader, nowMs: number):
 }
 
 if (import.meta.main) {
-  await runAgent(process.env);
+  // tuitord spawns and supervises this child (ADR-0017). If the daemon socket is already gone when we
+  // try to connect (ENOENT — the daemon stopped before we came up, the crash-loop the supervisor
+  // backs off and eventually gives up on), exit non-zero with ONE clear line rather than dumping a raw
+  // connect stack trace as an unhandled rejection. The supervisor watches the exit CODE, so a clean
+  // `exit(1)` is the same crash signal — backoff/give-up are unchanged; only the negative-path stderr
+  // is quieted so a real future regression is not masked in a log scan (G7). A non-connect failure
+  // re-throws loudly (its real stack is the diagnostic).
+  await runAgent(process.env).catch((err: unknown) => {
+    const e = err as { code?: string; message?: string };
+    if (e?.code === "ENOENT" || /failed to connect|connection lost/i.test(e?.message ?? "")) {
+      process.stderr.write(`tuitor-agent: daemon socket unavailable, exiting (${e.message})\n`);
+      process.exit(1);
+    }
+    throw err;
+  });
 }

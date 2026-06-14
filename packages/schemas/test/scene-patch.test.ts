@@ -203,4 +203,17 @@ describe("Text outline degradation", () => {
       }),
     ).toBe("columns: x y\nr0: 1 2");
   });
+
+  test("a heatmap cursor brackets its cell in the outline (G12 — the dot survives degradation)", () => {
+    expect(
+      outlineOf({
+        type: "heatmap",
+        id: "h",
+        values: [[1, 2]],
+        rowLabels: ["r0"],
+        colLabels: ["x", "y"],
+        cursor: { row: 0, col: 1 },
+      }),
+    ).toBe("columns: x y\nr0: 1 [2]");
+  });
 });

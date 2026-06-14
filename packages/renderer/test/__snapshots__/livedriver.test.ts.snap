@@ -25,8 +25,8 @@ Ownership moves.                                               █
 exports[`a mount/patch sequence on a Scene applies the patch incrementally (golden before/after) 1`] = `
 "┌─text────────────────────────────────────────────────────────┐ 
 │ patched                                                     │ 
+│ [n]/→ next   [tab] message tutor                            │ 
 └─────────────────────────────────────────────────────────────┘ 
-                                                                
                                                                 
                                                                 
                                                                 

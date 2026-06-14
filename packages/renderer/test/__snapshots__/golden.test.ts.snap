@@ -70,9 +70,9 @@ exports[`golden quiz-mcq @ 40 cols 1`] = `
 │                                      │
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
-│ [enter] submit  [h] hint  [r] reveal │
+│ [enter] submit  [h] hint  [r]        │
+│ reveal   [tab] message tutor         │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -88,7 +88,7 @@ exports[`golden quiz-mcq @ 80 cols 1`] = `
 │ ○ borrowed                                                                   │
 │                                                                              │
 │ hints 0/3  [h] deeper  [r] just tell me                                      │
-│ [enter] submit  [h] hint  [r] reveal                                         │
+│ [enter] submit  [h] hint  [r] reveal   [tab] message tutor                   │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -108,7 +108,7 @@ exports[`golden quiz-mcq @ 120 cols 1`] = `
 │ ○ borrowed                                                                                                           │
 │                                                                                                                      │
 │ hints 0/3  [h] deeper  [r] just tell me                                                                              │
-│ [enter] submit  [h] hint  [r] reveal                                                                                 │
+│ [enter] submit  [h] hint  [r] reveal   [tab] message tutor                                                           │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         
@@ -127,9 +127,9 @@ exports[`golden quiz-short @ 40 cols 1`] = `
 │ > ▏                                  │
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
-│ [enter] submit  [h] hint  [r] reveal │
+│ [enter] submit  [h] hint  [r]        │
+│ reveal   [tab] message tutor         │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -145,7 +145,7 @@ exports[`golden quiz-short @ 80 cols 1`] = `
 │ Name the trait that makes a type copyable.                                   │
 │ > ▏                                                                          │
 │ hints 0/3  [h] deeper  [r] just tell me                                      │
-│ [enter] submit  [h] hint  [r] reveal                                         │
+│ [enter] submit  [h] hint  [r] reveal   [tab] message tutor                   │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -165,7 +165,7 @@ exports[`golden quiz-short @ 120 cols 1`] = `
 │ Name the trait that makes a type copyable.                                                                           │
 │ > ▏                                                                                                                  │
 │ hints 0/3  [h] deeper  [r] just tell me                                                                              │
-│ [enter] submit  [h] hint  [r] reveal                                                                                 │
+│ [enter] submit  [h] hint  [r] reveal   [tab] message tutor                                                           │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         
@@ -186,8 +186,8 @@ exports[`golden flashcard @ 40 cols 1`] = `
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
 │ [space] flip  [h] hint  [r] reveal   │
+│  [tab] message tutor                 │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -204,7 +204,7 @@ exports[`golden flashcard @ 80 cols 1`] = `
 "┌─flashcard────────────────────────────────────────────────────────────────────┐
 │ What does \`move\` do to a binding?                                            │
 │ hints 0/3  [h] deeper  [r] just tell me                                      │
-│ [space] flip  [h] hint  [r] reveal                                           │
+│ [space] flip  [h] hint  [r] reveal   [tab] message tutor                     │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -224,7 +224,7 @@ exports[`golden flashcard @ 120 cols 1`] = `
 "┌─flashcard────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ What does \`move\` do to a binding?                                                                                    │
 │ hints 0/3  [h] deeper  [r] just tell me                                                                              │
-│ [space] flip  [h] hint  [r] reveal                                                                                   │
+│ [space] flip  [h] hint  [r] reveal   [tab] message tutor                                                             │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         
@@ -612,7 +612,7 @@ exports[`golden editor-predict @ 40 cols 1`] = `
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
 │ [ctrl-s] submit  [ctrl-r] run  [     │
-│ ctrl-h] hint                         │
+│ ctrl-h] hint   [tab] message tutor   │
 └──────────────────────────────────────┘
                                         
                                         
@@ -630,7 +630,7 @@ exports[`golden editor-predict @ 80 cols 1`] = `
 │                                                                              │
 │                                                                              │
 │ hints 0/3  [h] deeper  [r] just tell me                                      │
-│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                 │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint   [tab] message tutor           │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -650,7 +650,7 @@ exports[`golden editor-predict @ 120 cols 1`] = `
 │                                                                                                                      │
 │                                                                                                                      │
 │ hints 0/3  [h] deeper  [r] just tell me                                                                              │
-│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                                                         │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint   [tab] message tutor                                                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         
@@ -670,7 +670,7 @@ exports[`golden editor-fix @ 40 cols 1`] = `
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
 │ [ctrl-s] submit  [ctrl-r] run  [     │
-│ ctrl-h] hint                         │
+│ ctrl-h] hint   [tab] message tutor   │
 └──────────────────────────────────────┘
                                         
                                         
@@ -688,7 +688,7 @@ exports[`golden editor-fix @ 80 cols 1`] = `
 │ }                                                                            │
 │                                                                              │
 │ hints 0/3  [h] deeper  [r] just tell me                                      │
-│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                 │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint   [tab] message tutor           │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -708,7 +708,7 @@ exports[`golden editor-fix @ 120 cols 1`] = `
 │ }                                                                                                                    │
 │                                                                                                                      │
 │ hints 0/3  [h] deeper  [r] just tell me                                                                              │
-│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                                                         │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint   [tab] message tutor                                                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         
@@ -730,7 +730,7 @@ exports[`golden editor-blank @ 40 cols 1`] = `
 │ hints 0/3  [h] deeper  [r] just      │
 │ tell me                              │
 │ [ctrl-s] submit  [ctrl-r] run  [     │
-│ ctrl-h] hint                         │
+│ ctrl-h] hint   [tab] message tutor   │
 └──────────────────────────────────────┘
                                         
                                         
@@ -748,7 +748,7 @@ exports[`golden editor-blank @ 80 cols 1`] = `
 │                                                                              │
 │                                                                              │
 │ hints 0/3  [h] deeper  [r] just tell me                                      │
-│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                 │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint   [tab] message tutor           │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -768,7 +768,7 @@ exports[`golden editor-blank @ 120 cols 1`] = `
 │                                                                                                                      │
 │                                                                                                                      │
 │ hints 0/3  [h] deeper  [r] just tell me                                                                              │
-│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint                                                                         │
+│ [ctrl-s] submit  [ctrl-r] run  [ctrl-h] hint   [tab] message tutor                                                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         

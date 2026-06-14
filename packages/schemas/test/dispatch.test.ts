@@ -10,6 +10,7 @@ import {
   PROTOCOL_VERSION,
   Refusal,
   RestrictionCause,
+  restrictionNotice,
 } from "@tuitor/schemas";
 
 // Dispatch envelope depth (doc 6 §3). The envelope carries the protocol version as a literal,
@@ -152,7 +153,7 @@ describe("Refusal — the permitted-alternatives shape", () => {
 });
 
 describe("RestrictionCause — the journaled origin of a session restriction (ADR-0027)", () => {
-  for (const origin of ["paste", "ingestion", "memory_out"] as const) {
+  for (const origin of ["paste", "ingestion", "memory_out", "web"] as const) {
     test(`${origin} is a valid origin`, () => {
       expect(RestrictionCause.safeParse({ origin, detail: "d" }).success).toBe(true);
     });
@@ -160,6 +161,12 @@ describe("RestrictionCause — the journaled origin of a session restriction (AD
 
   test("an unknown origin is refused", () => {
     expect(RestrictionCause.safeParse({ origin: "telepathy", detail: "d" }).success).toBe(false);
+  });
+
+  test("the web wording explains the consequence (G8) and offers the trust escape hatch", () => {
+    const notice = restrictionNotice({ origin: "web", detail: "searched the web" });
+    expect(notice).toContain("web search");
+    expect(notice).toContain("pause for your review");
   });
 
   test("the carrying records are optional (memory_out names them; paste need not)", () => {

@@ -167,8 +167,12 @@ const REGISTRY: Record<string, Entry<unknown>> = {
   "worked-example": entry(workedExamplePrefab, WorkedExampleProps, true) as Entry<unknown>,
   // Slice-R3 canvas prefabs. The stepper, the transport, and the manipulable take keyboard input
   // (step/predict, play/scrub, slider nudges), so they are Tab focus targets. The overview map is the
-  // pinned persistent surface — display-only, re-mounted on each refresh like the status bar, never a
-  // Tab target (a learner reads it; the agent moves its marker by re-mounting with new props).
+  // pinned persistent surface — display-only and re-mounted on each refresh like the status bar, so it
+  // is registered NON-interactive (a refresh must never steal the Tab target from an active lesson
+  // widget). When the live driver wires it as a revisit surface (G13/I3 — onRevisit + a non-empty plan)
+  // the driver tracks it as the FALLBACK Tab target (active() returns it when no lesson widget holds
+  // focus), so a learner can Tab to it to go back across the lesson without the refresh-clobber an
+  // unconditional interactive:true would cause.
   "execution-stepper": entry(executionStepperPrefab, ExecutionStepperProps, true) as Entry<unknown>,
   "animation-transport": entry(
     animationTransportPrefab,
@@ -195,6 +199,12 @@ export type Resolved = {
   mountOn(
     shell: Shell,
     placement: Placement,
+    // The explicit-continue seam (G10/G11): forwarded to Shell.mount so an exploratory prefab can emit
+    // a widget_continue wake. The live driver supplies it (handle + clock); absent on the Floor path.
+    onContinue?: () => void,
+    // The revisit seam (G13/I3): forwarded to Shell.mount so the overview-map can wake the agent to
+    // re-open a prior Concept. The live driver supplies it; absent on the Floor path and non-map prefabs.
+    onRevisit?: (concept: string) => void,
   ): { id: string; renderable: import("@opentui/core").Renderable };
 };
 
@@ -227,6 +237,7 @@ export function resolveArtifact(artifact: MountArtifact): Resolved {
   return {
     floored: false,
     interactive: found.interactive,
-    mountOn: (shell, placement) => shell.mount(found.def, parsed.data, placement),
+    mountOn: (shell, placement, onContinue, onRevisit) =>
+      shell.mount(found.def, parsed.data, placement, onContinue, onRevisit),
   };
 }

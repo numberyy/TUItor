@@ -176,7 +176,12 @@ function snapshotBlock(frozen: FrozenContext): AssembledMessage[] {
 // mastery deltas as append-only lines ("closures 0.4→0.6"). Deterministic text so a Digest
 // injected between two turns leaves the prefix byte-identical and the injection itself stable.
 export function renderDigest(digest: Digest): string {
-  const lines = [`## Digest (woke: ${digest.reason})`, ...digest.summaries];
+  const lines = [`## Digest (woke: ${digest.reason})`];
+  // The session posture (G1), rendered append-only on the OPENING Digest that carries it (the daemon
+  // stamps `ask`→answer, `learn`→teach). Omitted when absent so a Digest without posture renders
+  // byte-identically to the pre-G1 text (ADR-0011). The prompt's answer-vs-teach guidance leans on it.
+  if (digest.posture !== undefined) lines.push(`posture: ${digest.posture}`);
+  lines.push(...digest.summaries);
   for (const d of digest.masteryDeltas) {
     lines.push(`${d.concept} ${d.from}→${d.to}`);
   }

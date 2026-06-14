@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { DIGEST_VERSION, Digest, SetWakePolicyParams, StrugglePicture } from "@tuitor/schemas";
+import {
+  DIGEST_VERSION,
+  Digest,
+  SessionPosture,
+  SetWakePolicyParams,
+  StrugglePicture,
+} from "@tuitor/schemas";
 
 // Struggle picture + wake-policy override schemas (v0.2; prerequisites §2, doc 6 §4). Additive on
 // the Digest (version stays 1). Every field of the struggle picture is optional so an evidence-
@@ -57,6 +63,20 @@ describe("Digest carries the optional struggle picture (version unchanged)", () 
   test("a Digest with a struggle picture parses and keeps it", () => {
     const d = Digest.parse({ ...base, struggle: { idleMs: 90_000 } });
     expect(d.struggle?.idleMs).toBe(90_000);
+  });
+
+  test("a Digest with no posture parses (the teaching default; existing journals unchanged)", () => {
+    expect(Digest.parse(base).posture).toBeUndefined();
+  });
+
+  test("an opening Digest carries the answer/teach posture (G1)", () => {
+    expect(Digest.parse({ ...base, posture: "answer" }).posture).toBe("answer");
+    expect(Digest.parse({ ...base, posture: "teach" }).posture).toBe("teach");
+  });
+
+  test("an unknown posture is refused (closed vocabulary, never a free-form intent)", () => {
+    expect(SessionPosture.safeParse("explore").success).toBe(false);
+    expect(Digest.safeParse({ ...base, posture: "explore" }).success).toBe(false);
   });
 });
 

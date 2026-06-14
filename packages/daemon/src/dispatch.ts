@@ -41,6 +41,7 @@ import {
   type Scene,
   ScenePatch,
   Scene as SceneSchema,
+  SessionPosture,
   type SessionUsage,
   SetWakePolicyParams,
   Signal,
@@ -154,6 +155,9 @@ type DaemonCtx = {
   ingestEvent: (session: string, event: Event) => void;
   // Layer per-session wake-policy overrides over the static table (setWakePolicy).
   setWakePolicy: (session: string, overrides: SetWakePolicyParams["overrides"]) => void;
+  // Stash the session's opening posture (G1) so the OPENING Digest carries it (learnTrack). Set before
+  // any event creates the digester; digesterFor applies and clears it.
+  setPendingPosture: (session: string, posture: SessionPosture) => void;
   // Has this session been opened in the Registrar? startAgent refuses against a non-session so a
   // stale/mistyped id cannot spawn a stray child.
   sessionExists: (session: string) => boolean;
@@ -267,6 +271,14 @@ const ItemProposalSchema = z
 // restrictSession params (the one Dispatch-level, non-Registrar method). The cause is the
 // versioned RestrictionCause carried into the Journal.
 const RestrictParams = z.object({ session: z.string(), cause: RestrictionCause });
+
+// webSearch params (G8). The agent's grounding query plus the connection-supplied session. `limit` is
+// accepted (forward-compat with a real hosted-search backend) but unused today — see the route.
+const WebSearchParams = z.object({
+  query: z.string().min(1),
+  session: z.string(),
+  limit: z.number().int().positive().optional(),
+});
 
 // emitEvent params: one raw UI event into the session's EventDigest (doc 6 §4). Lives at
 // Dispatch, not the Registrar, because it drives the per-session EventDigest and the Digest
@@ -502,11 +514,19 @@ const ROUTES = {
       track: z.string(),
       topic: z.string(),
       session: z.string(),
+      // The opening posture (G1): the CLI verb's intent for this sitting — `ask`→"answer" (a concise
+      // answer + a teach-me offer, NO syllabus), `learn`→"teach" (the full curriculum). Optional and
+      // additive: an omitted posture defaults to teach (byte-identical with pre-G1 journals). It is
+      // stashed for the OPENING Digest only — never a cap on depth (an answer session the learner then
+      // says "teach me" to runs the full arc from there).
+      posture: SessionPosture.optional(),
     }),
-    handle: ({ reg }, p) => {
+    handle: ({ reg, daemon }, p) => {
       const existed = reg.trackExists(p.track);
       if (!existed) reg.openTrack(p.track, p.topic, p.session, false);
       reg.openSession(p.session, p.track, false);
+      // Stash the posture before any event creates the EventDigest, so the opening wake carries it.
+      if (p.posture) daemon.setPendingPosture(p.session, p.posture);
       return ok({ track: p.track, session: p.session, reopened: existed });
     },
   }),
@@ -668,6 +688,38 @@ const ROUTES = {
     handle: ({ trust }, p, _session, req) => {
       trust.applyRestriction(req, p.session, p.cause);
       return ok({ restricted: true });
+    },
+  }),
+  // webSearch (G8): the agent grounds a lesson with web content. The load-bearing act here is the
+  // TRUST transition — pulling outside web content into the session RESTRICTS it via the SAME
+  // applyRestriction path ingestion uses (RestrictionCause origin "web"): a savepoint inside handle()'s
+  // outer transaction, journaled with its cause, idempotent, firing the onRestricted notice exactly
+  // once so the persistent RESTRICTED banner shows (ADR-0027). A Restricted session still mounts T2
+  // visuals (our trusted code drawing data) and only review-gates a fresh T3 — the mount gate enforces
+  // that, not this route. The result carries the restriction verdict back to the model so it knows the
+  // session is now Restricted.
+  //
+  // SCOPE NOTE (G8): pi 0.79.1 surfaces NO hosted web_search — pi-ai's responses providers convert
+  // every tool to a plain function tool (no provider-hosted web_search_preview passthrough), and pi's
+  // tool surface (noTools/tools/customTools) is the client-side coding registry only. So there is no
+  // clean way to enable a real hosted search this pass, and the spec forbids building a custom fetcher.
+  // The trust seam is therefore wired end-to-end and journaled (the durable, load-bearing contract),
+  // while the live fetch is deferred: `results` is empty and the result tells the model to ground from
+  // its own knowledge. A real backend slots in behind this exact route + tool seam later with no
+  // protocol change (RestrictionCause origin "web" already carries it).
+  webSearch: route({
+    params: WebSearchParams,
+    handle: ({ trust }, p, _session, req) => {
+      trust.applyRestriction(req, p.session, {
+        origin: "web",
+        detail: `web search: ${p.query}`,
+      });
+      return ok({
+        restricted: true,
+        query: p.query,
+        results: [] as { title: string; url: string; snippet: string }[],
+        note: "Live web fetch is not yet wired in this build; the session is now Restricted (web origin). Ground this lesson from your own knowledge, and tell the learner if a fact may be out of date.",
+      });
     },
   }),
   // Persisted always-trust, per-source-path (ADR-0027 slice 3). The learner vouches for an outside
@@ -1700,6 +1752,10 @@ export class Dispatch {
   // Canvas's mount state — a session's wake economy is ephemeral; the durable record is the
   // Journal and the Registrar.
   private readonly digesters = new Map<string, EventDigest>();
+  // The session's opening posture (G1), set by learnTrack from the verb (`ask`→answer, `learn`→teach)
+  // before any event creates the EventDigest. digesterFor stamps it onto the freshly-created digester so
+  // the OPENING Digest carries it; cleared on use. In-memory like the digester — ephemeral session state.
+  private readonly pendingPosture = new Map<string, SessionPosture>();
   // Per-session cumulative token/cost usage (v0.2 cost meter; prerequisites "cost meter"). In-memory
   // like the EventDigest — a session's running cost is ephemeral session state, and the durable
   // record is the journaled reportUsage calls (the cumulative is recomputable from them). The status
@@ -2049,6 +2105,7 @@ export class Dispatch {
             prerun: () => this.prerun,
             ingestEvent: (s, event) => this.ingestEvent(s, event),
             setWakePolicy: (s, overrides) => this.setWakePolicy(s, overrides),
+            setPendingPosture: (s, posture) => this.pendingPosture.set(s, posture),
             sessionExists: (s) => this.reg.sessionExists(s),
             startAgent: (s, adapter) => this.startAgent(s, adapter),
             reportUsage: (s, report) => this.reportUsage(s, report),
@@ -2081,6 +2138,7 @@ export class Dispatch {
     // overrides cleared at session end) and the lazy state does not leak across a session id reuse.
     if (result.ok && req.method === "closeSession" && session) {
       this.digesters.delete(session);
+      this.pendingPosture.delete(session);
       this.usage.delete(session);
       // The session's component approvals are ephemeral, in-memory, session-scoped (ADR-0019): drop
       // them so the next session must review every component again (approve every time).
@@ -2482,6 +2540,13 @@ export class Dispatch {
     let digester = this.digesters.get(session);
     if (!digester) {
       digester = new EventDigest(session);
+      // Stamp the opening posture (G1) the verb set before any event existed (learnTrack runs first),
+      // so the first composed Digest carries it. Consumed once — a respawned digester is teach default.
+      const posture = this.pendingPosture.get(session);
+      if (posture) {
+        digester.setOpeningPosture(posture);
+        this.pendingPosture.delete(session);
+      }
       this.digesters.set(session, digester);
     }
     return digester;

@@ -836,3 +836,53 @@ test("unmounting a generated_component releases its PluginHost frame callback (m
   expect(ticks).toBe(tickedWhileMounted);
   setup.renderer.destroy();
 });
+
+// G10/G11 — the explicit-continue wake. An exploratory prefab (manipulable-param / animation-transport)
+// has no answer to grade, so no quiz_answered wake fires; the learner advances by an explicit [enter].
+// The live driver wires onContinue for every interactive mount (it owns the daemon handle + the client
+// clock the event needs), and the prefab calls it on the learner's continue. This proves the wake is
+// emitted, carries the op's handle + the driver clock, and fires once.
+const MANIP_OP: CanvasOp = {
+  type: "mount",
+  handle: "mp1",
+  artifact: {
+    kind: "prefab",
+    name: "manipulable-param",
+    props: {
+      version: 1,
+      scene: { version: 1, root: { type: "text", id: "t", spans: [{ text: "y=x" }] } },
+      params: [{ id: "k", label: "slope", min: 1, max: 3, step: 1, value: 1 }],
+      bindings: [],
+    },
+  },
+  placement: "flow",
+};
+
+test("an exploratory widget's explicit [enter] emits a widget_continue wake with its handle", async () => {
+  const setup = await setupRenderer(64, 18);
+  const client = new ScriptedClient();
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  let now = 0;
+  const driver = new LiveDriver(shell, client, "a1", undefined, () => (now += 1000));
+  try {
+    driver.apply(MANIP_OP);
+    await setup.renderOnce();
+    const widget = driver.active();
+    expect(widget).toBeDefined();
+    widget?.onKeyDown?.({ name: "return", ctrl: false, meta: false, shift: false } as never);
+    widget?.onKeyDown?.({ name: "return", ctrl: false, meta: false, shift: false } as never); // repeat is a no-op
+    await settle();
+    const continues = client.calls.filter(
+      (c) =>
+        c.method === "emitEvent" &&
+        (c.params.event as { kind?: string })?.kind === "widget_continue",
+    );
+    expect(continues).toHaveLength(1);
+    const event = continues[0]?.params.event as { handle: string; atMs: number };
+    expect(event.handle).toBe("mp1"); // the daemon mount handle, not the renderable id
+    expect(event.atMs).toBe(1000); // stamped from the driver clock
+  } finally {
+    shell.destroy();
+    setup.renderer.destroy();
+  }
+});

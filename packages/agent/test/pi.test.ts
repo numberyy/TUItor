@@ -104,7 +104,7 @@ function makeSession(opts?: {
       ReturnType<EmitMove>
     >;
   };
-  const frozen = buildFrozenContext("learner: fresh");
+  const frozen = buildFrozenContext("learner: fresh", PROVIDER);
   return {
     emitted,
     create: () =>

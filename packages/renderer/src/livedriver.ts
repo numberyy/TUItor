@@ -101,6 +101,14 @@ export class LiveDriver {
   // keyboard learner can answer it, and the host's Tab key cycles focus back to it from the footer
   // input. Cleared when that artifact is unmounted so Tab never targets a dead renderable.
   private activeInteractive: Renderable | undefined;
+  // The pinned overview-map when it is a LIVE revisit surface (G13/I3): the back-navigation surface
+  // across the lesson. It is NOT an interactive lesson widget (a quiz/slider) — it is re-mounted on
+  // every refresh like the status bar — so it must never CLOBBER an active lesson widget's place in the
+  // Tab cycle. Instead `active()` falls back to it when no lesson widget holds the Tab target, so a
+  // keyboard learner can Tab to the map to pick a prior Concept and [enter] to revisit. Cleared on
+  // unmount of that handle. Display-only maps (no onRevisit / empty plan) never become a target.
+  private revisitSurface: Renderable | undefined;
+  private revisitHandle: string | undefined;
   // The judge-deferred verdict ids the driver has already mounted an explain-back for (P1-5), so polling
   // judgeDeferred again never stacks a second self-grade card on the same row. The daemon deletes the row
   // on judgeSelfGrade, so a resolved row never returns from a later poll — this only guards a re-poll
@@ -282,8 +290,34 @@ export class LiveDriver {
     // registry has no def for) `mountOn` mounts a Floor instead — a visible plain card, never a
     // crash (the degradation ladder's floor). Either way the live handle maps to the renderable.
     const resolved = resolveArtifact(op.artifact);
-    const { renderable } = resolved.mountOn(this.shell, op.placement);
+    // The explicit-continue wake (G10/G11): an exploratory prefab (manipulable-param / animation-
+    // transport) advances by an explicit learner continue, not a graded answer, so no quiz_answered
+    // wake fires for it. The driver owns the daemon mount handle AND the client clock the
+    // widget_continue event needs (the prefab owns neither), so it builds the closure here and the
+    // prefab calls it on the learner's continue. COALESCES at the daemon (the wake policy), like the
+    // mechanical advance it is. Wired for every interactive prefab; only the exploratory ones use it.
+    const onContinue = resolved.interactive ? () => this.emitWidgetContinue(op.handle) : undefined;
+    // The revisit wake (G13/I3): the persistent overview-map is the back-navigation surface across the
+    // lesson — selecting a prior Concept re-opens it. The renderer cannot re-author a past Concept's
+    // widgets, so a revisit wakes the agent (the driver owns the clock the event needs). Wired only for
+    // the overview-map (the only revisit surface); other prefabs ignore it.
+    const onRevisit =
+      op.artifact.kind === "prefab" && op.artifact.name === "overview-map"
+        ? (concept: string) => this.wakeForRevisit(concept)
+        : undefined;
+    const { renderable } = resolved.mountOn(this.shell, op.placement, onContinue, onRevisit);
     this.mounted.set(op.handle, renderable);
+    // The overview-map as a LIVE revisit surface (G13/I3): it is focusable and key-handling only when
+    // onRevisit is wired AND its renderable took focusable (a non-empty plan). It is re-mounted on every
+    // refresh like the status bar, so it must NOT be tracked as `activeInteractive` (that would steal the
+    // Tab target from an active lesson widget on each refresh). Track it as the distinct revisit surface
+    // `active()` falls back to — so a keyboard learner can Tab to the pinned map to go back across the
+    // lesson, without ever clobbering a focused quiz/slider. A display-only map (no onRevisit / empty
+    // plan) is not focusable, so it is never a target.
+    if (onRevisit !== undefined && renderable.focusable) {
+      this.revisitSurface = renderable;
+      this.revisitHandle = op.handle;
+    }
     // Track the most-recently-mounted INTERACTIVE artifact as the Tab target (F-FOCUS), but do NOT
     // steal focus on mount: the footer input is the default text target so the learner can always type
     // to the tutor; Tab hands focus to the live widget to answer it. (A passive display — markdown, the
@@ -291,6 +325,46 @@ export class LiveDriver {
     if (resolved.interactive) {
       this.activeInteractive = renderable;
     }
+  }
+
+  // Emit the learner's explicit continue from an exploratory widget as a widget_continue event (G10/
+  // G11). The SAME emitEvent path component_crash uses, with the daemon mount handle so the agent
+  // knows which surface the learner finished with and the client clock for atMs (the prefab owns
+  // neither). The daemon COALESCES it (the wake policy) — a mechanical advance, not an urgent message.
+  // Fire-and-forget like the prefab's own Dispatch calls, but a transport failure is surfaced loudly to
+  // stderr rather than swallowed (CLAUDE.md: never swallow errors) — the wake matters for the advance.
+  private emitWidgetContinue(handle: string): void {
+    this.client
+      .call({
+        method: "emitEvent",
+        params: { event: { kind: "widget_continue", atMs: this.clock(), handle } },
+      })
+      .catch((e) =>
+        process.stderr.write(`widget_continue emitEvent failed for ${handle}: ${String(e)}\n`),
+      );
+  }
+
+  // Wake the agent to re-open a prior Concept the learner picked on the overview-map (G13/I3 — back-
+  // navigation across the lesson). The renderer cannot re-author a past Concept's widgets (the agent
+  // owns authoring; the transcript is append-only), so a revisit is the same immediate-wake learner_message
+  // the review-to-unlock re-mount uses — naming the Concept by its durable id so the agent re-opens the
+  // right one. Fire-and-forget, but a transport failure is surfaced loudly to stderr, never swallowed
+  // (CLAUDE.md) — the wake is the whole revisit.
+  private wakeForRevisit(concept: string): void {
+    this.client
+      .call({
+        method: "emitEvent",
+        params: {
+          event: {
+            kind: "learner_message",
+            atMs: this.clock(),
+            text: `Let's revisit the "${concept}" concept — please re-open it so I can review it.`,
+          },
+        },
+      })
+      .catch((e) =>
+        process.stderr.write(`revisit wake for concept ${concept} failed: ${String(e)}\n`),
+      );
   }
 
   // The degradation floor for a mount that THREW (apply's catch): a render-deferred placement, a
@@ -411,9 +485,12 @@ export class LiveDriver {
   }
 
   // The live widget the host's Tab key cycles focus to (F-FOCUS) — the most-recently-mounted
-  // interactive artifact, or undefined when none is live (so Tab just keeps the footer focused).
+  // interactive artifact, else the pinned overview-map revisit surface (G13/I3) when one is live so the
+  // learner can Tab to it to go back across the lesson, else undefined (Tab keeps the footer focused). A
+  // lesson widget always wins the Tab target; the revisit map is the fallback so it never steals focus
+  // from a live quiz/slider yet stays reachable when none holds it.
   active(): Renderable | undefined {
-    return this.activeInteractive;
+    return this.activeInteractive ?? this.revisitSurface;
   }
 
   // Mount the renderer-side review-to-unlock pane for a quarantined Generated Component the daemon Refused
@@ -574,6 +651,10 @@ export class LiveDriver {
     this.mounted.delete(op.handle);
     // Drop the Tab target if it was this artifact, so Tab never focuses a destroyed renderable.
     if (this.activeInteractive === r) this.activeInteractive = undefined;
+    if (this.revisitSurface === r) {
+      this.revisitSurface = undefined;
+      this.revisitHandle = undefined;
+    }
   }
 
   // A delivered `step` op is the wake-economy ECHO of an authoritative advanceStep the daemon already
@@ -590,6 +671,13 @@ export class LiveDriver {
     if (!r) return;
     this.shell.unmount(r.id);
     this.mounted.delete(handle);
+    // A re-mount of the pinned revisit map (a refresh re-mount drops the prior renderable first):
+    // forget the stale handle so `active()` never returns a destroyed map. The fresh mount re-sets it
+    // when it is again a live revisit surface; a display-only re-mount leaves it cleared.
+    if (this.revisitHandle === handle) {
+      this.revisitSurface = undefined;
+      this.revisitHandle = undefined;
+    }
   }
 }
 

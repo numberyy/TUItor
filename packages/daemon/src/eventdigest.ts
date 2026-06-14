@@ -4,6 +4,7 @@ import {
   type Event,
   type EventKind,
   type MasteryDelta,
+  type SessionPosture,
   type StrugglePicture,
   type WakeOverride,
 } from "@tuitor/schemas";
@@ -23,7 +24,9 @@ import {
 // version bump, not a silent drift. v2 drops the never-emitted hint_requested/answer_revealed rows
 // (P1-9): hint/reveal facts reach the agent durably via the record-shaped struggle picture, so the
 // parallel events were dead vocabulary — removing them changes the table, hence the bump.
-export const WAKE_POLICY_VERSION = 2;
+// v3 ADDS the `widget_continue` row (G10/G11), in lockstep with EVENT_VERSION 3 — the exploratory-widget
+// continue coalesces like quiz_answered; a new row changes the table, hence the bump.
+export const WAKE_POLICY_VERSION = 3;
 
 // Per-kind wake behavior. `immediate` wakes the agent now (and flushes any pending burst
 // first, so nothing coalesced is lost or reordered). `coalesce` buffers into the current
@@ -57,6 +60,11 @@ export const WAKE_POLICY: WakePolicy = {
     // position from the next Digest, never woken per step. Position is a wake-economy fact, not
     // a teaching one — the authoritative move is the `advanceStep` route, this is just its echo.
     step_advanced: "coalesce",
+    // An explicit learner continue from an exploratory widget (v3; G10/G11) coalesces, exactly like
+    // quiz_answered — it is a mechanical advance, not an urgent message. The agent learns the learner
+    // finished exploring from the next Digest and renders the next step; exploration itself is tokenless
+    // (client-side), only this explicit continue wakes the agent (mirroring the answer wake economy).
+    widget_continue: "coalesce",
     // A Generated Component crash wakes IMMEDIATELY (v0.3; M5): a floored pane is a broken lesson
     // surface, and the traceback is the agent's only path to repair (the repair budget) or to ladder
     // down to T2. Unlike the coalescing mechanical bursts, the agent must ACT on this one — so it
@@ -77,6 +85,8 @@ function summarize(e: Event): string {
       return `quiz ${e.item} answered ${e.correct ? "correctly" : "incorrectly"}`;
     case "step_advanced":
       return `walkthrough ${e.handle} stepped ${e.from} → ${e.to}`;
+    case "widget_continue":
+      return `learner finished exploring widget ${e.handle} and chose to continue`;
     case "component_crash":
       return `component ${e.name}@${e.version} crashed at ${e.phase} (handle ${e.handle}); floored. traceback: ${e.traceback}`;
   }
@@ -113,6 +123,10 @@ export class EventDigest {
   private overrides: Partial<Record<EventKind, WakeOverride>> = {};
   // Stream-shaped struggle, reset each window.
   private stream: StreamStruggle = freshStream();
+  // The session's posture (G1), set by the daemon from the opening verb (`ask`→answer, `learn`→teach).
+  // Stamped onto the FIRST composed Digest only — the OPENING wake the agent reads — then cleared, so
+  // later wakes inherit the posture the agent already read (absent ⇒ teach, the append-only default).
+  private openingPosture: SessionPosture | undefined;
 
   constructor(
     private readonly session: string,
@@ -124,6 +138,13 @@ export class EventDigest {
   // overrides last set. Clearing is `setOverrides({})` (session end calls it).
   setOverrides(overrides: Partial<Record<EventKind, WakeOverride>>): void {
     this.overrides = overrides;
+  }
+
+  // Stamp the session posture (G1) onto the next composed Digest — the OPENING wake. The daemon
+  // calls this once when the session opens (from the `ask`/`learn` verb); compose consumes and clears
+  // it on the first Digest so only the opening wake carries it.
+  setOpeningPosture(posture: SessionPosture): void {
+    this.openingPosture = posture;
   }
 
   // The effective wake behavior for a kind: the session override if present, else the static
@@ -311,10 +332,15 @@ export class EventDigest {
     idleMs?: number,
   ): Digest {
     const struggle = this.composeStruggle(records, idleMs);
+    // The posture (G1) rides the FIRST composed Digest only — the opening wake — then is cleared,
+    // so subsequent wakes omit it (the agent inherits the posture it already read; absent ⇒ teach).
+    const posture = this.openingPosture;
+    this.openingPosture = undefined;
     return {
       version: DIGEST_VERSION,
       session: this.session,
       reason,
+      ...(posture ? { posture } : {}),
       summaries,
       masteryDeltas: records.masteryDeltas ?? [],
       ...(struggle ? { struggle } : {}),

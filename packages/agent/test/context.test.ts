@@ -367,4 +367,38 @@ describe("ContextAssembler — deterministic helpers", () => {
     };
     expect(renderDigest(d)).toBe("## Digest (woke: learner_message)\nlearner: hi");
   });
+
+  test("posture (G1) renders as a line right after the header, before summaries", () => {
+    const ask: Digest = {
+      version: 1,
+      session: "s",
+      reason: "learner_message",
+      posture: "answer",
+      summaries: ["learner: big-O of binary search"],
+      masteryDeltas: [],
+    };
+    expect(renderDigest(ask)).toBe(
+      "## Digest (woke: learner_message)\nposture: answer\nlearner: big-O of binary search",
+    );
+    const teach: Digest = {
+      ...ask,
+      posture: "teach",
+      summaries: ["learner: Teach me binary search"],
+    };
+    expect(renderDigest(teach)).toBe(
+      "## Digest (woke: learner_message)\nposture: teach\nlearner: Teach me binary search",
+    );
+  });
+
+  test("a Digest without posture renders byte-identically to the no-posture shape (no drift)", () => {
+    const d: Digest = {
+      version: 1,
+      session: "s",
+      reason: "learner_message",
+      summaries: ["learner: hi"],
+      masteryDeltas: [],
+    };
+    // The posture line is OMITTED when absent — identical to the pre-G1 render (ADR-0011).
+    expect(renderDigest(d)).toBe("## Digest (woke: learner_message)\nlearner: hi");
+  });
 });

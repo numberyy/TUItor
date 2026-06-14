@@ -331,7 +331,41 @@ export const TUTORING_TOOLS: TutoringTool[] = [
     params: SetWakePolicyParams,
     toMove: (a) => move("setWakePolicy", { ...a }),
   }),
+  // web_search (G8): GROUND a lesson with current/factual info. PROVIDER-GATED — advertised only when
+  // the provider hosts a web search (today: openai-codex); on a provider without it the tool is simply
+  // not in the set, so the model never sees it and degrades to its own knowledge (never a hard dep).
+  // It lives in TUTORING_TOOLS so the conversion + provider-portability guards cover it, but the
+  // tutoringToolsFor(provider) selector filters it out for providers that lack a hosted search. TRUST
+  // (load-bearing): using it RESTRICTS the session — the daemon's webSearch route flips the session
+  // Restricted via RestrictionCause origin "web" (the same mechanism as ingestion: T2 visuals still
+  // mount since they are our trusted code drawing data; a fresh T3 component is review-gated), and the
+  // persistent RESTRICTED banner shows. So reach for it SPARINGLY, only when the topic needs
+  // current/factual grounding the model lacks — not as a default move.
+  tool({
+    method: "webSearch",
+    description:
+      "Search the web to GROUND a lesson when the topic needs current or factual information you lack or should verify (a recent event, a fast-moving fact, a precise figure). Use SPARINGLY — most teaching needs no search; reach for it only when grounding genuinely requires it. IMPORTANT: using this RESTRICTS the session — web content is untrusted, so afterwards any custom (generated) widget pauses for the learner's review before it runs (your charts, diagrams, and other catalog visuals still mount freely — they are trusted code drawing the data). Do not search for something you already know.",
+    params: z.object({ query: z.string().min(1), limit: z.number().int().positive().optional() }),
+    toMove: (a) => move("webSearch", { ...a }),
+  }),
 ];
+
+// The provider id whose hosted web search the webSearch tool relies on (G8). Web search is gated to
+// this provider; on any other the tool is filtered out of the advertised set so the model never sees
+// it (degrade silently — never a hard dep). Kept here so the gate is one constant, not a literal
+// scattered across the selector and its test.
+export const WEB_SEARCH_PROVIDER = "openai-codex";
+
+// Tools advertised + callable for a given provider (G8). The frozen prefix and the pi customTools both
+// build from this so they advertise EXACTLY the same set (ADR-0011: the prefix reflects what the model
+// can call). Provider-gated tools (web_search) are dropped when the provider lacks the capability, so a
+// non-codex session simply never sees web search — no hard dependency, no broken loop. The set is
+// fixed for a session (one provider per loop, ADR-0011), so the prefix stays byte-identical across the
+// session's turns; it legitimately differs ACROSS providers because the callable set differs.
+export function tutoringToolsFor(provider: string): TutoringTool[] {
+  if (provider === WEB_SEARCH_PROVIDER) return TUTORING_TOOLS;
+  return TUTORING_TOOLS.filter((t) => t.method !== "webSearch");
+}
 
 // Validate the model's tool-call arguments against the tool's Zod schema and produce the
 // Dispatch move. This is the runtime checkpoint the typebox seam is structure-only about: a

@@ -9,11 +9,11 @@ exports[`gate affordance round-trips through Dispatch (golden frames) advancing 
 │ │ ○ a use-after-move error                                 │ │
 │ │                                                          │ │
 │ │ hints 0/3  [h] deeper  [r] just tell me                  │ │
-│ │ [enter] submit  [h] hint  [r] reveal                     │ │
+│ │ [enter] submit  [h] hint  [r] reveal   [tab] message     │ │
+│ │ tutor                                                    │ │
 │ └──────────────────────────────────────────────────────────┘ │
+│ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
-                                                                
                                                                 
                                                                 
                                                                 
@@ -25,8 +25,8 @@ exports[`gate affordance round-trips through Dispatch (golden frames) advancing 
 exports[`gate affordance round-trips through Dispatch (golden frames) after an attempt on the gate Item, advancing past the gate is permitted (after-attempt frame) 1`] = `
 "┌─text─────────────────────────────────────────────────────────┐
 │ use after move                                               │
+│ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
                                                                 
                                                                 
                                                                 
@@ -47,8 +47,8 @@ exports[`gate affordance round-trips through Dispatch (golden frames) after an a
 exports[`gate affordance round-trips through Dispatch (golden frames) full gated-walkthrough playback: base → s0 → gate(locked) → attempt → cross → reveal 1`] = `
 "┌─text─────────────────────────────────────────────────────────┐
 │ ownership intro                                              │
+│ [n]/→ next   [tab] message tutor                             │
 └──────────────────────────────────────────────────────────────┘
-                                                                
                                                                 
                                                                 
                                                                 
@@ -69,8 +69,8 @@ exports[`gate affordance round-trips through Dispatch (golden frames) full gated
 --- step ---
 ┌─text─────────────────────────────────────────────────────────┐
 │ s moves                                                      │
+│ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
                                                                 
                                                                 
                                                                 
@@ -91,8 +91,8 @@ exports[`gate affordance round-trips through Dispatch (golden frames) full gated
 --- step ---
 ┌─text─────────────────────────────────────────────────────────┐
 │ s moves                                                      │
+│ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
                                                                 
                                                                 
                                                                 
@@ -119,11 +119,11 @@ exports[`gate affordance round-trips through Dispatch (golden frames) full gated
 │ │ ○ a use-after-move error                                 │ │
 │ │                                                          │ │
 │ │ hints 0/3  [h] deeper  [r] just tell me                  │ │
-│ │ [enter] submit  [h] hint  [r] reveal                     │ │
+│ │ [enter] submit  [h] hint  [r] reveal   [tab] message     │ │
+│ │ tutor                                                    │ │
 │ └──────────────────────────────────────────────────────────┘ │
+│ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
-                                                                
                                                                 
                                                                 
                                                                 
@@ -135,8 +135,8 @@ exports[`gate affordance round-trips through Dispatch (golden frames) full gated
 --- step ---
 ┌─text─────────────────────────────────────────────────────────┐
 │ use after move                                               │
+│ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
                                                                 
                                                                 
                                                                 

@@ -109,6 +109,16 @@ describe("manipulable parameter — sliders bound to a redraw", () => {
         .success,
     ).toBe(true);
   });
+  test("an optional continueCue override parses (G10); absent ⇒ renderer default", () => {
+    expect(ManipulableParamProps.safeParse(base).data?.continueCue).toBeUndefined();
+    expect(
+      ManipulableParamProps.parse({ ...base, continueCue: "drag both, then [enter] to continue" })
+        .continueCue,
+    ).toBe("drag both, then [enter] to continue");
+  });
+  test("an empty continueCue is refused (a cue must read)", () => {
+    expect(ManipulableParamProps.safeParse({ ...base, continueCue: "" }).success).toBe(false);
+  });
 });
 
 describe("persistent overview / map — you-are-here + plan checklist", () => {

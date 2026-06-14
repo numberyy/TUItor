@@ -1,7 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { Value } from "typebox/value";
 import { z } from "zod";
-import { callTool, SchemaConversionError, TUTORING_TOOLS, zodToTypebox } from "../src/index";
+import {
+  buildFrozenContext,
+  buildTutoringToolDefs,
+  callTool,
+  type EmitMove,
+  SchemaConversionError,
+  TUTORING_TOOLS,
+  tutoringToolsFor,
+  WEB_SEARCH_PROVIDER,
+  zodToTypebox,
+} from "../src/index";
 
 // The Zod<->typebox conversion-seam tests (ADR-0002). The seam is a *checkpoint*, not a cast,
 // and these prove it on both directions: every tutoring tool's Zod schema converts to a typebox
@@ -274,5 +284,48 @@ describe("setWakePolicy tool (v0.2; prerequisites §2)", () => {
 
   test("an unknown wake behavior is rejected", () => {
     expect(() => callTool(tool, { overrides: { quiz_answered: { wake: "withdraw" } } })).toThrow();
+  });
+});
+
+describe("web_search tool — provider-gated (G8)", () => {
+  const noEmit: EmitMove = async () => {
+    throw new Error("emit not used in this test");
+  };
+
+  test("the codex provider advertises webSearch; other providers do not (degrade silently)", () => {
+    expect(tutoringToolsFor(WEB_SEARCH_PROVIDER).some((t) => t.method === "webSearch")).toBe(true);
+    expect(tutoringToolsFor("anthropic").some((t) => t.method === "webSearch")).toBe(false);
+  });
+
+  test("the frozen prefix tool list mirrors the gate per provider", () => {
+    const codex = buildFrozenContext("p", WEB_SEARCH_PROVIDER).tools.map((t) => t.name);
+    const anth = buildFrozenContext("p", "anthropic").tools.map((t) => t.name);
+    expect(codex).toContain("webSearch");
+    expect(anth).not.toContain("webSearch");
+  });
+
+  test("the pi customTools mirror the gate per provider (prefix == callable set)", () => {
+    expect(buildTutoringToolDefs(noEmit, WEB_SEARCH_PROVIDER).map((t) => t.name)).toContain(
+      "webSearch",
+    );
+    expect(buildTutoringToolDefs(noEmit, "anthropic").map((t) => t.name)).not.toContain(
+      "webSearch",
+    );
+  });
+
+  test("webSearch produces the Dispatch move with the query", () => {
+    const tool = TUTORING_TOOLS.find((t) => t.method === "webSearch");
+    if (!tool) throw new Error("webSearch missing from TUTORING_TOOLS");
+    const move = callTool(tool, { query: "latest release" });
+    expect(move).toEqual({
+      kind: "dispatch",
+      call: { method: "webSearch", params: { query: "latest release" } },
+    });
+  });
+
+  test("an empty query is rejected by the runtime checkpoint", () => {
+    const tool = TUTORING_TOOLS.find((t) => t.method === "webSearch");
+    if (!tool) throw new Error("webSearch missing from TUTORING_TOOLS");
+    expect(() => callTool(tool, { query: "" })).toThrow();
   });
 });

@@ -20,6 +20,7 @@ import {
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { SceneRenderable } from "../scene";
 import { theme } from "../theme";
+import { cueLine, exploratoryCue } from "./cue";
 
 // Manipulable-parameter Prefab (slice R3; catalog §4 — the PhET / Ciechanowski "drag and watch").
 // One or more numeric parameters the learner adjusts, each redrawing a bound Scene live. Because the
@@ -31,7 +32,10 @@ import { theme } from "../theme";
 //
 // Drive: [tab] / up-down moves between sliders, left/right (or -/+) nudges the focused slider by its
 // step (clamped to [min,max], snapped to the grid). The body is a SceneRenderable (true reuse — it
-// owns the drawing + the text-outline degrade). Determinism: a frame is a pure function of the props
+// owns the drawing + the text-outline degrade). The "dot on the loss surface" (G12) falls straight
+// out of this seam: a binding's patch can target an embedded heatmap's `cursor` ({row,col}), so as the
+// slider walks, the renderer rings a VISIBLE cell that moves across the surface — synced to the value,
+// not a separate code path. Determinism: a frame is a pure function of the props
 // + the slider positions, so golden frames (base + a moved-slider frame) snapshot stably. The ladder
 // lands: an un-foldable patch leaves the body at the last good Scene; a Scene that cannot render at
 // all degrades inside the SceneRenderable to its outline, and a body that cannot mount falls to the
@@ -55,8 +59,8 @@ export const manipulableParamPrefab: PrefabDef<ManipulableParamProps> = {
     },
     events: [],
   }),
-  mount({ ctx, props }) {
-    return new ManipulableParamRenderable(ctx, props);
+  mount({ ctx, props, onContinue }) {
+    return new ManipulableParamRenderable(ctx, props, onContinue);
   },
 };
 
@@ -69,10 +73,17 @@ class ManipulableParamRenderable extends BoxRenderable {
   private readonly sliderLines: TextRenderable[] = [];
   private readonly bodyHost: BoxRenderable;
   private scene: SceneRenderable | undefined;
+  // Latched so a rapid double-[enter] emits the continue wake once (an exploratory continue is a
+  // one-shot advance, not a repeatable action).
+  private continued = false;
 
   constructor(
     ctx: RenderContext,
     private readonly props: ManipulableParamProps,
+    // The explicit-continue wake (G10/G11): the learner explores tokenlessly, then [enter] emits a
+    // widget_continue so the agent renders the next step. Absent on a non-live mount (the slider still
+    // drags; only the continue is inert). The handle + clock live in the live driver's closure.
+    private readonly onContinue?: () => void,
   ) {
     super(ctx, {
       id: "manipulable-param",
@@ -105,11 +116,15 @@ class ManipulableParamRenderable extends BoxRenderable {
 
     this.bodyHost = new BoxRenderable(ctx, { flexDirection: "column", width: "100%" });
     this.add(this.bodyHost);
+    // The slider-drive keys, then the consistent advancement cue (G10): an exploratory widget has no
+    // answer to grade, so the cue tells the learner to explore then [enter] to continue, and always
+    // keeps "[tab] message tutor" reachable+discoverable while the widget holds focus.
     this.add(
       new TextRenderable(ctx, {
         content: { chunks: [dim("[↑↓] pick slider   [←→ / -+] adjust")] } as StyledText,
       }),
     );
+    this.add(new TextRenderable(ctx, { content: cueLine(exploratoryCue(props.continueCue)) }));
 
     this.redrawSliders();
     this.redrawBody();
@@ -127,6 +142,12 @@ class ManipulableParamRenderable extends BoxRenderable {
       this.nudge(-1);
     } else if (k.name === "right" || k.name === "+" || k.name === "=") {
       this.nudge(1);
+    } else if (k.name === "return") {
+      // The explicit continue (G10/G11): exploration is tokenless (the nudges stay client-side); only
+      // this [enter] emits the widget_continue wake, once (latched), so the agent renders the next step.
+      if (this.continued) return;
+      this.continued = true;
+      this.onContinue?.();
     }
   }
 

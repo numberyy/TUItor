@@ -12,6 +12,7 @@ import type { AttemptContext, HintLadder } from "@tuitor/schemas";
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { cueLine } from "./cue";
 import { hintAffordance } from "./hint";
 
 // Flashcard Prefab: front shown, the learner recalls, then flips ([space]/[enter]) to check
@@ -110,7 +111,9 @@ class FlashcardRenderable extends BoxRenderable {
   private renderStatus(): StyledText {
     if (this.graded) return { chunks: [fg(theme.muted)("graded")] } as StyledText;
     if (!this.flipped) {
-      return { chunks: [dim("[space] flip  [h] hint  [r] reveal")] } as StyledText;
+      // The advancement cue (G10): a flashcard auto-advances on grading; the front state names the flip
+      // action and keeps "[tab] message tutor" discoverable while the card holds focus.
+      return cueLine("[space] flip  [h] hint  [r] reveal");
     }
     return { chunks: [dim("grade: [1] again  [2] hard  [3] good  [4] easy")] } as StyledText;
   }
