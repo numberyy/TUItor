@@ -111,6 +111,29 @@ test("setThinking shows a 'thinking…' line that the agent's next mount clears"
   }
 });
 
+// PART B (v0.5 LEGIBLE-AGENT-STATE): a `notice` CanvasOp — the daemon pushed it straight to the live
+// sink when the agent supervisor gave up (crash loop, non-config cause) — clears the eternal "thinking"
+// line and shows the actionable error in-frame, instead of the renderer sitting at "thinking" forever.
+test("a notice op clears the thinking line and shows the error in-frame", async () => {
+  const { shell, driver, renderOnce, frame, dispose } = await liveShell();
+  try {
+    shell.setThinking(true);
+    await renderOnce();
+    expect(frame()).toContain("thinking"); // the wait is showing…
+    driver.apply({
+      type: "notice",
+      level: "error",
+      text: "The tutor stopped unexpectedly — run tuitor doctor to check your setup.",
+    });
+    await renderOnce();
+    const f = frame();
+    expect(f).not.toContain("thinking"); // …the eternal-thinking line is gone…
+    expect(f).toContain("tutor stopped unexpectedly"); // …replaced by the in-frame notice
+  } finally {
+    dispose();
+  }
+});
+
 test("a mount/patch sequence on a Scene applies the patch incrementally (golden before/after)", async () => {
   const { driver, renderOnce, frame, dispose } = await liveShell();
   try {

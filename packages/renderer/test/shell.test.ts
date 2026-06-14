@@ -7,7 +7,7 @@ import { drivePlayback } from "../src/playback";
 import { markdownPrefab } from "../src/prefabs/markdown";
 import { quizPrefab } from "../src/prefabs/quiz";
 import { statusBarPrefab } from "../src/prefabs/statusbar";
-import { Shell } from "../src/shell";
+import { Shell, type ShellTicker } from "../src/shell";
 import { ScriptedClient, settle, setupRenderer } from "./helpers";
 
 // Shell tests: the transcript floor + pinned footer in both screen modes, placement
@@ -88,6 +88,116 @@ test("an unknown placement fails the schema parse before it renders", async () =
     const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
     // @ts-expect-error: deliberately malformed placement at the seam
     expect(() => shell.mount(markdownPrefab, { text: "x" }, "sideways")).toThrow();
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// --- PART A: the thinking line counts elapsed seconds (legible wait) -----------------------
+
+// A controllable ticker: capture the ~1s refresh callback so the test fires it by hand (deterministic,
+// no real sleep), and record start/stop so the leak assertion can prove the interval was cleared.
+function fakeTicker(): {
+  ticker: ShellTicker;
+  tick: () => void;
+  starts: number;
+  stops: number;
+  running: () => boolean;
+} {
+  const state = { fn: undefined as (() => void) | undefined, starts: 0, stops: 0 };
+  const handle = {};
+  return {
+    ticker: {
+      start(fn) {
+        state.fn = fn;
+        state.starts += 1;
+        return handle;
+      },
+      stop() {
+        state.fn = undefined;
+        state.stops += 1;
+      },
+    },
+    tick: () => state.fn?.(),
+    get starts() {
+      return state.starts;
+    },
+    get stops() {
+      return state.stops;
+    },
+    running: () => state.fn !== undefined,
+  };
+}
+
+// setThinking(true) shows "⋯ tutor is thinking… (Ns)" counting up from an INJECTED clock, so an
+// impatient learner sees the ~120-150s first turn is progressing, not hung. The clock + ticker are
+// injected so the test drives elapsed time and the refresh deterministically (no real sleep).
+// setThinking(false) clears the line AND the ~1s ticker — no leaked interval.
+test("the thinking line shows elapsed seconds from an injected clock, ticking up on refresh", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(64, 14);
+  let now = 1_000_000;
+  const t = fakeTicker();
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), {
+      mode: "alternate-screen",
+      clock: () => now,
+      ticker: t.ticker,
+    });
+    shell.setThinking(true);
+    await renderOnce();
+    expect(captureCharFrame()).toContain("(0s)"); // freshly set: zero elapsed
+    expect(t.running()).toBe(true); // the ~1s ticker is scheduled
+
+    now += 5_000; // five seconds pass on the injected clock
+    t.tick(); // the ~1s ticker fires and re-stamps the line from the clock
+    await renderOnce();
+    expect(captureCharFrame()).toContain("(5s)"); // counted up to the injected 5 seconds
+
+    shell.setThinking(false);
+    await renderOnce();
+    expect(captureCharFrame()).not.toContain("thinking"); // the line is gone…
+    expect(t.running()).toBe(false); // …and the ticker was cleared (no leaked interval)
+    expect(t.stops).toBe(1);
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// PART A leak guard: Shell.destroy() clears the thinking ticker even when setThinking(false) was never
+// called (the host tears the session down mid-think). No interval outlives the renderer.
+test("Shell.destroy() clears the thinking ticker (no leaked interval on teardown)", async () => {
+  const { renderer, renderOnce } = await setupRenderer(64, 14);
+  const t = fakeTicker();
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), {
+      mode: "alternate-screen",
+      ticker: t.ticker,
+    });
+    shell.setThinking(true); // ticker running
+    await renderOnce();
+    expect(t.running()).toBe(true);
+    shell.destroy(); // teardown WITHOUT setThinking(false) — the ticker must still stop
+    expect(t.running()).toBe(false); // the interval was cleared on teardown
+    expect(t.stops).toBe(1);
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// --- PART B: a notice line clears the thinking line and shows the system message ------------
+
+test("showNotice clears the thinking line and shows an error system line", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 14);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    shell.setThinking(true);
+    await renderOnce();
+    expect(captureCharFrame()).toContain("thinking");
+    shell.showNotice("The tutor stopped unexpectedly — run tuitor doctor.", "error");
+    await renderOnce();
+    const frame = captureCharFrame();
+    expect(frame).not.toContain("thinking"); // the eternal-thinking line is gone…
+    expect(frame).toContain("tutor stopped unexpectedly"); // …replaced by the actionable notice
   } finally {
     renderer.destroy();
   }

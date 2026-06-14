@@ -1894,6 +1894,18 @@ export class Dispatch {
         process.stderr.write(
           `tuitor-agent (session ${session}) crashed ${attempts} times in a row; supervisor gave up — a fresh startAgent will respawn\n`,
         );
+        // Surface the give-up to the live FRAME (v0.5 LEGIBLE-AGENT-STATE): without this the renderer
+        // sits at "thinking…" forever when the agent crash-loops for a NON-config reason (transient
+        // network, an OAuth refresh failing mid-session, a stale daemon env) — the last silent-hang
+        // path. A notice is TRANSIENT delivery, not Canvas state: push it STRAIGHT to the live sink
+        // (not through canvasOpFor, not stored in this.canvas), so it never journals and never replays
+        // into a re-attaching renderer's late-attach snapshot. An absent/closed sink drops it (correct,
+        // like every push). The renderer clears the thinking line and shows the error.
+        this.canvasSinks.get(session)?.({
+          type: "notice",
+          level: "error",
+          text: "The tutor stopped unexpectedly — run `tuitor doctor` to check your setup.",
+        });
       },
     });
     this.agents.set(session, handle);

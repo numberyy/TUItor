@@ -15,7 +15,18 @@ async function liveShell(clockMs = 1234) {
     mode: "alternate-screen",
     input: { clock: () => clockMs },
   });
-  return { setup, client, shell, dispose: () => setup.renderer.destroy() };
+  // Dispose the SHELL before the renderer: a footer Enter starts the live thinking ticker
+  // (setThinking), and shell.destroy() stops it — otherwise the interval leaks past this test and
+  // later fires refreshThinking() against the destroyed renderer, crashing unrelated suites.
+  return {
+    setup,
+    client,
+    shell,
+    dispose: () => {
+      shell.destroy();
+      setup.renderer.destroy();
+    },
+  };
 }
 
 test("the input is present only when the input option is given", async () => {

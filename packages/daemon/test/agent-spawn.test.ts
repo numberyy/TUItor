@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { CanvasOp } from "@tuitor/schemas";
 import type { AgentHandle, AgentSpawnConfig } from "../src/index";
 import { Dispatch, openDb, Registrar } from "../src/index";
 import { req } from "./helpers";
@@ -204,6 +205,55 @@ describe("startAgent — crash-loop give-up (F-GIVEUP)", () => {
     const again = startAgent(d, "s", 11, "c1");
     if (again.result.outcome === "ok") expect(again.result.value).toEqual({ spawned: true });
     expect(sp.spawned).toHaveLength(2);
+  });
+
+  // v0.5 LEGIBLE-AGENT-STATE (PART B): on give-up the daemon also pushes a `notice` CanvasOp STRAIGHT
+  // to the session's live canvas sink, so the frame shows an actionable error instead of an eternal
+  // "thinking…" when the agent crash-loops for a non-config cause. It is transient delivery — pushed
+  // straight to the sink, never stored in the Canvas, never journaled — so a re-attach replays no stale
+  // error. Mutation-check: drop the canvasSinks push in onGiveUp and the subscriber receives no notice.
+  test("on give-up a transient notice CanvasOp is pushed to the session's live canvas sink (PART B)", () => {
+    const sp = giveUpSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    const ops: CanvasOp[] = [];
+    d.subscribeCanvas("s", (op) => ops.push(op)); // a live renderer attached to the session's canvas
+    startAgent(d, "s", 10, "c0");
+    expect(ops).toHaveLength(0); // nothing mounted yet — no snapshot, no ops
+    sp.spawned[0]?.giveUp(); // the supervisor crash-loops and gives up
+    // Exactly one transient notice reached the live sink — an error pointing the learner at doctor.
+    expect(ops).toHaveLength(1);
+    const op = ops[0];
+    if (op?.type !== "notice") throw new Error("expected a notice op");
+    expect(op.level).toBe("error");
+    expect(op.text).toContain("tuitor doctor");
+  });
+
+  // The notice is NOT Canvas state: it is never stored in the mounts, so a renderer that subscribes
+  // AFTER the give-up sees an empty late-attach snapshot (no stale error replayed). Mutation-check:
+  // store the notice in this.canvas (instead of pushing straight to the sink) and a late subscriber
+  // would replay it here → RED.
+  test("the give-up notice is transient — a later subscriber replays no stale error (PART B)", () => {
+    const sp = giveUpSpawn();
+    const db = openDb(":memory:");
+    const d = new Dispatch(db, undefined, {
+      socketPath: "/run/s.sock",
+      dataDir: "/data",
+      spawn: sp.spawn,
+    });
+    openSession(db, "s");
+    startAgent(d, "s", 10, "c0");
+    sp.spawned[0]?.giveUp(); // gives up with NO canvas subscriber attached — the notice is dropped
+    // A renderer attaches AFTER the give-up: its late-attach snapshot must be empty (the notice never
+    // entered Canvas state, so it is gone — not replayed as a stale error).
+    const late: CanvasOp[] = [];
+    d.subscribeCanvas("s", (op) => late.push(op));
+    expect(late).toHaveLength(0);
   });
 
   test("a give-up callback that arrives after a respawn does not evict the live successor", () => {

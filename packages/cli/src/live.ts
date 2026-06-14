@@ -112,7 +112,7 @@ export async function startLiveSession(
   const make = deps.makeRenderer ?? createCliRenderer;
   const renderer = await make({ exitOnCtrlC: false });
   const client = new SocketDispatchClient(conn, session, clock);
-  const shell = new Shell(renderer, client, { input: { clock }, mode: deps.mode });
+  const shell = new Shell(renderer, client, { input: { clock }, clock, mode: deps.mode });
   // The live Generated Component seam (M2/M5): the PluginHost loads the component's module TEXT by
   // dynamic-importing it as a data: URL (Bun resolves the loader from the mimetype). This is the real
   // load path the daemon's cleared mounts flow through; the driver supervises crashes (→ component_crash
@@ -139,6 +139,7 @@ export async function startLiveSession(
     if (stopped) return;
     stopped = true;
     driver.stop();
+    shell.destroy();
     renderer.destroy();
   };
   // Ctrl-C always quits. Bare `q` quits ONLY in the neutral state — neither the footer input nor a

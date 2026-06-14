@@ -62,6 +62,28 @@ export type ShellOptions = {
   // so a recorded session replays identically). Absent → no input is wired (the playback/test Shell
   // with no learner present), keeping that Shell byte-identical to the pre-input layout.
   input?: { clock: () => number };
+  // The wall clock the "thinking…" line counts elapsed seconds from (PART A). The Shell is a CLIENT,
+  // not daemon/harness logic, so a wall clock for a transient indicator is allowed (ADR-0010) — but
+  // the seam stays injected so the elapsed-time indicator is unit-testable (a test advances a fake
+  // clock and re-renders). Defaults to Date.now at runtime.
+  clock?: () => number;
+  // The ~1s ticker that refreshes the elapsed-thinking count (PART A). Injected so a test fires the
+  // tick on demand (deterministic, no real sleep) and asserts no leaked interval; defaults to a real
+  // setInterval/clearInterval pair at runtime. `start` returns an opaque handle `stop` later clears.
+  ticker?: ShellTicker;
+};
+
+// The injectable ~1s ticker for the elapsed-thinking line (PART A). `start` schedules `fn` to run
+// every `ms` and returns a handle; `stop` cancels it. The runtime default wraps setInterval; a test
+// stands in a controllable one (capture `fn`, fire it by hand, assert `stop` was called → no leak).
+export type ShellTicker = {
+  start(fn: () => void, ms: number): unknown;
+  stop(handle: unknown): void;
+};
+
+const REAL_TICKER: ShellTicker = {
+  start: (fn, ms) => setInterval(fn, ms),
+  stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
 };
 
 export class Shell {
@@ -86,7 +108,17 @@ export class Shell {
   // restores the conversation column. Holds the focus renderable's id so unmount(id) finds and restores it.
   private focusTakeover?: { id: string; layer: BoxRenderable; renderable: Renderable };
   // The transient "tutor is thinking…" line, while it is shown (setThinking).
-  private thinkingLine?: Renderable;
+  private thinkingLine?: TextRenderable;
+  // PART A — the wall-clock reading when setThinking(true) was called, so the line can show elapsed
+  // seconds, and the ~1s ticker that refreshes it. Both cleared by setThinking(false) AND destroy()
+  // so the interval never leaks past the line it updates.
+  private thinkingSince = 0;
+  private thinkingTimer?: unknown;
+  // The injected wall clock for the elapsed-thinking indicator (ADR-0010: a client may read a wall
+  // clock for a transient UI indicator; the seam stays injected so a test drives a fake clock).
+  private readonly clock: () => number;
+  // The injected ~1s ticker that refreshes the elapsed count (default: real setInterval).
+  private readonly ticker: ShellTicker;
 
   constructor(
     // Public so the live driver's admission runner (M2) can render a Generated Component offscreen
@@ -95,6 +127,8 @@ export class Shell {
     private readonly client: DispatchClient,
     options: ShellOptions = {},
   ) {
+    this.clock = options.clock ?? Date.now;
+    this.ticker = options.ticker ?? REAL_TICKER;
     const mode: ShellMode = options.mode ?? "split-footer";
     const footerHeight = options.footerHeight ?? 1;
     // Drive the real renderer into the chosen mode. In split-footer the footer height is the
@@ -392,23 +426,79 @@ export class Shell {
   }
 
   // A transient "tutor is thinking…" line so the learner isn't staring at a blank screen during the
-  // agent's slow turn (the model can take a while before its first mount). Shown when a message is
-  // sent (echoLearnerMessage's caller / the seed) and cleared by the live driver the instant the
-  // agent's next mount lands. Idempotent: setThinking(true) twice shows one line; (false) with none is
-  // a no-op. Local chrome, never a daemon mount.
+  // agent's slow turn (the model can take a while before its first mount — the first teaching turn is
+  // ~120-150s, so a static line reads as a hang). PART A: the line counts elapsed seconds up from when
+  // setThinking(true) was called, so the wait is LEGIBLE; a ~1s ticker refreshes it (requestRender so a
+  // passive frame repaints). Shown when a message is sent (the seed / the footer submit) and cleared by
+  // the live driver the instant the agent's next mount lands. Idempotent: setThinking(true) twice keeps
+  // the one line and its running clock; (false) with none is a no-op and clears the ticker (no leak).
+  // Local chrome, never a daemon mount.
   setThinking(on: boolean): void {
     if (on) {
       if (this.thinkingLine) return;
+      this.thinkingSince = this.clock();
       const line = new TextRenderable(this.renderer, {
         flexShrink: 0,
-        content: { chunks: [fg(theme.muted)("⋯ tutor is thinking…")] } as StyledText,
+        content: this.thinkingContent(),
       });
       this.thinkingLine = line;
       this.transcript.add(line);
-    } else if (this.thinkingLine) {
-      this.transcript.remove(this.thinkingLine.id);
-      this.thinkingLine.destroyRecursively();
-      this.thinkingLine = undefined;
+      // Refresh the elapsed count ~once a second. requestRender so a frame with no other change still
+      // repaints the growing count. Cleared on setThinking(false) and destroy() — never leaked.
+      this.thinkingTimer = this.ticker.start(() => this.refreshThinking(), 1000);
+    } else {
+      if (this.thinkingTimer !== undefined) {
+        this.ticker.stop(this.thinkingTimer);
+        this.thinkingTimer = undefined;
+      }
+      if (this.thinkingLine) {
+        this.transcript.remove(this.thinkingLine.id);
+        this.thinkingLine.destroyRecursively();
+        this.thinkingLine = undefined;
+      }
+    }
+  }
+
+  // The "⋯ tutor is thinking… (Ns)" content at the current elapsed second. Floor of the wall-clock
+  // delta since setThinking(true), so the count is the legible "how long have I waited" the learner sees.
+  private thinkingContent(): StyledText {
+    const seconds = Math.max(0, Math.floor((this.clock() - this.thinkingSince) / 1000));
+    return { chunks: [fg(theme.muted)(`⋯ tutor is thinking… (${seconds}s)`)] } as StyledText;
+  }
+
+  // The ~1s ticker body (and the test's manual re-read after advancing the clock): re-stamp the line
+  // with the current elapsed count and ask for a repaint. A no-op if the line is already gone.
+  private refreshThinking(): void {
+    if (!this.thinkingLine) return;
+    this.thinkingLine.content = this.thinkingContent();
+    this.renderer.requestRender();
+  }
+
+  // A TRANSIENT system line in the transcript (PART B): the daemon pushed a notice straight to the live
+  // canvas sink (never Canvas state, so a re-attach never replays it) — today the agent supervisor
+  // giving up after a crash loop, so the learner sees an actionable error instead of an eternal
+  // "thinking…". Clears the thinking line first (the wait is over, badly), then appends the line: red
+  // (theme.wrong) for an error, dim (theme.muted) for info. Local chrome, never a daemon mount, no
+  // round-trip — it just reports the happening.
+  showNotice(text: string, level: "error" | "info"): void {
+    this.setThinking(false);
+    const color = level === "error" ? theme.wrong : theme.muted;
+    const line = new TextRenderable(this.renderer, {
+      wrapMode: "word",
+      width: "100%",
+      flexShrink: 0,
+      content: { chunks: [fg(color)(text)] } as StyledText,
+    });
+    this.transcript.add(line);
+  }
+
+  // Release the Shell's standing timers (PART A: the thinking ticker) on session teardown, so the
+  // interval never outlives the renderer (no leaked interval). Idempotent — setThinking(false) already
+  // clears the ticker on the happy path; this is the belt-and-braces clear the host calls on stop().
+  destroy(): void {
+    if (this.thinkingTimer !== undefined) {
+      this.ticker.stop(this.thinkingTimer);
+      this.thinkingTimer = undefined;
     }
   }
 }

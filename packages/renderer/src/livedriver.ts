@@ -93,6 +93,13 @@ export class LiveDriver {
       case "step":
         this.applyStep(op);
         break;
+      case "notice":
+        // A TRANSIENT in-frame notice the daemon pushed straight to the live sink (not Canvas state):
+        // the learner sees a system line — today the agent supervisor giving up after a crash loop, so
+        // the frame shows an actionable error instead of an eternal "thinking…". showNotice clears the
+        // thinking line itself. Never round-trips, never stored — just shown.
+        this.shell.showNotice(op.text, op.level);
+        break;
     }
   }
 

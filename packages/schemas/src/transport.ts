@@ -105,6 +105,16 @@ export const CanvasOp = z.discriminatedUnion("type", [
   z.object({ type: z.literal("patch"), handle: z.string(), patch: ScenePatch }),
   z.object({ type: z.literal("unmount"), handle: z.string() }),
   z.object({ type: z.literal("step"), handle: z.string(), step: z.number().int().min(-1) }),
+  // A TRANSIENT in-frame notice — daemon-instance chrome, not Canvas state (carries no `handle`, is
+  // never stored in the mounts, never replayed into a late-attach snapshot). The daemon pushes one
+  // straight to the live canvas sink when something the renderer must see happens off the mount path
+  // — today: the agent supervisor giving up after a crash loop, so the frame shows an error instead
+  // of an eternal "thinking…". The renderer clears the thinking line and shows it as a system line.
+  z.object({
+    type: z.literal("notice"),
+    level: z.enum(["error", "info"]),
+    text: z.string(),
+  }),
 ]);
 export type CanvasOp = z.infer<typeof CanvasOp>;
 
