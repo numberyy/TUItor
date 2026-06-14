@@ -74,4 +74,38 @@ describe("Shell.mountFocus — full-terminal takeover", () => {
     const { shell } = await focusShell();
     expect(() => shell.mount(markdownPrefab, { text: "x" }, "overlay")).toThrow("render-deferred");
   });
+
+  // dogfood Finding 2 (ADR-0027): a one-shot notice line lands on the transcript, which a focus takeover
+  // HIDES — so the learner never saw the RESTRICTED indicator in the dominant rendering path. A PERSISTENT
+  // notice pins a badge that follows the takeover and survives the round-trip back out.
+  test("a persistent restricted notice survives a focus takeover and its restore", async () => {
+    const { setup, shell } = await focusShell();
+    shell.showPersistentNotice("RESTRICTED — custom widgets are paused (untrusted source)", "info");
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("RESTRICTED");
+
+    // A focus lesson hides the transcript — but the badge follows into the focus layer (the gap the
+    // dogfood found: a transcript-only notice would vanish here).
+    const focused = shell.mount(markdownPrefab, { text: "FULLSCREEN-SIM" }, "focus");
+    await setup.renderOnce();
+    const inFocus = setup.captureCharFrame();
+    expect(inFocus).toContain("FULLSCREEN-SIM");
+    expect(inFocus).toContain("RESTRICTED");
+
+    // Leaving focus brings the badge back atop the restored chrome (it was rescued before the layer was
+    // destroyed, never torn down with it).
+    shell.unmount(focused.id);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("RESTRICTED");
+  });
+
+  test("a repeat persistent notice restamps the same badge (no duplicate; daemon re-emits on attach)", async () => {
+    const { setup, shell } = await focusShell();
+    shell.showPersistentNotice("RESTRICTED — one", "info");
+    shell.showPersistentNotice("RESTRICTED — two", "info");
+    await setup.renderOnce();
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("RESTRICTED — two");
+    expect(frame).not.toContain("RESTRICTED — one");
+  });
 });

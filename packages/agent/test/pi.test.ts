@@ -709,12 +709,13 @@ describe("toolHistoryOf — a tutoring move becomes a compact tool-history entry
       { method: "placeTrack", params: { subject: "Rust" } },
       okResp({ handle: "track:rust" }),
     );
+    // The salient id lands in `summary` only — NOT duplicated into argsDigest (which renderToolHistory
+    // would append in parens, rendering `→ ok: Rust (Rust)`, the H1 bloat). One fingerprint, once.
     expect(e).toEqual({
       version: 1,
       method: "placeTrack",
       outcome: "ok",
       summary: "Rust",
-      argsDigest: "Rust",
     });
   });
 

@@ -114,6 +114,12 @@ export const CanvasOp = z.discriminatedUnion("type", [
     type: z.literal("notice"),
     level: z.enum(["error", "info"]),
     text: z.string(),
+    // A PERSISTENT notice stays on a pinned banner that survives a focus-placement takeover, instead of
+    // scrolling away as a one-shot transcript line. Used for the RESTRICTED indicator (ADR-0027): a
+    // lesson mounts with `focus` placement, which hides the transcript chrome, so a transient notice
+    // line lands on a hidden surface and the learner never sees that custom widgets are paused. A
+    // persistent notice is the always-visible badge instead. Absent/false → the one-shot transcript line.
+    persistent: z.boolean().optional(),
   }),
   // A TRANSIENT reasoning trace — the model's live thinking, folded under the same "thinking…" line as
   // dim, bounded chrome (THINKING-TRACES). Like `notice` it carries no `handle`, is never stored in the

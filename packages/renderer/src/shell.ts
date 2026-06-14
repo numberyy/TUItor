@@ -130,6 +130,12 @@ export class Shell {
   // conversation chrome. One at a time — `focus` is a takeover, not a stack. Cleared on unmount, which
   // restores the conversation column. Holds the focus renderable's id so unmount(id) finds and restores it.
   private focusTakeover?: { id: string; layer: BoxRenderable; renderable: Renderable };
+  // The PERSISTENT restricted-session badge (ADR-0027; dogfood Finding 2): a one-row banner pinned at the
+  // top of the chrome that stays visible across a focus-placement takeover — a focus lesson hides the
+  // transcript, where a one-shot notice line would land invisibly, so the learner never saw that custom
+  // widgets were paused. The banner is REPARENTED into the focus layer on takeover and back to the shell
+  // column on restore, so it shows in BOTH modes. Built once on the first persistent notice.
+  private restrictedBanner?: TextRenderable;
   // The progress tree (progress-UX design §5): ONE BoxRenderable in the transcript floor that owns the
   // whole "tutor is thinking…" surface — header (clock + live usage), tool rows, the reasoning trace, and
   // the streaming prose tail. Built lazily by setThinking(true); setThinking(false) destroyRecursively-s
@@ -298,6 +304,12 @@ export class Shell {
       height: "100%",
     });
     layer.add(renderable);
+    // The persistent RESTRICTED badge follows the takeover so it stays visible in the full-screen lesson
+    // (dogfood Finding 2): move it from the hidden shell column into the focus layer, pinned at the top.
+    if (this.restrictedBanner) {
+      this.root.remove(this.restrictedBanner.id);
+      layer.insertBefore(this.restrictedBanner, renderable);
+    }
     this.renderer.root.add(layer);
     this.focusTakeover = { id: renderable.id, layer, renderable };
     this.mounted.set(renderable.id, renderable);
@@ -316,6 +328,12 @@ export class Shell {
     // A focus-placed Generated Component's PluginHost frame callback must be released before its pane is
     // destroyed (m2) — otherwise the supervisor ticks forever against the torn-down focus layer.
     this.releaseComponentHost(t.id);
+    // Rescue the persistent RESTRICTED badge from the layer BEFORE it is destroyed, and pin it back atop
+    // the restored shell column so the indicator survives the round-trip out of focus.
+    if (this.restrictedBanner && t.layer.getRenderable(this.restrictedBanner.id)) {
+      t.layer.remove(this.restrictedBanner.id);
+      this.root.insertBefore(this.restrictedBanner, this.transcript);
+    }
     this.renderer.root.remove(t.layer.id);
     t.layer.destroyRecursively();
     this.root.visible = true;
@@ -723,6 +741,33 @@ export class Shell {
       content: { chunks: [fg(color)(text)] } as StyledText,
     });
     this.transcript.add(line);
+  }
+
+  // A PERSISTENT notice (dogfood Finding 2; ADR-0027): pin a one-row badge at the top of the chrome that
+  // STAYS visible — and, critically, survives a focus-placement takeover (which hides the transcript). The
+  // RESTRICTED indicator uses this so a learner in a full-screen lesson still sees that custom widgets are
+  // paused. Built once and re-stamped on a repeat notice (idempotent — the daemon re-emits it on late
+  // attach). Lives at the TOP of the shell column normally; mountFocus/restoreFromFocus reparent it so it
+  // shows in the focus layer too. The thinking line is untouched (this is standing chrome, not a wait).
+  showPersistentNotice(text: string, level: "error" | "info"): void {
+    const color = level === "error" ? theme.wrong : theme.muted;
+    const content = { chunks: [fg(color)(text)] } as StyledText;
+    if (this.restrictedBanner) {
+      this.restrictedBanner.content = content;
+      return;
+    }
+    this.restrictedBanner = new TextRenderable(this.renderer, {
+      id: "restricted-banner",
+      wrapMode: "word",
+      width: "100%",
+      flexShrink: 0,
+      content,
+    });
+    // Pin it above the transcript in the shell column; mountFocus reparents it into the focus layer when a
+    // full-screen lesson takes over (and restoreFromFocus brings it back), so it shows in both modes.
+    if (this.focusTakeover)
+      this.focusTakeover.layer.insertBefore(this.restrictedBanner, this.focusTakeover.renderable);
+    else this.root.insertBefore(this.restrictedBanner, this.transcript);
   }
 
   // Release the Shell's standing timers (PART A: the thinking ticker) on session teardown, so the

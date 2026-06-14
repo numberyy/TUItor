@@ -205,6 +205,35 @@ describe("node golden frames", () => {
     expect(await frameOf(s, 60)).toMatchSnapshot();
   });
 
+  test("timeline node — clustered long labels truncate cleanly, never interleave", async () => {
+    // Regression (dogfood Finding 1): three events crammed into adjacent columns with labels longer
+    // than the gap between them. The old code wrote each label's FULL text, skipping only already-
+    // filled cells, so a long label's tail leaked into the gaps the next label left — garbling both
+    // (the live WW1 frame showed `DualrAlliance:aGermany+IAustria-Hungary`). Each label must now stop
+    // before the next mark's column. The earlier (longer) labels get clipped; the first survives intact.
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "timeline",
+        id: "tl",
+        lanes: [{ id: "e", label: "Alliances" }],
+        events: [
+          { lane: "e", at: 1, label: "Dual Alliance: Germany + Austria-Hungary" },
+          { lane: "e", at: 2, label: "Bosnian Crisis" },
+          { lane: "e", at: 3, label: "July Crisis" },
+        ],
+      },
+    };
+    const frame = await frameOf(s, 60);
+    // No interleaving: the second label's distinctive head ("Bosnian") never appears spliced inside the
+    // first ("Germany"/"Austria"), and no garbled run like the dogfood's `Germanysian` survives.
+    expect(frame).not.toContain("Germanysian");
+    expect(frame).not.toContain("Bosniank");
+    // The clustered later labels are clipped rather than overrunning — their tails are dropped.
+    expect(frame).not.toContain("July Crisis");
+    expect(frame).toMatchSnapshot();
+  });
+
   test("comparison-table node — criteria rows, subject columns, emphasis", async () => {
     const s: Scene = {
       version: 1,

@@ -751,15 +751,27 @@ function renderTimeline(ctx: RenderContext, node: TimelineNode): TextRenderable 
       else chunks.push(ch === " " ? fg(theme.border)("·") : fg(theme.accent)(ch));
     });
     chunks.push(plain("\n"));
-    // Event labels under the lane, left-aligned at their column (only the first per column to
-    // avoid overlap; the outline floor carries the full ordered list if they collide).
+    // Event labels under the lane, left-aligned at their column. One label per column, each TRUNCATED
+    // to the span before the next mark's column (leaving a one-space gutter) so a long label never
+    // overruns into — and interleaves with — the next mark's label. Without the truncation, writing a
+    // label's full text and only skipping already-filled cells let a long label's tail leak into the
+    // gaps a later mark left, garbling both (the WW1 timeline showed `DualrAlliance:aGermany...`). The
+    // outline floor carries the full ordered list when a label is clipped.
     const labelRow = Array.from({ length: TRACK_W + laneW + 1 }, () => " ");
-    for (const m of marks) {
+    // Sort by column and keep the first mark at each column (dedup), so "one label per column" holds
+    // and the next-mark gap is measured against the next DISTINCT column.
+    const byCol = [...marks].sort((a, b) => a.col - b.col);
+    const distinct = byCol.filter((m, i) => i === 0 || m.col !== byCol[i - 1]?.col);
+    distinct.forEach((m, i) => {
       const at = laneW + 1 + m.col;
-      for (let i = 0; i < m.label.length && at + i < labelRow.length; i++) {
-        if (labelRow[at + i] === " ") labelRow[at + i] = m.label[i] ?? " ";
-      }
-    }
+      // The span this label may occupy: up to the next distinct mark's column (minus a one-space
+      // gutter), or the row end for the last label. Clamped to ≥0 so adjacent marks just drop the
+      // label rather than writing backward.
+      const nextAt =
+        i + 1 < distinct.length ? laneW + 1 + (distinct[i + 1]?.col ?? 0) : labelRow.length + 1;
+      const span = Math.max(0, Math.min(m.label.length, nextAt - 1 - at, labelRow.length - at));
+      for (let j = 0; j < span; j++) labelRow[at + j] = m.label[j] ?? " ";
+    });
     chunks.push(fg(theme.muted)(labelRow.join("").trimEnd()), plain("\n"));
   }
   return new TextRenderable(ctx, {

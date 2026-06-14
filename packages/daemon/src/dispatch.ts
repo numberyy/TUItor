@@ -40,6 +40,7 @@ import {
   ScaffoldParams,
   type Scene,
   ScenePatch,
+  Scene as SceneSchema,
   type SessionUsage,
   SetWakePolicyParams,
   Signal,
@@ -399,12 +400,23 @@ const GATED_INTERACTIVE_PREFABS: ReadonlySet<string> = new Set(["quiz"]);
 const SCENE_EMBEDDING_PREFABS: ReadonlySet<string> = new Set([
   "animation-transport",
   "manipulable-param",
+  // The `scene` prefab wraps a full Scene too ({props:{scene}}) — its props are an opaque record on
+  // MountArtifact like the transport's, so the engagement law must reach into it the SAME way. It is
+  // documented as a still-frame display mount, but nothing stops the agent authoring a reveal-bearing
+  // Scene inside it; the renderer's scene-prefab walks gates freely (no gate wired), so a learner could
+  // step straight to an un-predicted reveal. Gating the embedded Scene here makes the precondition
+  // shape-independent (pedagogy lives in tool preconditions, not the agent's choice of wrapper).
+  "scene",
 ]);
 
 // Parse the embedded Scene out of a scene-embedding prefab's props (schema-first). Returns the inner
 // Scene on a valid prop body, undefined on a malformed one (which the Canvas's own schema check then
 // Refuses) — pedagogy never throws past the seam, it gates or steps aside.
 function embeddedScene(name: string, props: Record<string, unknown>): Scene | undefined {
+  if (name === "scene") {
+    const parsed = SceneSchema.safeParse((props as { scene?: unknown }).scene);
+    return parsed.success ? parsed.data : undefined;
+  }
   const schema = name === "animation-transport" ? AnimationTransportProps : ManipulableParamProps;
   const parsed = schema.safeParse(props);
   return parsed.success ? parsed.data.scene : undefined;
@@ -1156,6 +1168,17 @@ const ROUTES = {
     }),
     handle: ({ reg, canvas, library, approvals, pushReviewComponent, trust }, p, session) => {
       let artifact = p.artifact;
+      // `overlay` is render-deferred in v0.1 (Shell.place/mountScene/mountComponent reject it) — the
+      // renderer floors it to a card so the live session survives, but the honest steer is a Refusal
+      // here: the agent learns the placement is unsupported instead of seeing its mount silently
+      // degrade. Checked before any Tier logic, like the restriction gate (pedagogy/capability are
+      // preconditions of mount). flow/pinned/focus all render.
+      if (p.placement === "overlay") {
+        return refuseResult(
+          "mount",
+          'placement "overlay" is render-deferred in v0.1 — use "flow" (inline), "pinned" (footer), or "focus" (full-terminal takeover)',
+        );
+      }
       // Encode-before-test gate (audit P0-1; pre-v1 audit §2c): a pure-assessment prefab (today `quiz`)
       // mounted against a Concept with NO prior encoding moment this session is premature retrieval, not
       // retrieval practice — Refused with the encode-first / coupled-pretest alternatives, the way
@@ -1708,6 +1731,10 @@ export class Dispatch {
   // door. startJudge spawns it once (idempotent) when a judge is configured; stopAllAgents KILLs it at
   // shutdown. In-memory like the agent handles: a respawned daemon re-spawns it on the next startJudge.
   private judge: AgentHandle | undefined;
+  // Set when a configured judge crash-looped and the supervisor gave up (F-GIVEUP): so the loss is
+  // OBSERVABLE (judgeDown()) rather than silent, and a future startJudge can respawn (it dropped the
+  // dead handle). Cleared on a fresh (re)spawn.
+  private judgeGaveUp = false;
   // Session-scoped, IN-MEMORY component approval envelopes (ADR-0019 decision 3: NO approved-hash
   // persistence). Each entry maps the `name@version` ids the renderer's review-to-unlock cleared for
   // that session to the EXACT reviewed source the user saw (C2); the rung-aware mount check reads it so
@@ -1770,6 +1797,10 @@ export class Dispatch {
             type: "notice",
             level: "info",
             text: restrictionNotice(cause),
+            // PERSISTENT so the indicator survives a focus-placement lesson (which hides the transcript
+            // where a one-shot notice line would land, invisibly): the dominant rendering path mounts
+            // lessons with `focus`, so a transient line was never seen (dogfood). A pinned badge is.
+            persistent: true,
           }),
         );
       },
@@ -1844,6 +1875,9 @@ export class Dispatch {
           detail: sourcePath ?? "",
           ...(sourcePath ? { sourcePath } : {}),
         }),
+        // PERSISTENT (see onRestricted): the late-attach renderer pins it as a badge that survives the
+        // focus-placement lesson, instead of a transcript line behind the hidden chrome (dogfood).
+        persistent: true,
       });
     }
     return () => {
@@ -2239,8 +2273,37 @@ export class Dispatch {
     if (this.judge) return false;
     if (!this.opts.socketPath) return false;
     const supervise = this.opts.superviseJudge ?? superviseJudge;
-    this.judge = supervise({ socketPath: this.opts.socketPath, adapter, scriptPath });
+    const handle: AgentHandle = supervise({
+      socketPath: this.opts.socketPath,
+      adapter,
+      scriptPath,
+      // Crash-loop give-up, symmetric with startAgent (F-GIVEUP): without a custom onGiveUp the
+      // supervisor's stderr-only default fires and this.judge stays SET, so the early-return at the top
+      // wedges every future startJudge — a gave-up judge is dead for the daemon's lifetime and every
+      // explain-back silently defers to the learner forever, with no surfaced reason. Drop the dead
+      // handle (only if it is still THIS one) so a later startJudge can respawn, set an observable
+      // health flag, and log loudly. The judge is daemon-wide (no per-session sink to push a notice to),
+      // so the surfacing is the flag + stderr, not a live-frame notice like the agent's.
+      onGiveUp: (attempts: number) => {
+        if (this.judge === handle) {
+          this.judge = undefined;
+          this.judgeGaveUp = true;
+        }
+        process.stderr.write(
+          `tuitor-judge crashed ${attempts} times in a row; supervisor gave up — explain-backs will defer to the learner until a judge is respawned\n`,
+        );
+      },
+    });
+    this.judge = handle;
+    this.judgeGaveUp = false;
     return true;
+  }
+
+  // Whether a configured judge crash-looped and the supervisor gave up (F-GIVEUP): observable so a
+  // health check / `tuitor doctor` can report the judge as down rather than the loss being silent.
+  // Cleared when a fresh judge is (re)spawned.
+  judgeDown(): boolean {
+    return this.judgeGaveUp;
   }
 
   // KILL the session's agent child (a clean stop — the supervisor will not respawn it). Idempotent;
@@ -2364,10 +2427,19 @@ export class Dispatch {
 
   // Hold a session's wakes until a subscriber attaches, rather than dropping them: a Digest produced
   // during the spawn-up window or a respawn gap is delivered as soon as the agent (re)subscribes.
+  // COALESCES idle wakes: an abandoned-but-open session (agent reaped, no closeSession — warm-resume
+  // design) ticks an `idle` Digest every idleThreshold forever, so an unbounded push would, on warm
+  // resume, flush hundreds and run one model call PER idle Digest (a token-spend storm). Idle wakes are
+  // a single fact ("the learner went quiet"), not a history — keep only the LATEST queued idle and drop
+  // earlier ones, so warm resume delivers at most one. Mechanical bursts / learner messages / crashes
+  // are real pedagogy state and queue in full.
   private queueDigests(session: string, digests: Digest[]): void {
     if (digests.length === 0) return;
-    const queue = this.pending.get(session) ?? [];
-    queue.push(...digests);
+    let queue = this.pending.get(session) ?? [];
+    for (const d of digests) {
+      if (d.reason === "idle") queue = queue.filter((q) => q.reason !== "idle");
+      queue.push(d);
+    }
     this.pending.set(session, queue);
   }
 
@@ -2391,6 +2463,14 @@ export class Dispatch {
       if (sink) {
         for (const d of digests) sink(d);
       } else {
+        // No subscriber: hold the wakes until one (re)attaches — the spawn-up/respawn-gap window. But
+        // an ABANDONED-but-open session (a live renderer Ctrl-C reaps the agent and unsubscribes both
+        // sinks WITHOUT closeSession, per warm-resume design) keeps ticking forever, emitting one idle
+        // Digest per idleThreshold indefinitely. Queuing them unboundedly would, on warm resume, flush
+        // the whole backlog one-by-one and run one model call PER Digest — a token-spend storm
+        // proportional to how long the session sat idle. queueDigests COALESCES idle wakes so at most
+        // one is ever held (warm resume delivers a single "you were idle" wake, not a storm); the
+        // mechanical bursts (real events) still queue in full — they are pedagogy state, not runaway.
         this.queueDigests(session, digests);
       }
     }

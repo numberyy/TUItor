@@ -117,7 +117,7 @@ describe("ContextAssembler — tool-history entries (bug H1: the agent sees its 
   // `tool` ConversationEntry carries a compact ToolHistoryEntry that renders into the appended context.
   const placedTrack: ConversationEntry = {
     kind: "tool",
-    entry: { version: 1, method: "placeTrack", outcome: "ok", summary: "Rust", argsDigest: "Rust" },
+    entry: { version: 1, method: "placeTrack", outcome: "ok", summary: "Rust" },
   };
   const proposedSyllabus: ConversationEntry = {
     kind: "tool",
@@ -154,7 +154,9 @@ describe("ContextAssembler — tool-history entries (bug H1: the agent sees its 
     const last = messages.at(-1);
     expect(last?.role).toBe("system");
     expect(last?.text).toBe(renderToolHistory(placedTrack.entry));
-    expect(last?.text).toContain("## Tool placeTrack → ok: Rust (Rust)");
+    // The fingerprint appears ONCE now (H1: no `Rust (Rust)` double-render): the ok summary carries the
+    // salient id and the entry drops the duplicate argsDigest, so renderToolHistory appends no parens.
+    expect(last?.text).toBe("## Tool placeTrack → ok: Rust");
   });
 
   test("recording a tool move leaves the frozen prefix byte-identical (ADR-0011)", () => {

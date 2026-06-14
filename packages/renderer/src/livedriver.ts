@@ -11,6 +11,7 @@ import type { DispatchClient } from "./client";
 import type { ComponentCrash, GeneratedComponentModule } from "./plugin-host";
 import { componentReviewPrefab } from "./prefabs/component-review";
 import { explainBackPrefab } from "./prefabs/explainback";
+import { markdownPrefab } from "./prefabs/markdown";
 import { statusBarPrefab } from "./prefabs/statusbar";
 import { resolveArtifact } from "./registry";
 import { SceneRenderable } from "./scene";
@@ -129,7 +130,19 @@ export class LiveDriver {
   apply(op: CanvasOp): void {
     switch (op.type) {
       case "mount":
-        this.applyMount(op);
+        // The degradation ladder must LAND even when the mount itself throws (CLAUDE.md: degradation
+        // always lands, never a crash). A render-deferred shape — today `placement:"overlay"`, which
+        // Shell.place/mountScene reject in v0.1, and even the registry's own Floor re-uses the failing
+        // placement — would otherwise escape applyMount, reject the op-stream `done`, and END the loop
+        // (no further mount/patch/step/unmount), crashing the whole live session. Catch it here, floor
+        // the failed op to a visible markdown card with a guaranteed-renderable `flow` placement, and
+        // let the stream continue. The mount Shell rejected left nothing under op.handle (place()
+        // destroys the half-built renderable before throwing), so the floor maps cleanly to the handle.
+        try {
+          this.applyMount(op);
+        } catch (e) {
+          this.floorFailedMount(op, e);
+        }
         break;
       case "patch":
         this.applyPatch(op);
@@ -144,8 +157,11 @@ export class LiveDriver {
         // A TRANSIENT in-frame notice the daemon pushed straight to the live sink (not Canvas state):
         // the learner sees a system line — today the agent supervisor giving up after a crash loop, so
         // the frame shows an actionable error instead of an eternal "thinking…". showNotice clears the
-        // thinking line itself. Never round-trips, never stored — just shown.
-        this.shell.showNotice(op.text, op.level);
+        // thinking line itself. Never round-trips, never stored — just shown. A `persistent` notice
+        // (the RESTRICTED indicator, ADR-0027) pins a banner that survives a focus-placement takeover
+        // instead of scrolling away on the hidden transcript (dogfood: the learner never saw it).
+        if (op.persistent) this.shell.showPersistentNotice(op.text, op.level);
+        else this.shell.showNotice(op.text, op.level);
         break;
       case "trace":
         // A TRANSIENT reasoning trace the daemon pushed straight to the live sink (not Canvas state):
@@ -250,12 +266,15 @@ export class LiveDriver {
       op.artifact.manifest !== undefined &&
       this.componentDeps
     ) {
+      // The component mount is async (dynamic import), so a throw inside it (e.g. a render-deferred
+      // placement Shell.mountComponent rejects) escapes apply()'s synchronous catch as a rejection —
+      // floor it here too so the degradation lands on this path as well, never an unhandled rejection.
       void this.applyComponentMount(op, {
         name: op.artifact.name,
         version: op.artifact.version,
         source: op.artifact.source,
         manifest: op.artifact.manifest,
-      });
+      }).catch((e) => this.floorFailedMount(op, e));
       return;
     }
     // A prefab (or anything not a scene): resolve through the registry, validating props, and mount
@@ -272,6 +291,24 @@ export class LiveDriver {
     if (resolved.interactive) {
       this.activeInteractive = renderable;
     }
+  }
+
+  // The degradation floor for a mount that THREW (apply's catch): a render-deferred placement, a
+  // Shell-layer throw — anything that escaped applyMount. Mount a visible markdown card naming the
+  // failure with a guaranteed-renderable `flow` placement (never re-using the failed op.placement,
+  // which is what threw), mapped to the op's handle so a later patch/unmount finds it. Loud to stderr
+  // so the failure is diagnosable, never swallowed — but the session keeps running. The half-built
+  // renderable the Shell rejected is already destroyed (place() destroys it before throwing), so this
+  // never stacks on a live one. Never throws itself: a markdown+flow mount is the irreducible floor.
+  private floorFailedMount(op: Extract<CanvasOp, { type: "mount" }>, e: unknown): void {
+    process.stderr.write(`mount of handle ${op.handle} failed, floored: ${String(e)}\n`);
+    this.dropHandle(op.handle);
+    const { renderable } = this.shell.mount(
+      markdownPrefab,
+      { text: `**(could not render an artifact)**\n\n${String(e)}` },
+      "flow",
+    );
+    this.mounted.set(op.handle, renderable);
   }
 
   // Load + supervise + admit a Generated Component (M2/M5). The PluginHost owns the load and crash
@@ -439,6 +476,13 @@ export class LiveDriver {
       // Only a row the judge graded-and-deferred (notes present) is the learner's to self-grade; a
       // notes-less row is still the judge's. Never a second card on a row already shown.
       if (!row.notes || this.explainBackMounted.has(row.id)) continue;
+      // CLAIM the row SYNCHRONOUSLY, before the await below — the host fires this fire-and-forget on
+      // EVERY mount op, and a single pi turn emits multiple mounts (the widget mount + the prose card),
+      // so two mountDeferredExplainBacks() runs can interleave. If the claim came AFTER `await
+      // fetchItem`, both passes would clear the has()-guard before either added the id and BOTH would
+      // mount a self-grade card for one verdict — grading one deletes the row, the duplicate then
+      // refuses on judgeSelfGrade (no deferred judge row). Claiming first makes the guard race-free.
+      this.explainBackMounted.add(row.id);
       const item = await this.fetchItem(row.item);
       // The explain-back prompt is the Item's learner-facing prompt; a vanished Item degrades to naming
       // the item id (never a crash, never an empty prompt).
@@ -450,7 +494,7 @@ export class LiveDriver {
         notes: row.notes.rationale,
         misconceptions: row.notes.misconceptions,
       });
-      this.explainBackMounted.add(row.id);
+      // (row.id was already claimed in explainBackMounted before the await above — race-free.)
       // The self-grade card takes keys ([1]/[2]) — the Tab target like any interactive mount, no focus
       // steal (F-FOCUS).
       this.activeInteractive = renderable;

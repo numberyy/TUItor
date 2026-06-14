@@ -591,3 +591,23 @@ exports[`degradation golden frames a sequence-diagram degrades to its mechanical
                                                             
 "
 `;
+
+exports[`node golden frames timeline node — clustered long labels truncate cleanly, never interleave 1`] = `
+"┌─timeline─────────────────────────────────────────────────┐
+│ Alliances ●···················●··················●       │
+│           Dual Alliance: Germ Bosnian Crisis     J       │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;

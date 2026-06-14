@@ -71,6 +71,29 @@ describe("daemon judge supervisor — lifecycle (stub)", () => {
     expect(spawned).toHaveLength(0);
   });
 
+  test("a gave-up judge clears the handle (respawnable) and surfaces via judgeDown (F-GIVEUP)", async () => {
+    // The supervisor's crash-loop give-up must NOT silently wedge the judge for the daemon's lifetime
+    // (the asymmetry the finding named: startAgent dropped its dead handle, startJudge did not). Drive
+    // the give-up by invoking the onGiveUp the daemon passed in; the handle is cleared so a fresh
+    // startJudge respawns, and judgeDown() reports the loss so it is observable, not silent.
+    const { superviseJudge, spawned } = stubSupervise();
+    const d = new Dispatch(openDb(":memory:"), undefined, {
+      socketPath: "/tmp/tuitor-judge-test.sock",
+      dataDir: "/tmp/tuitor-judge-test",
+      superviseJudge,
+    });
+    expect(d.startJudge()).toBe(true);
+    expect(d.judgeDown()).toBe(false);
+    // Simulate the supervisor hitting its ceiling and giving up.
+    spawned[0]?.config.onGiveUp?.(4);
+    expect(d.judgeDown()).toBe(true);
+    // The dead handle was dropped, so a fresh startJudge respawns (the wedge the finding flagged is gone).
+    expect(d.startJudge()).toBe(true);
+    expect(spawned).toHaveLength(2);
+    // A successful respawn clears the down flag.
+    expect(d.judgeDown()).toBe(false);
+  });
+
   test("stopAllAgents reaps the judge child", async () => {
     const { superviseJudge, spawned } = stubSupervise();
     const d = new Dispatch(openDb(":memory:"), undefined, {

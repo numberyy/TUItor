@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Scene, ScenePatch } from "./scene";
+import { SyllabusStatus } from "./syllabus";
 
 // New canvas-prefab props (adaptive-canvas scope §4). The interactive-shell prefabs the taxonomy
 // needs beyond the v0.1 assessment widgets and the worked-example: an execution stepper, a
@@ -191,13 +192,14 @@ export type MapNode = z.infer<typeof MapNode>;
 export const MapEdge = z.object({ from: z.string(), to: z.string() }).strict();
 export type MapEdge = z.infer<typeof MapEdge>;
 
-// One checklist row: a Concept in the plan and its progress. The status vocabulary matches
-// SyllabusStatus exactly (untouched/in_progress/done) — the same three the daemon's Syllabus uses.
+// One checklist row: a Concept in the plan and its progress. Reuses SyllabusStatus (same package, same
+// edge as the ./scene import above) so the plan widget and the daemon's Syllabus cannot drift on the
+// status vocabulary (untouched/in_progress/done).
 export const PlanItem = z
   .object({
     concept: z.string(),
     label: z.string(),
-    status: z.enum(["untouched", "in_progress", "done"]),
+    status: SyllabusStatus,
   })
   .strict();
 export type PlanItem = z.infer<typeof PlanItem>;

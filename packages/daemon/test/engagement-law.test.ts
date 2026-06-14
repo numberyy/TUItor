@@ -190,4 +190,43 @@ describe("engagement law — a reveal step must be gated by a prior prediction",
     });
     expect(outcome(r)).toBe("ok");
   });
+
+  test("an ungated reveal wrapped in the `scene` PREFAB is Refused (the law is shape-independent)", () => {
+    // The `scene` prefab wraps a full Scene too, but its props are an opaque record on MountArtifact —
+    // so without reaching INTO it the engagement law would skip it entirely (it has kind:"prefab", not
+    // kind:"scene"), and an agent could smuggle a watched reveal past the precondition by choosing the
+    // prefab wrapper. The renderer's scene-prefab walks gates freely (no gate wired), so the learner
+    // could step straight to the reveal. The daemon now runs the SAME precondition on the embedded Scene.
+    const { call } = seed();
+    const scene: Scene = {
+      version: 1,
+      root: text("intro"),
+      steps: [
+        { name: "setup", patch: [{ op: "replace", path: "/root/spans/0/text", value: "setup" }] },
+        {
+          name: "answer",
+          reveal: true,
+          patch: [{ op: "replace", path: "/root/spans/0/text", value: "the answer" }],
+        },
+      ],
+    };
+    const r = call("mount", {
+      handle: "scp",
+      artifact: { kind: "prefab", name: "scene", props: { scene } },
+    });
+    expect(outcome(r)).toBe("refusal");
+    if (r.result.outcome === "refusal") {
+      expect(r.result.refusal.reason).toContain("watched reveal");
+    }
+  });
+
+  test("a still-frame `scene` prefab (no reveal) mounts — the law only bites un-predicted reveals", () => {
+    const { call } = seed();
+    const scene: Scene = { version: 1, root: text("a timeline") };
+    const r = call("mount", {
+      handle: "scp",
+      artifact: { kind: "prefab", name: "scene", props: { scene } },
+    });
+    expect(outcome(r)).toBe("ok");
+  });
 });

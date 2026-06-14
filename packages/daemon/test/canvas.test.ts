@@ -160,6 +160,27 @@ describe("Mount Refusal paths (each named)", () => {
     expect(snap.mounts[0]?.placement).toBe("focus");
   });
 
+  test("overlay placement is Refused (render-deferred in v0.1; the honest steer)", () => {
+    // `overlay` has no renderer in v0.1 — the live driver floors it to a card so the session survives,
+    // but the daemon Refuses it here so the agent learns the placement is unsupported instead of seeing
+    // a silent degrade. flow/pinned/focus all render.
+    const { db, d } = mk();
+    openSession(db, "s", false);
+    const r = refusal(
+      d.handle(
+        req(
+          "mount",
+          { handle: "h", artifact: { kind: "scene", scene: CODE_SCENE }, placement: "overlay" },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    expect(r.refused).toBe("mount");
+    expect(r.reason).toContain("overlay");
+  });
+
   test("a fresh Generated Component is Refused in a Restricted session (restriction at Dispatch)", () => {
     const { db, d } = mk();
     openSession(db, "s", true); // session born Restricted

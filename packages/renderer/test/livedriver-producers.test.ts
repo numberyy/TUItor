@@ -250,6 +250,31 @@ test("a re-poll never stacks a second card on the same deferred row (P1-5 idempo
   }
 });
 
+test("two CONCURRENT producer runs never stack a duplicate card on one row (P1-5 race)", async () => {
+  // The host fires mountDeferredExplainBacks fire-and-forget on EVERY mount op, and a single pi turn
+  // emits multiple mounts (the widget mount + the prose card), so two runs interleave. The dedup guard
+  // is checked, then `await fetchItem` yields — so the claim MUST happen before the yield, or both runs
+  // clear the guard and BOTH mount a self-grade card for one verdict (grading one then refuses the
+  // duplicate on judgeSelfGrade). Fire both WITHOUT awaiting the first (the real interleave), then await.
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([
+    { method: "judgeDeferred", reply: { ok: [DEFERRED_ROW] } },
+    { method: "itemState", reply: { ok: ITEM } },
+  ]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    const [a, b] = await Promise.all([
+      driver.mountDeferredExplainBacks(),
+      driver.mountDeferredExplainBacks(),
+    ]);
+    // Exactly ONE run mounted the card; the other found the row already claimed and mounted nothing.
+    expect(a + b).toBe(1);
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
 test("mountDeferredExplainBacks throws loudly on a judgeDeferred error — never swallowed (P1-5)", async () => {
   const setup = await setupRenderer(80, 20);
   const client = new ScriptedClient([

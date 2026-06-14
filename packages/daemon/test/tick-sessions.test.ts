@@ -86,6 +86,34 @@ describe("Dispatch tickSessions — timer-driven idle wakes and burst flushes", 
     expect(got.some((g) => g.reason === "idle")).toBe(true);
   });
 
+  test("queued idle wakes coalesce: an abandoned session delivers ONE idle wake on warm resume, not a storm", () => {
+    // An abandoned-but-open session (agent reaped, NO closeSession — warm-resume design) ticks an idle
+    // Digest every idleThreshold forever with no subscriber. Unbounded queuing would, on warm resume,
+    // flush hundreds and run one model call PER Digest (a token-spend storm). Idle wakes coalesce so at
+    // most ONE is held; the warm-resume agent gets a single "you were idle" wake.
+    const d = new Dispatch(openDb(":memory:"));
+    emit(d, "s", { kind: "learner_message", atMs: 1000, text: "hi" });
+    // Many idle ticks with nobody listening (the session sat abandoned for a long time).
+    for (let i = 1; i <= 20; i++) d.tickSessions(1000 + IDLE * i);
+    const got: Digest[] = [];
+    d.subscribe("s", (dg) => got.push(dg));
+    // The learner-message wake queued ahead, then exactly ONE idle wake — not twenty.
+    expect(got.filter((g) => g.reason === "idle")).toHaveLength(1);
+  });
+
+  test("coalescing keeps mechanical bursts in full — only idle wakes collapse", () => {
+    // Mechanical bursts are real pedagogy state (frantic resubmits), not a runaway clock — they must
+    // NOT be coalesced away. Two separate burst windows with no subscriber both survive in the queue.
+    const d = new Dispatch(openDb(":memory:"));
+    emit(d, "s", { kind: "quiz_answered", atMs: 1000, item: "i1", correct: false });
+    d.tickSessions(1000 + W); // flush burst 1 (queued)
+    emit(d, "s", { kind: "quiz_answered", atMs: 20000, item: "i2", correct: false });
+    d.tickSessions(20000 + W); // flush burst 2 (queued)
+    const got: Digest[] = [];
+    d.subscribe("s", (dg) => got.push(dg));
+    expect(got.filter((g) => g.reason === "mechanical_burst")).toHaveLength(2);
+  });
+
   test("a closed session is not ticked (its digester was dropped)", () => {
     const d = new Dispatch(openDb(":memory:"));
     // openTrack/openSession so the session exists, then drive it open and closed through Dispatch.

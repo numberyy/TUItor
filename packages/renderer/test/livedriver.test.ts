@@ -311,6 +311,52 @@ test("an unknown prefab name degrades to a Floor on the Shell, never a crash", a
   }
 });
 
+// A mount whose placement throws at the Shell layer (today `overlay`, render-deferred in v0.1 —
+// Shell.place/mountScene/mountComponent reject it, and the registry's own Floor re-uses the failing
+// placement) must NOT escape applyMount and crash the live session. apply() catches it, floors the op
+// to a visible "could not render" card on `flow` (never the failing placement), and the stream
+// continues so later ops still land. Without the guard the throw reaches the driveLive loop, rejects
+// `done`, and ends the loop — the whole session dies on one bad placement.
+test("a mount with a render-deferred placement floors to a card, never crashing the live session", async () => {
+  const { driver, renderOnce, frame, dispose } = await liveShell();
+  try {
+    driver.apply({
+      type: "mount",
+      handle: "ov1",
+      artifact: { kind: "prefab", name: "markdown", props: { text: "should not render here" } },
+      placement: "overlay",
+    });
+    await renderOnce();
+    expect(frame()).toContain("could not render");
+  } finally {
+    dispose();
+  }
+});
+
+test("driveLive survives a render-deferred placement mount and keeps applying later ops", async () => {
+  const { shell, client, renderOnce, frame, dispose } = await liveShell();
+  try {
+    const source = new QueueSource();
+    const handle = driveLive(shell, client, source, "a1");
+    source.push({
+      type: "mount",
+      handle: "ov1",
+      artifact: { kind: "prefab", name: "markdown", props: { text: "overlay attempt" } },
+      placement: "overlay",
+    });
+    source.push(MARKDOWN("the lesson after the bad op")); // a later op must still land
+    await settle();
+    await renderOnce();
+    const f = frame();
+    expect(f).toContain("could not render"); // the bad op floored, not crashed
+    expect(f).toContain("the lesson after the bad op"); // the loop kept going
+    source.end();
+    await handle.done; // resolves cleanly — the bad op never rejected `done`
+  } finally {
+    dispose();
+  }
+});
+
 // A gated walkthrough mount through the driver wires a real SceneGate so a forward gate advance
 // round-trips advanceStep — the driver does NOT bypass the gate (pedagogy in protocol). Driven
 // against the real daemon so the gate is genuinely enforced server-side, not by a mock.

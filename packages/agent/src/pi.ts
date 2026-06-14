@@ -794,8 +794,13 @@ export function toolHistoryOf(
   return {
     ...base,
     outcome: "ok",
+    // The argsDigest IS the ok line's meaningful summary (the Subject, the Concept id, "4 concepts:
+    // …"). Carrying it in BOTH `summary` and `argsDigest` rendered it TWICE — `→ ok: Rust (Rust)` —
+    // the exact context bloat H1 set out to cut. Keep it in the summary and drop the duplicate
+    // argsDigest field so the fingerprint appears once (renderToolHistory appends argsDigest in parens
+    // only when present). (Refusal/error branches differ: their summary is the reason/message —
+    // distinct from the fingerprint — so they keep argsDigest to stay distinguishable.)
     summary: argsDigest ?? "done",
-    ...(argsDigest ? { argsDigest } : {}),
   };
 }
 
