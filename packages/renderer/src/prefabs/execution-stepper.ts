@@ -228,7 +228,7 @@ class ExecutionStepperRenderable extends BoxRenderable {
     }
     const cols = new BoxRenderable(this.ctx, { flexDirection: "row", gap: 2, width: "100%" });
     cols.add(code);
-    cols.add(machinePanel(this.ctx, f, this.prediction));
+    cols.add(machinePanel(this.ctx, f));
     const out: Renderable[] = [cols];
     if (f.note) {
       out.push(
@@ -280,11 +280,7 @@ function codePanel(source: string, currentLine: number | undefined): StyledText 
 
 // The machine panel: the call stack (innermost frame last, the way a learner reads a traceback) with
 // each frame's locals, then the heap objects below. Hand-laid plain text for determinism.
-function machinePanel(
-  ctx: RenderContext,
-  frame: ExecutionFrame,
-  _prediction: string,
-): BoxRenderable {
+function machinePanel(ctx: RenderContext, frame: ExecutionFrame): BoxRenderable {
   const box = new BoxRenderable(ctx, {
     flexDirection: "column",
     flexShrink: 0,

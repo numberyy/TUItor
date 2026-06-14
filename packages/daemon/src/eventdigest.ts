@@ -7,6 +7,7 @@ import {
   type SessionPosture,
   type StrugglePicture,
   type WakeOverride,
+  type WakeOverrideBehavior,
 } from "@tuitor/schemas";
 
 // EventDigest (CONTEXT: Digest; doc 6 §4): raw semantic events in, coalesced wake-up Digests
@@ -34,7 +35,7 @@ export const WAKE_POLICY_VERSION = 3;
 // table) drops the wake entirely but STILL records the event into the stream-struggle measures
 // and the idle clock: the agent is not woken, but nothing is unobserved. The window length and
 // the idle threshold are the only constants; they live in the table so they are diffable.
-export type WakeBehavior = "immediate" | "coalesce" | "suppress";
+// The wake vocabulary is the schema's closed, zod-enforced WakeOverrideBehavior — one source.
 
 export type WakePolicy = {
   version: number;
@@ -46,7 +47,7 @@ export type WakePolicy = {
   idleThresholdMs: number;
   // The closed map from event kind to behavior. Exhaustive over the EventKind union — a new
   // kind that forgets to add a row fails the exhaustiveness test.
-  behavior: Record<EventKind, WakeBehavior>;
+  behavior: Record<EventKind, WakeOverrideBehavior>;
 };
 
 export const WAKE_POLICY: WakePolicy = {
@@ -149,7 +150,7 @@ export class EventDigest {
 
   // The effective wake behavior for a kind: the session override if present, else the static
   // table. `suppress` exists only as an override (never in the table).
-  private behaviorOf(kind: EventKind): WakeBehavior {
+  private behaviorOf(kind: EventKind): WakeOverrideBehavior {
     return this.overrides[kind]?.wake ?? this.policy.behavior[kind];
   }
 

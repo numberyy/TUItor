@@ -152,10 +152,6 @@ export class SceneRenderable extends BoxRenderable {
     return this.currentStep;
   }
 
-  get isGated(): boolean {
-    return this.gate !== undefined;
-  }
-
   // Fold to `index` WITHOUT any Dispatch round-trip — a passive sync, not a learner action. The live
   // driver calls this for a delivered `step` CanvasOp: the daemon already authorized that position
   // (the op is the wake-economy echo of an advanceStep it committed), so re-routing it through the
@@ -499,24 +495,22 @@ function renderCode(ctx: RenderContext, node: CodeNode): BoxRenderable {
   return box;
 }
 
+// Wrap a node renderer's chunks in the shared no-wrap TextRenderable, falling back to the empty-state
+// label when nothing was produced — the one place the "(empty X)" convention for every diagram lives.
+function chunksText(ctx: RenderContext, chunks: TextChunk[], emptyLabel: string): TextRenderable {
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: { chunks: chunks.length > 0 ? chunks : [plain(emptyLabel)] } as StyledText,
+  });
+}
+
 // graph: interpreter-owned auto-layout. tree mode = an indented box-drawing tree rooted at the
 // nodes with no incoming edge; dag mode = layered rows (topological depth) with box-drawing
 // connectors. Layout stays simple and deterministic — cells are cheap, so a readable plain
 // rendering beats a clever one that flaps. Highlight = bold accent, dim = de-emphasized.
 function renderGraph(ctx: RenderContext, node: GraphNode): TextRenderable {
   const chunks = node.layout === "tree" ? graphTreeChunks(node) : graphDagChunks(node);
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: { chunks: chunks.length > 0 ? chunks : [plain("(empty graph)\n")] } as StyledText,
-  });
-}
-
-function vertexChunk(node: GraphNode, id: string): TextChunk {
-  const v = node.nodes.find((n) => n.id === id);
-  const label = v ? v.label : id;
-  if (v?.state === "highlight") return bold(fg(theme.accent)(label));
-  if (v?.state === "dim") return dimChunk(label);
-  return fg(theme.text)(label);
+  return chunksText(ctx, chunks, "(empty graph)\n");
 }
 
 function graphTreeChunks(node: GraphNode): TextChunk[] {
@@ -533,7 +527,7 @@ function graphTreeChunks(node: GraphNode): TextChunk[] {
   const seen = new Set<string>();
   const walk = (id: string, prefix: string, last: boolean, top: boolean): void => {
     const branch = top ? "" : last ? "└─ " : "├─ ";
-    out.push(plain(prefix + branch), vertexChunk(node, id), plain("\n"));
+    out.push(plain(prefix + branch), rosterChunk(node.nodes, id), plain("\n"));
     if (seen.has(id)) return; // a cycle stops here, never loops forever
     seen.add(id);
     const kids = childrenOf.get(id) ?? [];
@@ -553,31 +547,20 @@ function graphDagChunks(node: GraphNode): TextChunk[] {
   // Layer each node by its longest path from a source (deterministic topological depth). Edges
   // are listed under their source row with a box-drawing connector — a layered, readable plain
   // rendering, not a true planar layout (the interpreter keeps it simple on purpose).
-  const depth = new Map<string, number>();
-  const compute = (id: string, guard: Set<string>): number => {
-    if (depth.has(id)) return depth.get(id) as number;
-    if (guard.has(id)) return 0; // cycle guard
-    guard.add(id);
-    const incoming = node.edges.filter((e) => e.to === id);
-    const d =
-      incoming.length === 0 ? 0 : 1 + Math.max(...incoming.map((e) => compute(e.from, guard)));
-    depth.set(id, d);
-    return d;
-  };
-  for (const n of node.nodes) compute(n.id, new Set());
+  const depth = rankByDepth(node.nodes, node.edges);
   const byDepth = [...node.nodes].sort(
     (a, b) => (depth.get(a.id) ?? 0) - (depth.get(b.id) ?? 0) || a.id.localeCompare(b.id),
   );
   const out: TextChunk[] = [];
   for (const v of byDepth) {
-    out.push(plain("  ".repeat(depth.get(v.id) ?? 0)), vertexChunk(node, v.id), plain("\n"));
+    out.push(plain("  ".repeat(depth.get(v.id) ?? 0)), rosterChunk(node.nodes, v.id), plain("\n"));
     for (const e of node.edges.filter((edge) => edge.from === v.id)) {
       const edgeTag = (s: string): TextChunk =>
         e.state === "highlight" ? bold(fg(theme.accent)(s)) : dimChunk(s);
       const label = e.label ? ` (${e.label})` : "";
       out.push(
         plain(`${"  ".repeat((depth.get(v.id) ?? 0) + 1)}└→ `),
-        vertexChunk(node, e.to),
+        rosterChunk(node.nodes, e.to),
         edgeTag(label),
         plain("\n"),
       );
@@ -766,10 +749,7 @@ function renderHeatmap(ctx: RenderContext, node: HeatmapNode): TextRenderable {
     });
     chunks.push(plain("\n"));
   });
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: { chunks: chunks.length > 0 ? chunks : [plain("(empty heatmap)\n")] } as StyledText,
-  });
+  return chunksText(ctx, chunks, "(empty heatmap)\n");
 }
 
 // timeline: lanes stacked top-to-bottom, time mapped left-to-right onto a fixed track width. An
@@ -832,10 +812,7 @@ function renderTimeline(ctx: RenderContext, node: TimelineNode): TextRenderable 
     });
     chunks.push(fg(theme.muted)(labelRow.join("").trimEnd()), plain("\n"));
   }
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: { chunks: chunks.length > 0 ? chunks : [plain("(empty timeline)\n")] } as StyledText,
-  });
+  return chunksText(ctx, chunks, "(empty timeline)\n");
 }
 
 // comparison-table: criteria down the left (row headers), subjects across the top (column headers),
@@ -903,10 +880,7 @@ function edgeLabelChunk(state: GraphVertex["state"], text: string): TextChunk {
 // pseudo-physics layout. Both share the roster/edge styling.
 function renderDiagram(ctx: RenderContext, node: DiagramNode): TextRenderable {
   const chunks = node.layout === "layered" ? diagramLayeredChunks(node) : diagramForceChunks(node);
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: { chunks: chunks.length > 0 ? chunks : [plain("(empty diagram)\n")] } as StyledText,
-  });
+  return chunksText(ctx, chunks, "(empty diagram)\n");
 }
 
 // Longest-path rank from any source (no incoming edge), cycle-guarded. Deterministic depth.
@@ -989,10 +963,7 @@ function renderTree(ctx: RenderContext, node: TreeNode): TextRenderable {
     });
   };
   walk(node.root, "", true, true);
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: { chunks: out.length > 0 ? out : [plain("(empty tree)\n")] } as StyledText,
-  });
+  return chunksText(ctx, out, "(empty tree)\n");
 }
 
 // state-diagram: a finite-state machine. The initial state gets an entry arrow (● →), the active
@@ -1019,12 +990,7 @@ function renderStateDiagram(ctx: RenderContext, node: StateDiagramNode): TextRen
   if (node.transitions.length === 0 && !node.initial) {
     for (const s of node.states) out.push(stateChunk(s.id), plain("\n"));
   }
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: {
-      chunks: out.length > 0 ? out : [plain("(empty state diagram)\n")],
-    } as StyledText,
-  });
+  return chunksText(ctx, out, "(empty state diagram)\n");
 }
 
 // causal-loop: a systems-thinking signed digraph. Each edge carries a polarity drawn as a colored
@@ -1052,12 +1018,7 @@ function renderCausalLoop(ctx: RenderContext, node: CausalLoopNode): TextRendera
   if (node.edges.length === 0 && (node.loops ?? []).length === 0) {
     for (const n of node.nodes) out.push(rosterChunk(node.nodes, n.id), plain("\n"));
   }
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: {
-      chunks: out.length > 0 ? out : [plain("(empty causal loop)\n")],
-    } as StyledText,
-  });
+  return chunksText(ctx, out, "(empty causal loop)\n");
 }
 
 // flow / Sankey: width-proportional flows between nodes. Each link's `value` maps to a band of
@@ -1087,10 +1048,7 @@ function renderFlow(ctx: RenderContext, node: FlowNode): TextRenderable {
   if (node.links.length === 0) {
     for (const n of node.nodes) out.push(rosterChunk(node.nodes, n.id), plain("\n"));
   }
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: { chunks: out.length > 0 ? out : [plain("(empty flow)\n")] } as StyledText,
-  });
+  return chunksText(ctx, out, "(empty flow)\n");
 }
 
 function labelOfId(nodes: readonly GraphVertex[], id: string): string {
@@ -1124,12 +1082,7 @@ function renderSequenceDiagram(ctx: RenderContext, node: SequenceDiagramNode): T
     out.push(m.state === "highlight" ? bold(fg(theme.accent)(m.label)) : fg(theme.text)(m.label));
     out.push(plain("\n"));
   });
-  return new TextRenderable(ctx, {
-    wrapMode: "none",
-    content: {
-      chunks: out.length > 0 ? out : [plain("(empty sequence diagram)\n")],
-    } as StyledText,
-  });
+  return chunksText(ctx, out, "(empty sequence diagram)\n");
 }
 
 // The styled segments for one code node, per source line — the pure region model behind the

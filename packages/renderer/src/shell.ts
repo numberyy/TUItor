@@ -137,14 +137,6 @@ export class Shell {
   // widgets were paused. The banner is REPARENTED into the focus layer on takeover and back to the shell
   // column on restore, so it shows in BOTH modes. Built once on the first persistent notice.
   private restrictedBanner?: TextRenderable;
-  // The PERSISTENT focus-layer footer hint (G10/I1): a full-terminal `focus` lesson HIDES the shell
-  // column, taking the learner-message input ("message your tutor…") off screen — so a focused learner
-  // could neither see how to reach the tutor nor know the Tab cycle exists. This one-row hint is pinned
-  // at the BOTTOM of the focus layer for exactly that takeover, always showing "[tab] message tutor" so
-  // the affordance stays reachable+discoverable at any depth (the host owns the Tab cycle itself; this
-  // is its visible half). Built on mountFocus, destroyed with the layer on restore — it belongs to the
-  // takeover, not the shell column (in flow/pinned the real input is on screen, so no hint is needed).
-  private focusHint?: TextRenderable;
   // The progress tree (progress-UX design §5): ONE BoxRenderable in the transcript floor that owns the
   // whole "tutor is thinking…" surface — header (clock + live usage), tool rows, the reasoning trace, and
   // the streaming prose tail. Built lazily by setThinking(true); setThinking(false) destroyRecursively-s
@@ -342,13 +334,13 @@ export class Shell {
     // pin "[tab] message tutor" at the BOTTOM of the focus layer — the affordance stays discoverable
     // even in a full-screen lesson. Created per takeover (the lesson `renderable` grows into the space
     // above it via flexGrow on the layer column); destroyed with the layer on restore.
-    this.focusHint = new TextRenderable(this.renderer, {
+    const focusHint = new TextRenderable(this.renderer, {
       id: "focus-hint",
       width: "100%",
       flexShrink: 0,
       content: { chunks: [fg(theme.muted)(MESSAGE_TUTOR_HINT)] } as StyledText,
     });
-    layer.add(this.focusHint);
+    layer.add(focusHint);
     this.renderer.root.add(layer);
     this.focusTakeover = { id: renderable.id, layer, renderable };
     this.mounted.set(renderable.id, renderable);
@@ -373,9 +365,8 @@ export class Shell {
       t.layer.remove(this.restrictedBanner.id);
       this.root.insertBefore(this.restrictedBanner, this.transcript);
     }
-    // The focus-layer footer hint belongs to the takeover (G10/I1) — it is inside t.layer, so the
-    // destroyRecursively below tears it down; drop the reference so no stale handle survives.
-    this.focusHint = undefined;
+    // The focus-layer footer hint belongs to the takeover (G10/I1) — it lives inside t.layer, so the
+    // destroyRecursively below tears it down with the rest of the layer.
     this.renderer.root.remove(t.layer.id);
     t.layer.destroyRecursively();
     this.root.visible = true;

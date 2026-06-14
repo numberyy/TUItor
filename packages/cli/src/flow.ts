@@ -1,6 +1,5 @@
 import {
   type DispatchResponse,
-  PROTOCOL_VERSION,
   type ResumePlan,
   ResumePlan as ResumePlanSchema,
   type SessionPosture,
@@ -162,6 +161,3 @@ export function describeResume(plan: ResumePlan): string {
   }
   return `cold resume (${plan.reason}): starting fresh`;
 }
-
-// The protocol version the CLI speaks — re-exported so index.ts and tests share one source.
-export const CLI_PROTOCOL_VERSION = PROTOCOL_VERSION;

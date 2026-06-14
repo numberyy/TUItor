@@ -16,7 +16,8 @@ import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
 import { cueLine } from "./cue";
 import { hintAffordance } from "./hint";
-import { outputPrefab } from "./output";
+import { outputPrefab, sourceGutter } from "./output";
+import { runGuarded } from "./run-guarded";
 
 // Editor Prefab (v0.2; roadmap 02 editor pane; doc 3 UX). Drives the three code activity shapes
 // over one TextareaRenderable, all graded by execution through Dispatch — the widget never decides
@@ -123,7 +124,7 @@ class EditorRenderable extends BoxRenderable {
 
     if (props.shape === "predict_output") {
       // Read-only source above the prediction input.
-      this.add(readonlySource(ctx, props.source));
+      this.add(sourceGutter(ctx, props.source));
       this.add(
         new TextRenderable(ctx, {
           content: { chunks: [dim("predict the output:")] } as StyledText,
@@ -206,18 +207,15 @@ class EditorRenderable extends BoxRenderable {
     }
   }
 
-  private async run(action: () => Promise<void>): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await action();
-    } catch (e) {
-      this.statusLine.content = {
-        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
-      } as StyledText;
-    } finally {
-      this.busy = false;
-    }
+  private run(action: () => Promise<void>): Promise<void> {
+    return runGuarded(
+      () => this.busy,
+      (b) => {
+        this.busy = b;
+      },
+      this.statusLine,
+      action,
+    );
   }
 
   // Submit for execution-checked grading: the daemon runs the code and decides correctness — the
@@ -282,14 +280,6 @@ class EditorRenderable extends BoxRenderable {
     });
     this.add(this.outputPane);
   }
-}
-
-function readonlySource(ctx: RenderContext, source: string): TextRenderable {
-  const chunks: TextChunk[] = [];
-  for (const line of source.split("\n")) {
-    chunks.push(dim("│ "), fg(theme.text)(line), fg(theme.text)("\n"));
-  }
-  return new TextRenderable(ctx, { wrapMode: "none", content: { chunks } as StyledText });
 }
 
 function frozenContext(ctx: RenderContext, prefix: string, suffix: string): TextRenderable {

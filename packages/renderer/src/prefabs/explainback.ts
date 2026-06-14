@@ -12,6 +12,7 @@ import {
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { runGuarded } from "./run-guarded";
 
 // Explain-back Prefab (G-2; live-session loop design §3). When the judge graded an explain-back
 // below its confidence floor it DEFERS to the learner: the judge's notes (its rationale, plus any
@@ -125,21 +126,15 @@ class ExplainBackRenderable extends BoxRenderable {
     else if (k.name === "2") void this.run(() => this.grade(GRADES.got));
   }
 
-  // Run one async action with the busy latch and a loud failure surface. `busy` is set before the
-  // await and always cleared in `finally`, so a rejected Dispatch call can never wedge the widget;
-  // the rejection is shown on the status line, never swallowed by the `void` at the call site.
-  private async run(action: () => Promise<void>): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await action();
-    } catch (e) {
-      this.statusLine.content = {
-        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
-      } as StyledText;
-    } finally {
-      this.busy = false;
-    }
+  private run(action: () => Promise<void>): Promise<void> {
+    return runGuarded(
+      () => this.busy,
+      (b) => {
+        this.busy = b;
+      },
+      this.statusLine,
+      action,
+    );
   }
 
   // Exactly one self-grade per card: `graded`/`busy` latch it so a double-press fires once. The

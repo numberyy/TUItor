@@ -8,8 +8,6 @@ import { Manifest } from "./manifest";
 // usage/crash counters (plans/09) — they are NOT in this Component shape, which mirrors the stored
 // per-component row the seam carries.
 
-export const LIBRARY_VERSION = 1;
-
 // The trust ladder (ADR-0014: promotion is always a human act). quarantined → approved → blessed →
 // installed, in increasing trust. quarantined is fresh T3; approved is the renderer review-to-unlock
 // (session-scoped); blessed is the load-bearing human review at `tuitor bless` (mounts in a tainted

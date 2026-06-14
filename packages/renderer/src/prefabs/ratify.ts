@@ -13,6 +13,7 @@ import type { Item } from "@tuitor/schemas";
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { runGuarded } from "./run-guarded";
 
 // Ratify card Prefab (CONTEXT: ratify-before-schedule). At an Activity boundary the learner
 // gives each proposed Item a verdict: keep / edit / drop. keep/drop are an `item_ratified`
@@ -56,7 +57,7 @@ export const ratifyPrefab: PrefabDef<RatifyProps> = {
 // The one-line struggle summary shown on the ratify card (v0.2): what the system inferred from
 // the learner's struggle (doc 8). Pure — undefined when the Item carries no struggle metadata, so
 // a normal Item's card is byte-identical to v0.1's. Deterministic text for golden frames.
-export function ratifyStruggleLine(item: Item | undefined): string | undefined {
+function ratifyStruggleLine(item: Item | undefined): string | undefined {
   if (!item) return undefined;
   const parts: string[] = [];
   if (item.difficultyEstimate) parts.push(`inferred: ${item.difficultyEstimate}`);
@@ -183,18 +184,15 @@ class RatifyRenderable extends BoxRenderable {
     this.statusLine.content = { chunks: [dim("[ctrl-s] confirm edit")] } as StyledText;
   }
 
-  private async run(action: () => Promise<void>): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await action();
-    } catch (e) {
-      this.statusLine.content = {
-        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
-      } as StyledText;
-    } finally {
-      this.busy = false;
-    }
+  private run(action: () => Promise<void>): Promise<void> {
+    return runGuarded(
+      () => this.busy,
+      (b) => {
+        this.busy = b;
+      },
+      this.statusLine,
+      action,
+    );
   }
 
   // Reconstruct the full edited Item from the editor text and send it through the DIRECT ratify

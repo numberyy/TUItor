@@ -9,6 +9,7 @@ import {
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
+import { runFullScreenSelect } from "./selection";
 import { listWindow, masteryBar, theme } from "./theme";
 
 // The home dashboard (v0.4; ADR-0022): bare `tuitor` paints the learner's Subjects → Tracks with a
@@ -157,28 +158,14 @@ export function runDashboard(
   renderer: CliRenderer,
   overview: DashOverview,
 ): Promise<string | undefined> {
-  renderer.screenMode = "alternate-screen";
-  return new Promise((resolve) => {
-    let done = false;
-    const onCtrlC = (k: KeyEvent): void => {
-      if (k.ctrl && k.name === "c") finish(undefined);
-    };
-    const finish = (track: string | undefined): void => {
-      if (done) return;
-      done = true;
-      renderer.keyInput.off("keypress", onCtrlC); // the listener's lifetime matches the dashboard's
-      renderer.root.remove(dash.id);
-      dash.destroyRecursively();
-      resolve(track);
-    };
-    const dash = new DashboardRenderable(
-      renderer,
-      overview,
-      (track) => finish(track),
-      () => finish(undefined),
-    );
-    renderer.root.add(dash);
-    dash.focus();
-    renderer.keyInput.on("keypress", onCtrlC);
-  });
+  return runFullScreenSelect<string>(
+    renderer,
+    (finish) =>
+      new DashboardRenderable(
+        renderer,
+        overview,
+        (track) => finish(track),
+        () => finish(undefined),
+      ),
+  );
 }

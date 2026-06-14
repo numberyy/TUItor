@@ -315,6 +315,52 @@ const AgentToolParams = z.object({
 });
 const AgentTextParams = z.object({ text: z.string() });
 
+// The transient agent side channels (agentTrace / agentTool / agentText), table-driven so the one
+// shared handler (agentSideChannel) covers all three: they differ only in their params schema, the
+// noun named in the caller refusal, and the CanvasOp built from the validated params. Each is the
+// non-journaled bypass documented on handle()'s interception block — pushed STRAIGHT to the live
+// canvas sink, never stored, never replayed. `op` maps the parsed params to its transient CanvasOp
+// (the daemon stamps the `type` tag); agentTool spreads the params straight through. The `op`
+// signature takes the widest param shape (agentTool's) so all three are assignable; each reads only
+// the fields its own schema guarantees, so a trace/text op never touches the tool-only fields.
+type SideChannelParams = z.infer<typeof AgentToolParams> & z.infer<typeof AgentTextParams>;
+const AGENT_SIDE_CHANNELS: Record<
+  string,
+  {
+    params: z.ZodType<Partial<SideChannelParams>>;
+    noun: string;
+    subject: string;
+    op: (p: SideChannelParams) => CanvasOp;
+  }
+> = {
+  agentTrace: {
+    params: AgentTraceParams,
+    noun: "reasoning traces",
+    subject: "a reasoning trace",
+    op: (p): CanvasOp => ({ type: "trace", text: p.text }),
+  },
+  agentTool: {
+    params: AgentToolParams,
+    noun: "tool activity",
+    subject: "a tool-activity row",
+    op: ({ phase, id, name, summary, ok, ms }): CanvasOp => ({
+      type: "tool",
+      phase,
+      id,
+      name,
+      summary,
+      ok,
+      ms,
+    }),
+  },
+  agentText: {
+    params: AgentTextParams,
+    noun: "tutor prose",
+    subject: "a prose tail",
+    op: (p): CanvasOp => ({ type: "text", text: p.text }),
+  },
+};
+
 // gradeCodeAttempt params (v0.2 execution-checked grading; roadmap 02 exit criterion 2). The
 // learner's `response` is their predicted output (predict_output) or their edited source
 // (fix_this / fill_in_blank). The daemon runs the code in the sandbox and decides `correct` by
@@ -1962,27 +2008,19 @@ export class Dispatch {
     this.now = req.context.nowMs;
     this.seed = req.context.seed ?? req.context.nowMs;
 
-    // agentTrace (THINKING-TRACES) is intercepted HERE, before the transaction and the journal: a
-    // reasoning trace is non-deterministic model output that is NEVER journaled, never stored in the
-    // Canvas, never in the EventDigest, and never in the frozen context — it is transient renderer chrome
-    // pushed STRAIGHT to the session's live canvas sink (mirroring the give-up notice, but as the agent's
-    // own forward, not a route result). Returning before the transaction guarantees it leaves no durable
-    // trace (local-first: rendered, never stored or egressed beyond the LLM call that produced it). A
-    // session with no canvas subscriber drops it, like every push.
-    if (req.method === "agentTrace") {
-      return this.agentTrace(req);
-    }
-
-    // agentTool / agentText (progress-UX design §4) are intercepted HERE for the SAME reason as
-    // agentTrace: transient progress chrome (a tool-call row, the streaming prose tail) that must NEVER
-    // be journaled, stored in the Canvas, or replayed into a late-attach snapshot. They return before the
-    // transaction opens, so they leave no durable trace — a re-attaching renderer never re-sees a past
-    // progress tree (the transport invariant the test locks).
-    if (req.method === "agentTool") {
-      return this.agentTool(req);
-    }
-    if (req.method === "agentText") {
-      return this.agentText(req);
+    // The transient agent side channels (agentTrace = reasoning trace, THINKING-TRACES; agentTool /
+    // agentText = progress chrome, progress-UX design §4) are intercepted HERE, before the transaction
+    // and the journal. Each is non-deterministic model output that is NEVER journaled, never stored in
+    // the Canvas, never in the EventDigest, and never replayed into a late-attach snapshot — transient
+    // renderer chrome pushed STRAIGHT to the session's live canvas sink (mirroring the give-up notice,
+    // but as the agent's own forward, not a route result). Returning before the transaction guarantees
+    // it leaves no durable trace (local-first: rendered, never stored or egressed beyond the LLM call
+    // that produced it; a re-attaching renderer never re-sees a past progress tree). A session with no
+    // canvas subscriber drops it, like every push. All three share one handler, differing only in their
+    // params schema and the CanvasOp they build (AGENT_SIDE_CHANNELS).
+    const sideChannel = AGENT_SIDE_CHANNELS[req.method];
+    if (sideChannel) {
+      return this.agentSideChannel(req, req.method, sideChannel);
     }
 
     // Sandbox runs happen BEFORE the DB transaction opens and are passed in (the freeze: sandbox
@@ -2387,77 +2425,37 @@ export class Dispatch {
     await Promise.all([...handles.map((h) => h.stop()), ...(judge ? [judge.stop()] : [])]);
   }
 
-  // agentTrace (THINKING-TRACES): the agent process forwards the model's throttled, accumulated
-  // reasoning text; the daemon pushes it STRAIGHT to the session's live canvas sink as a transient
-  // `trace` CanvasOp — mirroring the give-up notice. Like that notice it is NOT Canvas state: never
-  // stored in this.canvas (so a late-attach snapshot replays no trace), never routed through
-  // canvasOpFor, and — because handle() returns before the transaction — never journaled and never in
-  // the EventDigest. A reasoning trace is non-deterministic model output rendered as transient chrome
-  // only (local-first: rendered, never stored or egressed beyond the LLM call that produced it).
-  // Agent-caller only — no other client forwards model reasoning. A session-less request, or one with no
-  // canvas subscriber, drops the trace (correct, like every push). The daemon adds no clock to the push:
-  // the agent owns the throttle (a wall clock in the agent process does not touch the journaled move
-  // sequence, so replay is unaffected).
-  private agentTrace(req: DispatchRequest): DispatchResponse {
+  // The one handler for the three transient agent side channels (agentTrace = THINKING-TRACES;
+  // agentTool / agentText = progress-UX design §4). The agent process forwards the model's throttled
+  // reasoning text / a tool-call row / the streaming prose tail; the daemon pushes it STRAIGHT to the
+  // session's live canvas sink as the matching transient CanvasOp — mirroring the give-up notice. Like
+  // that notice none is Canvas state: never stored in this.canvas (so a late-attach snapshot replays
+  // none), never routed through canvasOpFor, and — because handle() returns before the transaction —
+  // never journaled and never in the EventDigest. All three are non-deterministic model output rendered
+  // as transient chrome only (local-first: rendered, never stored or egressed beyond the LLM call that
+  // produced it). Agent-caller only — no other client forwards model output. A session-less request, or
+  // one with no canvas subscriber, drops the push (correct, like every push). The daemon adds no clock:
+  // the agent owns the throttle (a wall clock in the agent process never touches the journaled move
+  // sequence, so replay is unaffected). The channels differ only in their params schema, the noun named
+  // in the caller refusal, and the CanvasOp built — all in AGENT_SIDE_CHANNELS.
+  private agentSideChannel(
+    req: DispatchRequest,
+    method: string,
+    channel: (typeof AGENT_SIDE_CHANNELS)[string],
+  ): DispatchResponse {
     if (req.caller !== "agent") {
       return refusalResponse(
         req,
-        "agentTrace",
-        `caller ${req.caller} may not forward reasoning traces; this is an agent-only side channel`,
+        method,
+        `caller ${req.caller} may not forward ${channel.noun}; this is an agent-only side channel`,
       );
     }
-    const tp = AgentTraceParams.safeParse(req.params);
-    if (!tp.success)
-      return refusalResponse(req, "agentTrace", `malformed params: ${tp.error.message}`);
+    const tp = channel.params.safeParse(req.params);
+    if (!tp.success) return refusalResponse(req, method, `malformed params: ${tp.error.message}`);
     const session = sessionOf(req);
     if (session === null)
-      return refusalResponse(req, "agentTrace", "a reasoning trace must name its session");
-    this.canvasSinks.get(session)?.({ type: "trace", text: tp.data.text });
-    return okResponse(req, { traced: true });
-  }
-
-  // agentTool (progress-UX design §4): the agent forwards a tool-call row — `phase` start adds/locates
-  // the row, `phase` end stamps the result. Pushed STRAIGHT to the live canvas sink as a transient `tool`
-  // CanvasOp, exactly like agentTrace: not Canvas state, never stored in this.canvas, never via
-  // canvasOpFor, never journaled (handle() returns before the transaction), never in a late-attach
-  // snapshot. Agent-caller only. A session-less request, or one with no subscriber, drops the row.
-  private agentTool(req: DispatchRequest): DispatchResponse {
-    if (req.caller !== "agent") {
-      return refusalResponse(
-        req,
-        "agentTool",
-        `caller ${req.caller} may not forward tool activity; this is an agent-only side channel`,
-      );
-    }
-    const tp = AgentToolParams.safeParse(req.params);
-    if (!tp.success)
-      return refusalResponse(req, "agentTool", `malformed params: ${tp.error.message}`);
-    const session = sessionOf(req);
-    if (session === null)
-      return refusalResponse(req, "agentTool", "a tool-activity row must name its session");
-    this.canvasSinks.get(session)?.({ type: "tool", ...tp.data });
-    return okResponse(req, { traced: true });
-  }
-
-  // agentText (progress-UX design §4): the agent forwards the streaming tutor-prose tail. Same transient
-  // bypass as agentTool/agentTrace — pushed straight to the sink as a `text` CanvasOp, never journaled or
-  // replayed. The journaled prose record is the post-turn markdown mount, which destroys/replaces this
-  // tail; the two never coexist. Agent-caller only.
-  private agentText(req: DispatchRequest): DispatchResponse {
-    if (req.caller !== "agent") {
-      return refusalResponse(
-        req,
-        "agentText",
-        `caller ${req.caller} may not forward tutor prose; this is an agent-only side channel`,
-      );
-    }
-    const tp = AgentTextParams.safeParse(req.params);
-    if (!tp.success)
-      return refusalResponse(req, "agentText", `malformed params: ${tp.error.message}`);
-    const session = sessionOf(req);
-    if (session === null)
-      return refusalResponse(req, "agentText", "a prose tail must name its session");
-    this.canvasSinks.get(session)?.({ type: "text", text: tp.data.text });
+      return refusalResponse(req, method, `${channel.subject} must name its session`);
+    this.canvasSinks.get(session)?.(channel.op(tp.data as SideChannelParams));
     return okResponse(req, { traced: true });
   }
 

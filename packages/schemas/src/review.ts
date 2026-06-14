@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Provenance } from "./common";
+import { FsrsGrade } from "./grade";
 import { ArtifactRef, Item, JudgeRubric } from "./item";
 
 // Review schemas v1 (doc 6 §8): the Conductor's I/O. Offline review is driven entirely
@@ -113,7 +114,7 @@ export const JudgeSubmitResult = z.object({
   version: z.literal(REVIEW_VERSION),
   graded: z.boolean(),
   // The FSRS grade applied when `graded`; omitted on a defer (nothing was scheduled).
-  grade: z.enum(["again", "hard", "good", "easy"]).optional(),
+  grade: FsrsGrade.optional(),
   // Present only on a defer-to-learner: the judge's notes to show beside the self-grade.
   notes: JudgeNotes.optional(),
 });

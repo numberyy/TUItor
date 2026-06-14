@@ -9,6 +9,7 @@ import {
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
+import { runFullScreenSelect } from "./selection";
 import { listWindow, masteryBar, theme } from "./theme";
 
 // The open learner model screen (D-9; v0.4): `tuitor model [track]` paints every Concept in a Track
@@ -159,28 +160,14 @@ export function runConceptMap(
   renderer: CliRenderer,
   view: ConceptGraphView,
 ): Promise<string | undefined> {
-  renderer.screenMode = "alternate-screen";
-  return new Promise((resolve) => {
-    let done = false;
-    const onCtrlC = (k: KeyEvent): void => {
-      if (k.ctrl && k.name === "c") finish(undefined);
-    };
-    const finish = (concept: string | undefined): void => {
-      if (done) return;
-      done = true;
-      renderer.keyInput.off("keypress", onCtrlC); // the listener's lifetime matches the screen's
-      renderer.root.remove(map.id);
-      map.destroyRecursively();
-      resolve(concept);
-    };
-    const map = new ConceptMapRenderable(
-      renderer,
-      view,
-      (concept) => finish(concept),
-      () => finish(undefined),
-    );
-    renderer.root.add(map);
-    map.focus();
-    renderer.keyInput.on("keypress", onCtrlC);
-  });
+  return runFullScreenSelect<string>(
+    renderer,
+    (finish) =>
+      new ConceptMapRenderable(
+        renderer,
+        view,
+        (concept) => finish(concept),
+        () => finish(undefined),
+      ),
+  );
 }

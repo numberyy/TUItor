@@ -46,13 +46,15 @@ export const outputPrefab: PrefabDef<OutputProps> = {
       paddingLeft: 1,
       paddingRight: 1,
     });
-    root.add(sourceBlock(ctx, props.source));
+    root.add(sourceGutter(ctx, props.source));
     root.add(outputBlock(ctx, props.result));
     return root;
   },
 };
 
-function sourceBlock(ctx: RenderContext, source: string): TextRenderable {
+// A read-only source block with a dim gutter rule down the left — the shared "show the source that
+// produced this" renderer used by the output pane and the editor's frozen pre/post regions.
+export function sourceGutter(ctx: RenderContext, source: string): TextRenderable {
   const chunks: TextChunk[] = [];
   for (const line of source.split("\n")) {
     chunks.push(dim("│ "), fg(theme.text)(line), fg(theme.text)("\n"));

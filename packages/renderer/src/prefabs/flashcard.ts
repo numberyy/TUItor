@@ -14,6 +14,7 @@ import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
 import { cueLine } from "./cue";
 import { hintAffordance } from "./hint";
+import { runGuarded } from "./run-guarded";
 
 // Flashcard Prefab: front shown, the learner recalls, then flips ([space]/[enter]) to check
 // against the back and self-grades (again/hard/good/easy). Self-grading is the self-asserted
@@ -142,21 +143,15 @@ class FlashcardRenderable extends BoxRenderable {
     if (grade) void this.run(() => this.grade(grade as (typeof GRADES)[number]));
   }
 
-  // Run one async action with the busy latch and a loud failure surface. `busy` is set before the
-  // await and always cleared in `finally`, so a rejected Dispatch call can never wedge the widget;
-  // the rejection is shown on the status line, never swallowed by the `void` at the call site.
-  private async run(action: () => Promise<void>): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await action();
-    } catch (e) {
-      this.statusLine.content = {
-        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
-      } as StyledText;
-    } finally {
-      this.busy = false;
-    }
+  private run(action: () => Promise<void>): Promise<void> {
+    return runGuarded(
+      () => this.busy,
+      (b) => {
+        this.busy = b;
+      },
+      this.statusLine,
+      action,
+    );
   }
 
   // Self-grading submits exactly one self-asserted attempt; `graded`/`busy` latch it so a

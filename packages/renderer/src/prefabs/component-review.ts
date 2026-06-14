@@ -12,6 +12,7 @@ import {
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { runGuarded } from "./run-guarded";
 
 // Component-review Prefab (P1-6; ADR-0019/0020/0027 dec 3). The trust model's renderer-side
 // review-to-unlock: in a RESTRICTED session a fresh quarantined Generated Component is Refused at mount
@@ -149,20 +150,16 @@ class ComponentReviewRenderable extends BoxRenderable {
     else if (k.name === "n" || k.name === "escape") void this.run(() => this.decide(false, false));
   }
 
-  // Run one async decision with the busy latch and a loud failure surface — a rejected Dispatch call can
-  // never wedge the widget; the rejection shows on the status line, never swallowed by the `void` caller.
-  private async run(action: () => Promise<void>): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await action();
-    } catch (e) {
-      this.statusLine.content = {
-        chunks: [fg(theme.wrong)(`review failed: ${(e as Error).message}`)],
-      } as StyledText;
-    } finally {
-      this.busy = false;
-    }
+  private run(action: () => Promise<void>): Promise<void> {
+    return runGuarded(
+      () => this.busy,
+      (b) => {
+        this.busy = b;
+      },
+      this.statusLine,
+      action,
+      "review failed",
+    );
   }
 
   // Exactly one verdict per pane (`resolved`/`busy` latch a double-press). Approve → call approveComponent

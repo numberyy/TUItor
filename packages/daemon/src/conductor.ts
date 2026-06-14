@@ -10,7 +10,6 @@ import {
   type MountArtifact,
   type Provenance,
   REVIEW_VERSION,
-  type Refusal,
   type ReviewStarted,
   type ReviewStep,
   type Signal,
@@ -18,6 +17,7 @@ import {
 import type { Canvas } from "./canvas";
 import { grade, gradeOfOutcome } from "./grader";
 import type { Clock, Registrar, Result } from "./registrar";
+import { ok, refuse } from "./registrar";
 
 // The Conductor (CONTEXT; doc 6 §8): the small mechanical module that runs review sessions
 // when no AI is attached. It lives in tuitord behind Dispatch like everything else, and is
@@ -35,22 +35,16 @@ import type { Clock, Registrar, Result } from "./registrar";
 // state. The one piece that must outlive a daemon restart, the judge-deferred queue, is a
 // SQLite table (decision 4), so it is never dropped.
 
-function ok<T>(value: T): Result<T> {
-  return { ok: true, value };
-}
-function refuse<T>(
-  refused: string,
-  reason: string,
-  permitted: Refusal["permitted"] = [],
-): Result<T> {
-  return { ok: false, refusal: { refused, reason, permitted } };
-}
-
 // The stop rule (doc 6 §8 decision 3): a review session ends when the interleaved queue is
 // drained or this many Items have been served, whichever comes first — a bounded sitting,
 // never an unbounded drain. The cap is mechanical and fixed in v0.1 (no struggle-driven
 // early stop until v0.2).
 const MAX_ITEMS_PER_SESSION = 20;
+
+// The full judge_deferred column set, in row order, shared by every full-row SELECT below
+// (only the WHERE clauses differ). One list, so the column order can never drift between reads.
+const JUDGE_DEFERRED_COLS =
+  "id, item_id, session_id, response, deferred_ms, notes, tainted, activity_id";
 
 // The renderer addresses each mounted review Item by a stable per-session handle. One mount
 // at a time (the Conductor unmounts the previous before mounting the next), so a single
@@ -197,18 +191,7 @@ export class Conductor {
       // The learner's response is text born in this review session, so the queue row carries its
       // birth-session taint (ADR-0020) — a verdict graded later under this row inherits it. The
       // judge will grade it on reconnect (or, below confidence, hand it back to the learner).
-      this.db
-        .query(
-          "INSERT INTO judge_deferred (item_id, session_id, response, deferred_ms, tainted, activity_id) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .run(
-          item.id,
-          session,
-          signal.response,
-          this.clock(),
-          this.reg.sessionRestricted(session) ? 1 : 0,
-          signal.activity,
-        );
+      this.enqueueDeferred(item.id, session, signal.response, signal.activity);
       return ok({ deferred: true });
     }
     const recorded = this.reg.record(signal, session);
@@ -287,18 +270,7 @@ export class Conductor {
         `item ${item} is not a judged Item; only explain-backs go to the judge`,
       );
     }
-    this.db
-      .query(
-        "INSERT INTO judge_deferred (item_id, session_id, response, deferred_ms, tainted, activity_id) VALUES (?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        item,
-        session,
-        response,
-        this.clock(),
-        this.reg.sessionRestricted(session) ? 1 : 0,
-        activity ?? null,
-      );
+    this.enqueueDeferred(item, session, response, activity ?? null);
     return ok({ deferred: true });
   }
 
@@ -313,7 +285,7 @@ export class Conductor {
   judgeDeferred(session: string): JudgeDeferred[] {
     return this.db
       .query<JudgeDeferredRow, [string]>(
-        "SELECT id, item_id, session_id, response, deferred_ms, notes, tainted, activity_id FROM judge_deferred WHERE session_id = ? ORDER BY id",
+        `SELECT ${JUDGE_DEFERRED_COLS} FROM judge_deferred WHERE session_id = ? ORDER BY id`,
       )
       .all(session)
       .map((row) => this.rowToDeferred(row));
@@ -331,7 +303,7 @@ export class Conductor {
   judgeNext(): Result<JudgeRequest | null> {
     const rows = this.db
       .query<JudgeDeferredRow, []>(
-        "SELECT id, item_id, session_id, response, deferred_ms, notes, tainted, activity_id FROM judge_deferred WHERE notes IS NULL ORDER BY id",
+        `SELECT ${JUDGE_DEFERRED_COLS} FROM judge_deferred WHERE notes IS NULL ORDER BY id`,
       )
       .all();
     for (const row of rows) {
@@ -368,7 +340,7 @@ export class Conductor {
   judgeSubmit(verdictId: number, verdict: JudgeVerdict): Result<JudgeSubmitResult> {
     const row = this.db
       .query<JudgeDeferredRow, [number]>(
-        "SELECT id, item_id, session_id, response, deferred_ms, notes, tainted, activity_id FROM judge_deferred WHERE id = ?",
+        `SELECT ${JUDGE_DEFERRED_COLS} FROM judge_deferred WHERE id = ?`,
       )
       .get(verdictId);
     if (!row) {
@@ -444,7 +416,7 @@ export class Conductor {
   ): Result<{ graded: true }> {
     const row = this.db
       .query<JudgeDeferredRow, [number]>(
-        "SELECT id, item_id, session_id, response, deferred_ms, notes, tainted, activity_id FROM judge_deferred WHERE id = ?",
+        `SELECT ${JUDGE_DEFERRED_COLS} FROM judge_deferred WHERE id = ?`,
       )
       .get(verdictId);
     if (!row) {
@@ -515,6 +487,29 @@ export class Conductor {
       deferredMs: row.deferred_ms,
       notes: row.notes ? (JSON.parse(row.notes) as JudgeDeferred["notes"]) : undefined,
     };
+  }
+
+  // The single judge_deferred enqueue (KEEP IT SIMPLE: one queue). The response is text born in
+  // `session`, so the row carries that birth-session taint (ADR-0020); the deferral timestamp comes
+  // from the injected clock so a recorded session replays byte-identically.
+  private enqueueDeferred(
+    item: string,
+    session: string,
+    response: string,
+    activity: string | null,
+  ) {
+    this.db
+      .query(
+        "INSERT INTO judge_deferred (item_id, session_id, response, deferred_ms, tainted, activity_id) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        item,
+        session,
+        response,
+        this.clock(),
+        this.reg.sessionRestricted(session) ? 1 : 0,
+        activity,
+      );
   }
 }
 

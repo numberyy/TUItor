@@ -7,12 +7,11 @@ import {
   type MountArtifact,
   type MountState,
   type Placement,
-  type Refusal,
   type Scene,
   type ScenePatch,
   type SnapshotDetail,
 } from "@tuitor/schemas";
-import type { Result } from "./registrar";
+import { ok, type Result, refuse } from "./registrar";
 
 // The Canvas (CONTEXT; doc 6 §2): the single door for mounting any of the three Tiers, and
 // the owner of the fallback chain. tuitord owns the *policy and state* — which artifacts are
@@ -25,17 +24,6 @@ import type { Result } from "./registrar";
 // (CONTEXT: "Session restriction is checked at Dispatch, before any Tier logic runs"; doc 6 §7). The Canvas
 // trusts that a `mount` it receives already cleared trust policy. Pedagogy and trust live in
 // preconditions upstream; the Canvas is pure mount/state mechanics.
-
-function ok<T>(value: T): Result<T> {
-  return { ok: true, value };
-}
-function refuse<T>(
-  refused: string,
-  reason: string,
-  permitted: Refusal["permitted"] = [],
-): Result<T> {
-  return { ok: false, refusal: { refused, reason, permitted } };
-}
 
 // One live mount's full state: the daemon keeps the full MountArtifact it was handed so a warm
 // resume can re-mount it exactly (ADR-0013) — a Prefab's name+props, or a Scene's live tree.

@@ -82,6 +82,12 @@ function socketCaller(conn: Conn, session: string): Caller {
   };
 }
 
+// The why-line for a non-ok Dispatch result: a Refusal's reason or an InternalError's message.
+// The non-ok command paths print these identically, so the extraction lives here once.
+function reasonOf(r: DispatchResponse["result"]): string {
+  return r.outcome === "refusal" ? r.refusal.reason : r.outcome === "error" ? r.error.message : "";
+}
+
 // The CLI's injected seams. The clock is the wall clock here (the CLI is a client, not daemon/
 // harness logic — replay determinism rides the daemon's own journaled nowMs), and ids are minted
 // stably: the Track from the topic slug, the Session from the clock so a sitting is unique.
@@ -311,9 +317,7 @@ export async function runHome(
       context: { nowMs: Date.now() },
     });
     if (res.result.outcome !== "ok") {
-      process.stderr.write(
-        `home unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
-      );
+      process.stderr.write(`home unavailable: ${reasonOf(res.result)}\n`);
       return;
     }
     const overview = res.result.value as DashOverview;
@@ -420,9 +424,7 @@ export async function runModel(
       }),
     ]);
     if (graphRes.result.outcome !== "ok") {
-      process.stderr.write(
-        `model unavailable: ${graphRes.result.outcome === "refusal" ? graphRes.result.refusal.reason : graphRes.result.error.message}\n`,
-      );
+      process.stderr.write(`model unavailable: ${reasonOf(graphRes.result)}\n`);
       return;
     }
     const nodes = (graphRes.result.value as { concepts: ConceptNode[] }).concepts;
@@ -540,9 +542,7 @@ export async function runStats(
   });
   disconnect(conn);
   if (res.result.outcome !== "ok") {
-    process.stderr.write(
-      `stats unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
-    );
+    process.stderr.write(`stats unavailable: ${reasonOf(res.result)}\n`);
     process.exit(1);
   }
   const metrics: OffloadingMetrics = OffloadingMetricsSchema.parse(res.result.value);
@@ -567,9 +567,7 @@ export async function runLibrary(
   });
   disconnect(conn);
   if (res.result.outcome !== "ok") {
-    process.stderr.write(
-      `library unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
-    );
+    process.stderr.write(`library unavailable: ${reasonOf(res.result)}\n`);
     process.exit(1);
   }
   const overview: LibraryOverview = LibraryOverviewSchema.parse(res.result.value);
@@ -601,9 +599,7 @@ export async function runExport(
   });
   disconnect(conn);
   if (res.result.outcome !== "ok") {
-    process.stderr.write(
-      `export unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
-    );
+    process.stderr.write(`export unavailable: ${reasonOf(res.result)}\n`);
     process.exit(1);
   }
   const { items, labels } = ExportItems.parse(res.result.value);
@@ -641,9 +637,7 @@ export async function runExportJson(
   });
   disconnect(conn);
   if (res.result.outcome !== "ok") {
-    process.stderr.write(
-      `export unavailable: ${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
-    );
+    process.stderr.write(`export unavailable: ${reasonOf(res.result)}\n`);
     process.exit(1);
   }
   const state = ExportState.parse(res.result.value);
@@ -722,9 +716,7 @@ export async function runForget(
   disconnect(conn);
   if (res.result.outcome !== "ok") {
     // A missing Track is the route's structured Refusal — print its reason as a clean one-liner.
-    process.stderr.write(
-      `${res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message}\n`,
-    );
+    process.stderr.write(`${reasonOf(res.result)}\n`);
     process.exit(1);
   }
   const { concepts, items, sessions } = res.result.value as {

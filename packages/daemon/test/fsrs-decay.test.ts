@@ -1,14 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import type { FsrsState } from "@tuitor/schemas";
-import { curveRetrievability, daysUntilDrop, predictedDropMs } from "../src/fsrs";
+import { curveRetrievability, predictedDropMs } from "../src/fsrs";
 
-// Decay-aware planning (v0.4 exit #3): predictedDropMs/daysUntilDrop are a PURE closed-form
-// inversion of the FSRS-6 forgetting curve off the stored stability — no scheduler, no clock, no
-// network. These tests pin the inversion to the curve it inverts (forgetting_curve via
-// curveRetrievability): at the predicted drop time, retrievability really is the threshold; a card
-// with no evidence forecasts nothing; an already-decayed card forecasts 0 days, never a future drop.
+// Decay-aware planning (v0.4 exit #3): predictedDropMs is a PURE closed-form inversion of the
+// FSRS-6 forgetting curve off the stored stability — no scheduler, no clock, no network. These
+// tests pin the inversion to the curve it inverts (forgetting_curve via curveRetrievability): at
+// the predicted drop time, retrievability really is the threshold; a card with no evidence
+// forecasts nothing; an already-decayed card forecasts 0 days, never a future drop.
 
 const DAY = 86_400_000;
+
+// Days from `nowMs` until the predicted drop, derived from predictedDropMs the same way the
+// forecast does: undefined with no evidence, max(0, …) so an already-past drop reads 0 days.
+function daysUntilDrop(
+  state: Parameters<typeof predictedDropMs>[0],
+  threshold: number,
+  nowMs: number,
+): number | undefined {
+  const dropMs = predictedDropMs(state, threshold, nowMs);
+  return dropMs === undefined ? undefined : Math.max(0, (dropMs - nowMs) / DAY);
+}
+
 const REVIEWED = "2026-06-01T00:00:00.000Z";
 const REVIEWED_MS = new Date(REVIEWED).getTime();
 

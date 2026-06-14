@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Scene, ScenePatch } from "./scene";
+import { NodeState, Scene, ScenePatch } from "./scene";
 import { SyllabusStatus } from "./syllabus";
 
 // The learner-facing advancement cue (G10) carried by an EXPLORATORY prefab: the one consistent line the
@@ -204,7 +204,7 @@ export const MapNode = z
   .object({
     id: z.string(),
     label: z.string(),
-    state: z.enum(["normal", "highlight", "dim"]).optional(),
+    state: NodeState.optional(),
   })
   .strict();
 export type MapNode = z.infer<typeof MapNode>;

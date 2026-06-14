@@ -12,6 +12,7 @@ import {
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { runGuarded } from "./run-guarded";
 
 // Exit-ticket Prefab (CONTEXT: exit ticket — the closing bookend to the cold-resume recap
 // quiz). A one-minute retrieval card at session close, over the Items just learned. This is
@@ -82,21 +83,15 @@ class ExitTicketRenderable extends BoxRenderable {
     if (k.name === "return") void this.run(() => this.finish());
   }
 
-  // Run one async action with the busy latch and a loud failure surface. `busy` is set before the
-  // await and always cleared in `finally`, so a rejected Dispatch call can never wedge the widget;
-  // the rejection is shown on the status line, never swallowed by the `void` at the call site.
-  private async run(action: () => Promise<void>): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await action();
-    } catch (e) {
-      this.statusLine.content = {
-        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
-      } as StyledText;
-    } finally {
-      this.busy = false;
-    }
+  private run(action: () => Promise<void>): Promise<void> {
+    return runGuarded(
+      () => this.busy,
+      (b) => {
+        this.busy = b;
+      },
+      this.statusLine,
+      action,
+    );
   }
 
   // Runs inside `run` (busy latch + loud failure surface).

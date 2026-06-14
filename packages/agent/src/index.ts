@@ -2,7 +2,6 @@ export { AnthropicJudge } from "./anthropic-judge";
 export {
   type AgentConn,
   applyMoves,
-  bindEmit,
   connectAgent,
   disconnectAgent,
   emitMove,
@@ -41,7 +40,6 @@ export {
 } from "./config";
 export {
   type AssembledMessage,
-  type AssembledRole,
   type AssembleResult,
   assemble,
   ContextBudgetError,
@@ -49,7 +47,6 @@ export {
   compact,
   estimateTokens,
   type FrozenContext,
-  type FrozenTool,
   renderDigest,
   renderToolHistory,
 } from "./context";
@@ -91,8 +88,6 @@ export {
   toolActivityExtension,
   toolHistoryOf,
   traceForwardExtension,
-  tutorContextExtension,
-  usageReportExtension,
 } from "./pi";
 export type { AgentMove, AgentPort, DispatchCall, DispatchMove, EmitTurnMove } from "./port";
 export { PEDAGOGY_PROMPT } from "./prompt";

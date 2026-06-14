@@ -1,13 +1,11 @@
 import { z } from "zod";
-import { GradeReport } from "./grade";
+import { FsrsGrade, GradeReport } from "./grade";
 
 // Signal catalog v0.1 (plans/10). The closed, versioned list of pedagogical facts the
 // Registrar accepts. One discriminated union on `kind`; the version rides the envelope.
 // Unknown kind = parse failure = Dispatch Refusal. Context is a field, never a new
 // Signal: an attempt during review, behind a gate, or in an exit ticket is still
 // `attempted` with a `context` tag.
-
-export const SIGNAL_VERSION = 1;
 
 export const AttemptContext = z.enum(["lesson", "review", "gate", "exit_ticket"]);
 export type AttemptContext = z.infer<typeof AttemptContext>;
@@ -19,7 +17,7 @@ const DeterministicOutcome = z.object({
 });
 const SelfAssertedOutcome = z.object({
   adapter: z.literal("self_asserted"),
-  selfGrade: z.enum(["again", "hard", "good", "easy"]),
+  selfGrade: FsrsGrade,
 });
 const JudgedOutcome = z.object({
   adapter: z.literal("judged"),

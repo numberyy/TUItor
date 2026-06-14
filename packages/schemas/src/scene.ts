@@ -44,12 +44,17 @@ export type ThemeRole = z.infer<typeof ThemeRole>;
 export const NodeState = z.enum(["normal", "highlight", "dim"]);
 export type NodeState = z.infer<typeof NodeState>;
 
+// Structural weight on text-bearing cells: strong/dim/code. Shared by spans and table cells;
+// the theme owns the rendering, the agent only names the intent.
+export const Emphasis = z.enum(["strong", "dim", "code"]);
+export type Emphasis = z.infer<typeof Emphasis>;
+
 // text node: styled spans. `emphasis` is structural weight (strong/dim/code), `role` is a
 // theme color role — never a raw color (the agent describes intent, the theme owns the hex).
 export const TextSpan = z
   .object({
     text: z.string(),
-    emphasis: z.enum(["strong", "dim", "code"]).optional(),
+    emphasis: Emphasis.optional(),
     role: ThemeRole.optional(),
   })
   .strict();
@@ -97,9 +102,7 @@ export type GraphNode = z.infer<typeof GraphNode>;
 export const TableColumn = z.object({ header: z.string() }).strict();
 export type TableColumn = z.infer<typeof TableColumn>;
 
-export const TableCell = z
-  .object({ text: z.string(), emphasis: z.enum(["strong", "dim", "code"]).optional() })
-  .strict();
+export const TableCell = z.object({ text: z.string(), emphasis: Emphasis.optional() }).strict();
 export type TableCell = z.infer<typeof TableCell>;
 
 export const TableNode = z
@@ -361,7 +364,7 @@ export type HeatmapNode = z.infer<typeof HeatmapNode>;
 // the column headers, so the interpreter can align and (later) highlight the differing cells. The
 // cells grid is criteria-major: cells[i][j] is criterion i for subject j.
 export const ComparisonCell = z
-  .object({ text: z.string(), emphasis: z.enum(["strong", "dim", "code"]).optional() })
+  .object({ text: z.string(), emphasis: Emphasis.optional() })
   .strict();
 export type ComparisonCell = z.infer<typeof ComparisonCell>;
 

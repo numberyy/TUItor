@@ -119,19 +119,6 @@ export function predictedDropMs(
   return dropMs < nowMs ? lastReviewMs : dropMs;
 }
 
-// Days from `nowMs` until this card's retrievability is predicted to fall below `threshold`,
-// off predictedDropMs — 0 when it is already below (the drop is now or past), undefined with no
-// evidence. The exported number the forecast formats; `forgetting_curve` cross-checks it in tests.
-export function daysUntilDrop(
-  state: FsrsState | undefined,
-  threshold: number,
-  nowMs: number,
-): number | undefined {
-  const dropMs = predictedDropMs(state, threshold, nowMs);
-  if (dropMs === undefined) return undefined;
-  return Math.max(0, (dropMs - nowMs) / 86_400_000);
-}
-
 // The FSRS-6 forgetting curve at `elapsedDays` for a given stability — re-exported so callers (and
 // tests) can read predicted retrievability at a FUTURE time without a scheduler/Card round-trip.
 export function curveRetrievability(elapsedDays: number, stability: number): number {

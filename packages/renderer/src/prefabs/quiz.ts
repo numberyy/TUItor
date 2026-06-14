@@ -14,6 +14,7 @@ import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
 import { cueLine } from "./cue";
 import { hintAffordance } from "./hint";
+import { runGuarded } from "./run-guarded";
 
 // Quiz Prefab: multiple-choice and short-answer. Arrow keys move the MCQ selection, Enter
 // submits, [h] asks for the next hint, [r] asks to reveal. The widget never decides
@@ -208,21 +209,15 @@ class QuizRenderable extends BoxRenderable {
     if (k.name === "return") void this.run(() => this.submit());
   }
 
-  // Run one async action with the busy latch and a loud failure surface. `busy` is set before the
-  // await and always cleared in `finally`, so a rejected Dispatch call can never wedge the widget;
-  // the rejection is shown on the status line, never swallowed by the `void` at the call site.
-  private async run(action: () => Promise<void>): Promise<void> {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      await action();
-    } catch (e) {
-      this.statusLine.content = {
-        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
-      } as StyledText;
-    } finally {
-      this.busy = false;
-    }
+  private run(action: () => Promise<void>): Promise<void> {
+    return runGuarded(
+      () => this.busy,
+      (b) => {
+        this.busy = b;
+      },
+      this.statusLine,
+      action,
+    );
   }
 
   // MCQ: exactly one attempt Signal per submit. Short-answer: NO attempt is recorded here — free

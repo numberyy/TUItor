@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MountArtifact } from "./canvas";
+import { Placement } from "./common";
 
 // Resume schemas v1 (ADR-0013; doc 7 §1): what `resumeTrack` answers the CLI with when the
 // learner comes back to a Track. Resume re-enters a Track, not a chat — the conversation is
@@ -28,7 +29,7 @@ export const RESUME_VERSION = 1;
 // re-mount client-side, not this field (v0.1 has no partial-answer Signal).
 export const RestoreMount = z.object({
   handle: z.string(),
-  placement: z.enum(["flow", "pinned", "overlay", "focus"]),
+  placement: Placement,
   artifactRef: MountArtifact.optional(),
   // Scene-only: the step the walkthrough was folded to when the learner walked away, so a warm
   // resume re-mounts the Scene AND restores its mid-walkthrough position (v0.2 gate steps).

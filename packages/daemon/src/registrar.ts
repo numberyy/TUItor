@@ -42,10 +42,10 @@ export type Clock = () => number;
 
 export type Result<T> = { ok: true; value: T } | { ok: false; refusal: Refusal };
 
-function ok<T>(value: T): Result<T> {
+export function ok<T>(value: T): Result<T> {
   return { ok: true, value };
 }
-function refuse<T>(
+export function refuse<T>(
   refused: string,
   reason: string,
   permitted: Refusal["permitted"] = [],
