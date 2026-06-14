@@ -10,10 +10,14 @@ import {
   fauxToolCall,
   registerFauxProvider,
 } from "@earendil-works/pi-ai";
+import type { Digest, DispatchResponse } from "@tuitor/schemas";
 import type {
   ConversationEntry,
+  DispatchCall,
   DispatchMove,
   EmitMove,
+  EmitTurnMove,
+  PiConnEmitters,
   PiSessionDeps,
   ProviderModelConfig,
   TraceTimer,
@@ -25,6 +29,7 @@ import {
   buildFrozenContext,
   ContextBudgetError,
   compact,
+  createPiAgent,
   createPiSession,
   ensureContextFits,
   inTurnToolTail,
@@ -266,11 +271,54 @@ describe("pi adapter — session files for warm-resume", () => {
   });
 });
 
+// Build a Digest the shared wake loop pushes into a port's turn. A wildcard shape — the pi
+// port ignores reason/summaries beyond rendering them, so the test only needs a valid Digest.
+function digest(over: Partial<Digest> = {}): Digest {
+  return {
+    version: 1,
+    session: "s",
+    reason: "learner_message",
+    summaries: [],
+    masteryDeltas: [],
+    ...over,
+  };
+}
+
+// A recording move-emitter + an ok DispatchResponse — the connection-bound `move` PiConnEmitters
+// names, stubbed with no socket. `respond` lets a test refuse a specific method (the encode gate).
+function recordingEmitters(opts?: {
+  moves?: { call: DispatchCall; nowMs: number }[];
+  respond?: (call: DispatchCall) => DispatchResponse["result"];
+}): PiConnEmitters {
+  return {
+    move: async (call, nowMs) => {
+      opts?.moves?.push({ call, nowMs });
+      const result = opts?.respond?.(call) ?? { outcome: "ok", value: null };
+      return { protocolVersion: 1, callId: "c", elapsedMs: 0, result } as DispatchResponse;
+    },
+  };
+}
+
+// Drive a port through the SAME wake loop step production runs: one clock advanced once per
+// wake, the port's `turn` awaited with the wake's nowMs and the shared emit. This is exactly
+// runWakeLoop's body, minus the socket — so the test exercises the unified seam, not a replica.
+async function pumpWakes(
+  port: { turn: (d: Digest, emit: EmitTurnMove, nowMs: number) => Promise<void> },
+  digests: Digest[],
+  emit: EmitTurnMove,
+): Promise<void> {
+  let t = 0;
+  const clock = () => (t += 1);
+  for (const d of digests) await port.turn(d, emit, clock());
+}
+
 describe("pi adapter — the injected clock advances per wake, not per move", () => {
-  // runPiAgent stamps every Dispatch move with the wake's timestamp (one prompt = one wake),
-  // so two tool calls in a single turn carry the SAME nowMs, and the next wake advances it.
-  // This mirrors the scripted adapter (clock() once per turn) so the two adapters journal a
-  // consistent, replay-honest cadence — not the old per-move counter that misrepresented timing.
+  // The unified seam (audit candidate A): the pi loop sits behind AgentPort and is driven by the
+  // SAME wake loop the scripted adapter is. The shared loop owns the clock — one tick per wake —
+  // and the pi port stamps every move that wake emits with it. Two tool calls in a single turn
+  // carry the SAME nowMs; the next wake advances it. This mirrors the scripted adapter (clock()
+  // once per turn) so the two adapters journal a consistent, replay-honest cadence — not the old
+  // per-move counter that misrepresented timing. Driving the REAL PiAgent.turn here, not a replica.
   test("two moves in one wake share a timestamp; a second wake advances it", async () => {
     // Wake 1: the model calls two tools, then stops. Wake 2: one tool, then stops.
     reg.setResponses([
@@ -278,46 +326,87 @@ describe("pi adapter — the injected clock advances per wake, not per move", ()
         fauxToolCall("mayReveal", { item: "a" }),
         fauxToolCall("mayReveal", { item: "b" }),
       ]),
+      // Non-empty prose ends wake 1 cleanly (no blank-screen recovery fires, so the faux response
+      // queue stays aligned to wakes); the prose rides the loop emit as a markdown mount we ignore.
       fauxAssistantMessage([fauxText("done wake 1")]),
       fauxAssistantMessage([fauxToolCall("mayReveal", { item: "c" })]),
       fauxAssistantMessage([fauxText("done wake 2")]),
     ]);
 
-    // Replicate runPiAgent's clock wiring exactly: a per-wake counter read by `monotonic`,
-    // advanced once per prompt (per wake).
-    let wake = 0;
-    const monotonic = () => wake;
-    const stamps: number[] = [];
-    const emit: EmitMove = async (move) => {
-      stamps.push(monotonic());
+    const moves: { call: DispatchCall; nowMs: number }[] = [];
+    const port = await createPiAgent({
+      config: CONFIG,
+      dataDir: dir,
+      profileSnapshot: "learner: fresh",
+      emitters: recordingEmitters({
+        // Refuse mayReveal so it stays a Refusal (the model's tool result), exactly as the live
+        // daemon would on a missing item.
+        moves,
+        respond: (call) =>
+          call.method === "mayReveal"
+            ? { outcome: "refusal", refusal: { refused: call.method, reason: "x", permitted: [] } }
+            : { outcome: "ok", value: null },
+      }),
+      model: reg.getModel(MODEL),
+    });
+    // The shared loop's emit carries the per-wake prose markdown mount; we ignore it here and assert
+    // only the mayReveal stamps, which ride the pi session emit stamped with wake.now.
+    const emit: EmitTurnMove = async () =>
+      ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      }) as DispatchResponse;
+    await pumpWakes(port, [digest(), digest()], emit);
+    port.dispose();
+
+    // Both mayReveal moves emitted during wake 1 share timestamp 1; the wake-2 move is stamped 2.
+    // A per-move counter would have produced [1, 2, 3] instead.
+    expect(moves.filter((m) => m.call.method === "mayReveal").map((m) => m.nowMs)).toEqual([
+      1, 1, 2,
+    ]);
+  });
+});
+
+describe("pi adapter — the pi loop sits behind AgentPort, driven by the shared wake loop", () => {
+  // The audit candidate A exit: PiAgent IS an AgentPort, and the SAME wake-loop step drives it the
+  // scripted adapter is driven by. A wake whose model produces prose mounts it as a markdown card
+  // through the wake loop's own emit (not the pi session emit) — proving the prose mount rides the
+  // shared seam, and that the deterministic adapter could stand in for this same loop.
+  test("a wake with prose mounts a markdown card through the shared loop emit", async () => {
+    reg.setResponses([fauxAssistantMessage([fauxText("here is the lesson")])]);
+
+    const port = await createPiAgent({
+      config: CONFIG,
+      dataDir: dir,
+      profileSnapshot: "learner: fresh",
+      emitters: recordingEmitters(),
+      model: reg.getModel(MODEL),
+    });
+    // The wake loop's emit: record every move the turn pushes through the shared seam.
+    const loopMoves: DispatchCall[] = [];
+    const emit: EmitTurnMove = async (move, _nowMs) => {
+      if (move.kind === "dispatch") loopMoves.push(move.call);
       return {
         protocolVersion: 1,
         callId: "c",
         elapsedMs: 0,
-        result: {
-          outcome: "refusal",
-          refusal: { refused: move.call.method, reason: "x", permitted: [] },
-        },
-      } as Awaited<ReturnType<EmitMove>>;
+        result: { outcome: "ok", value: null },
+      } as DispatchResponse;
     };
-    const { session } = await createPiSession({
-      config: CONFIG,
-      dataDir: dir,
-      emit,
-      frozen: buildFrozenContext("learner: fresh"),
-      conversation: [],
-      model: reg.getModel(MODEL),
-    });
+    await pumpWakes(port, [digest()], emit);
+    port.dispose();
 
-    wake += 1;
-    await session.prompt("wake one");
-    wake += 1;
-    await session.prompt("wake two");
-    session.dispose();
-
-    // Both moves emitted during wake 1 share timestamp 1; the wake-2 move is stamped 2. A
-    // per-move counter would have produced [1, 2, 3] instead.
-    expect(stamps).toEqual([1, 1, 2]);
+    // The prose became a markdown mount, emitted through the wake loop's shared emit (the same
+    // emit a scripted move would travel) — the pi port and the scripted port share one egress.
+    expect(loopMoves).toHaveLength(1);
+    expect(loopMoves[0]?.method).toBe("mount");
+    const artifact = (
+      loopMoves[0]?.params as { artifact?: { name?: string; props?: { text?: string } } }
+    ).artifact;
+    expect(artifact?.name).toBe("markdown");
+    expect(artifact?.props?.text).toContain("here is the lesson");
   });
 });
 
@@ -773,9 +862,9 @@ describe("pi adapter — progress forwarding (PUX §6) rides the side channel, n
 
 describe("pi adapter — propose-failure recovery (audit P0-6): a refused mount recovers within the wake", () => {
   // The wedge the live CAP session hit: a malformed/refused propose/mount leaves a blank screen if the model
-  // gives up. The fix (runPiAgent): the tool failure reaches the model as a tool result inside one prompt;
-  // if the wake still mounted nothing, the loop re-prompts ONCE so the model repairs and ends with a mount.
-  // Here we drive the REAL pi agentic loop + the same wakeMount tracking + recovery re-prompt the loop uses.
+  // gives up. The fix (PiAgent.turn): the tool failure reaches the model as a tool result inside one prompt;
+  // if the wake still mounted nothing, the turn re-prompts ONCE so the model repairs and ends with a mount.
+  // Here we drive the REAL PiAgent.turn through the shared wake-loop step — the production path, not a replica.
   test("a refused mount, then a recovery re-prompt, ends the wake with a successful mount", async () => {
     // Turn 1: the model mounts a cold quiz → the daemon REFUSES it (the encode-before-test gate). Turn 2:
     // after the refusal lands as a tool result, the model stops with NO prose and NO further mount — the
@@ -804,16 +893,19 @@ describe("pi adapter — propose-failure recovery (audit P0-6): a refused mount 
       fauxAssistantMessage([fauxText("")]),
     ]);
 
+    // Refuse the cold quiz, accept the worked-example — exactly the live daemon's encode-before-test gate.
+    // The pi port's session emit flips wake.mounted on ok internally; the test only records the mounts.
     const mounts: string[] = [];
-    const wakeMount = { mounted: false };
-    // Mirror runPiAgent's emit wrapper: refuse the cold quiz, accept the worked-example; flip mounted on ok.
-    const emit: EmitMove = async (move) => {
-      let result: unknown;
-      if (move.call.method === "mount") {
-        const name = (move.call.params as { artifact?: { name?: string } }).artifact?.name;
-        mounts.push(String(name));
-        result =
-          name === "quiz"
+    const port = await createPiAgent({
+      config: CONFIG,
+      dataDir: dir,
+      profileSnapshot: "learner: fresh",
+      emitters: recordingEmitters({
+        respond: (call) => {
+          if (call.method !== "mount") return { outcome: "ok", value: null };
+          const name = (call.params as { artifact?: { name?: string } }).artifact?.name;
+          mounts.push(String(name));
+          return name === "quiz"
             ? {
                 outcome: "refusal",
                 refusal: {
@@ -823,37 +915,24 @@ describe("pi adapter — propose-failure recovery (audit P0-6): a refused mount 
                 },
               }
             : { outcome: "ok", value: { mounted: true } };
-      } else {
-        result = { outcome: "ok", value: null };
-      }
-      const response = { protocolVersion: 1, callId: "c", elapsedMs: 0, result } as Awaited<
-        ReturnType<EmitMove>
-      >;
-      if (move.call.method === "mount" && response.result.outcome === "ok")
-        wakeMount.mounted = true;
-      return response;
-    };
-
-    const { session } = await createPiSession({
-      config: CONFIG,
-      dataDir: dir,
-      emit,
-      frozen: buildFrozenContext("learner: fresh"),
-      conversation: [],
+        },
+      }),
       model: reg.getModel(MODEL),
     });
 
-    // The wake, exactly as runPiAgent runs it: prompt, and if nothing mounted (and no prose), re-prompt once.
-    wakeMount.mounted = false;
-    await session.prompt("teach me CAP theorem");
-    const firstText = session.getLastAssistantText();
-    if (!wakeMount.mounted && !(firstText && firstText.length > 0)) {
-      await session.prompt("recover");
-    }
-    session.dispose();
+    // One wake through the shared loop step: PiAgent.turn prompts, sees nothing mounted (and no prose),
+    // and re-prompts ONCE itself — the recovery is now inside the seam, not the test. The wake-loop
+    // emit is only reached for trailing prose (none here); a valid ok response satisfies the seam.
+    const emit: EmitTurnMove = async () => ({
+      protocolVersion: 1,
+      callId: "c",
+      elapsedMs: 0,
+      result: { outcome: "ok", value: null },
+    });
+    await pumpWakes(port, [digest({ summaries: ["teach me CAP theorem"] })], emit);
+    port.dispose();
 
     // The cold quiz was refused, then the recovery turn mounted a worked-example that succeeded.
     expect(mounts).toEqual(["quiz", "worked-example"]);
-    expect(wakeMount.mounted).toBe(true);
   });
 });

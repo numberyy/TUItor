@@ -152,7 +152,7 @@ export const CanvasOp = z.discriminatedUnion("type", [
   // header ticks per-turn instead of lagging an agent re-mount; cost shown only when an adapter priced the
   // turn.
   z.object({ type: z.literal("usage"), totalTokens: z.number(), costUsd: z.number().optional() }),
-  // The review-to-unlock TRIGGER (P1-6; ADR-0019/0020). In a TAINTED session the daemon Refuses a fresh
+  // The review-to-unlock TRIGGER (P1-6; ADR-0019/0027). In a RESTRICTED session the daemon Refuses a fresh
   // quarantined Generated Component at mount (the agent has no approveComponent tool — C1), and pushes
   // this transient op STRAIGHT to the live canvas sink carrying the identity + the exact source the agent
   // tried to mount. The renderer surfaces the review pane (the human reads the source, y/N → approveComponent)
@@ -165,6 +165,12 @@ export const CanvasOp = z.discriminatedUnion("type", [
     name: z.string(),
     version: z.string(),
     source: z.string(),
+    // The absolute path of the outside source that Restricted this session (ADR-0027 slice 4), when
+    // it is known (an ingested file). The review pane offers "approve & always trust this source"
+    // only when present — approving persists THIS path so the next session ingesting it opens
+    // Trusted (skips the pane). Absent for a paste/memory_out restriction (no single path to vouch
+    // for): the pane then offers only the session-scoped approve.
+    trustPath: z.string().optional(),
   }),
 ]);
 export type CanvasOp = z.infer<typeof CanvasOp>;

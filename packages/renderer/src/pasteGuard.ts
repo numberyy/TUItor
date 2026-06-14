@@ -1,25 +1,25 @@
-import { isLargePaste, PASTE_HEURISTIC_CHARS, type TaintCause } from "@tuitor/schemas";
+import { isLargePaste, PASTE_HEURISTIC_CHARS, type RestrictionCause } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 
-// Paste-taint UX (roadmap 01 taint plumbing; ADR-0020): the renderer's accident-prevention
-// guard. A single large input chunk is a candidate paste of outside material; the learner is
-// asked "treat as untrusted? [y/N]", and only a "yes" taints the session — through Dispatch,
-// the one front door, never a local flag. v0.1's only taint source is paste (ingestion is v0.4).
+// Paste-restriction UX (roadmap 01 trust plumbing; ADR-0027): the renderer's accident-prevention
+// guard. A single large input chunk is a candidate paste of an untrusted source; the learner is
+// asked "treat as untrusted? [y/N]", and only a "yes" restricts the session — through Dispatch,
+// the one front door, never a local flag. v0.1's only restriction source is paste (ingestion is v0.4).
 //
 // This is a heuristic, not a security boundary (honesty note, ADR-0006): a paste under the
-// threshold slips through, and a "no" leaves the session clean. The real boundary is the
+// threshold slips through, and a "no" leaves the session Trusted. The real boundary is the
 // learner's review of what they pasted. The threshold and the predicate live in @tuitor/schemas
 // so the renderer reads one constant; the prompt and the Dispatch call live here.
 //
 // The confirm step is injected so the flow is unit-tested with no terminal: a test passes a
 // synchronous yes/no; the live renderer passes a one-key overlay confirm. Declining never calls
-// Dispatch — the untainted path must stay byte-clean (no journaled taint), which a test pins.
+// Dispatch — the Trusted path must stay byte-clean (no journaled restriction), which a test pins.
 
 export type Confirm = (prompt: string) => Promise<boolean>;
 
 const PROMPT = "treat as untrusted? [y/N]";
 
-// Guard one input chunk. If it trips the large-paste heuristic, ask `confirm`; on yes, taint the
+// Guard one input chunk. If it trips the large-paste heuristic, ask `confirm`; on yes, restrict the
 // session through Dispatch with a `paste` cause and return true. On a sub-threshold chunk or a
 // declined prompt, return false and make no Dispatch call. The boundary is inclusive: a chunk of
 // exactly the threshold length prompts (the schema predicate decides; pinned by a test).
@@ -31,13 +31,13 @@ export async function guardPaste(
 ): Promise<boolean> {
   if (!isLargePaste(text, boundary)) return false;
   if (!(await confirm(PROMPT))) return false;
-  const cause: TaintCause = {
+  const cause: RestrictionCause = {
     origin: "paste",
     detail: `learner confirmed a ${text.length}-char paste as untrusted`,
   };
-  // taintSession carries the session in its params; the client fills it from its own session, so
+  // restrictSession carries the session in its params; the client fills it from its own session, so
   // the renderer never names which session it is in (the same split every other call makes).
-  await client.call({ method: "taintSession", params: { session: undefined, cause } });
+  await client.call({ method: "restrictSession", params: { session: undefined, cause } });
   return true;
 }
 
@@ -70,7 +70,7 @@ export class PasteGuard {
     this.buffer += fragment;
   }
 
-  // Measure the whole accumulated paste and guard it once. Returns whether the session was tainted.
+  // Measure the whole accumulated paste and guard it once. Returns whether the session was restricted.
   async flush(): Promise<boolean> {
     const text = this.buffer;
     this.buffer = "";

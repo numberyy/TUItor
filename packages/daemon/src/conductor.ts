@@ -16,7 +16,7 @@ import {
   type Signal,
 } from "@tuitor/schemas";
 import type { Canvas } from "./canvas";
-import { gradeFromOutcome, gradeFromVerdict } from "./fsrs";
+import { grade, gradeOfOutcome } from "./grader";
 import type { Clock, Registrar, Result } from "./registrar";
 
 // The Conductor (CONTEXT; doc 6 §8): the small mechanical module that runs review sessions
@@ -206,15 +206,15 @@ export class Conductor {
           session,
           signal.response,
           this.clock(),
-          this.reg.sessionTainted(session) ? 1 : 0,
+          this.reg.sessionRestricted(session) ? 1 : 0,
           signal.activity,
         );
       return ok({ deferred: true });
     }
     const recorded = this.reg.record(signal, session);
     if (!recorded.ok) return recorded;
-    const grade = gradeFromOutcome(signal.outcome, signal.hintsUsed);
-    if (grade === "good" || grade === "easy") r.reviewedWell.push(item.id);
+    const rung = gradeOfOutcome(signal.outcome, signal.hintsUsed);
+    if (rung === "good" || rung === "easy") r.reviewedWell.push(item.id);
     else r.struggled.push(item.id);
     return ok({ deferred: false });
   }
@@ -296,7 +296,7 @@ export class Conductor {
         session,
         response,
         this.clock(),
-        this.reg.sessionTainted(session) ? 1 : 0,
+        this.reg.sessionRestricted(session) ? 1 : 0,
         activity ?? null,
       );
     return ok({ deferred: true });
@@ -354,7 +354,7 @@ export class Conductor {
   // judgeSubmit (v0.2; prerequisites §3, plans/08): apply the judge's verdict to the queued row
   // named by `id`. Two outcomes, never a model in either:
   //   - confidence >= the rubric floor: grade through the ordinary record() path as a judged
-  //     attempt (wrong→Again, gaps→Hard, solid→Good; gradeFromVerdict), carrying the rationale +
+  //     attempt (wrong→Again, gaps→Hard, solid→Good; the Grader's judged strategy), carrying the rationale +
   //     misconception in the GradeReport, and DELETE the row — both in one transaction, so a row is
   //     graded and removed atomically (a kill mid-drain leaves no half-graded row; the property is
   //     "deleted exactly once").
@@ -389,11 +389,15 @@ export class Conductor {
       sessionId: row.session_id,
       tainted: row.tainted === 1,
     };
-    // Defer to the learner when there is no rubric to grade against (a rubric-less or vanished Item
-    // ALWAYS defers — even a confident verdict, since there is no floor it was authored against), or
-    // when the judge's confidence fell below the rubric's floor. Annotate the row and keep it. No
-    // grade, no delete: the learner now owns the self-grade with the judge's notes shown.
-    if (!rubric || verdict.confidence < rubric.confidenceThreshold) {
+    // The judged strategy of the Grader owns the policy here: the confidence-floor defer (no rubric, or
+    // confidence below its floor → defer to the learner) AND the verdict→GradeReport assembly on a
+    // confident grade. The Conductor keeps only the PERSISTENCE tails — write notes + keep the row on a
+    // defer, record + delete the row on a grade — so this whole grade-mapping decision lives in one
+    // module (grader.ts), not duplicated here (ADR-0012; audit §4 candidate C).
+    const outcome = grade({ graderType: "judged", verdict, rubric });
+    // Defer to the learner: annotate the row and keep it. No grade, no delete — the learner now owns
+    // the self-grade with the judge's notes shown.
+    if (!outcome.graded) {
       const notes = {
         rationale: verdict.rationale,
         misconceptions: verdict.misconceptions,
@@ -404,8 +408,9 @@ export class Conductor {
         .run(JSON.stringify(notes), verdictId);
       return ok({ version: REVIEW_VERSION, graded: false, notes });
     }
-    // Confident: grade through the Registrar as a judged attempt and delete the row, atomically.
-    const grade = gradeFromVerdict(verdict.verdict);
+    // Confident: grade through the Registrar as a judged attempt and delete the row, atomically. The
+    // GradeReport (with rationale + misconception) is the one the Grader produced.
+    const report = outcome.report;
     const signal: Signal = {
       kind: "attempted",
       item: row.item_id,
@@ -414,15 +419,7 @@ export class Conductor {
       // the attempt with no Activity attribution — recordAttempt's FK column is nullable.
       activity: row.activity_id ?? "",
       response: row.response,
-      outcome: {
-        adapter: "judged",
-        report: {
-          fsrsGrade: grade,
-          confidence: verdict.confidence,
-          misconception: verdict.misconceptions[0],
-          rationale: verdict.rationale,
-        },
-      },
+      outcome: { adapter: "judged", report },
       hintsUsed: 0,
       context: "review",
     };
@@ -430,7 +427,7 @@ export class Conductor {
       const recorded = this.reg.record(signal, row.session_id);
       if (!recorded.ok) return recorded;
       this.db.query("DELETE FROM judge_deferred WHERE id = ?").run(verdictId);
-      return ok({ version: REVIEW_VERSION, graded: true, grade });
+      return ok({ version: REVIEW_VERSION, graded: true, grade: report.fsrsGrade });
     })();
   }
 

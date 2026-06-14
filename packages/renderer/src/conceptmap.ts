@@ -58,7 +58,7 @@ export class ConceptMapRenderable extends BoxRenderable {
     ctx: CliRenderer,
     view: ConceptGraphView,
     // The chosen Concept's ID (not label): the CLI seeds a session focused on it AND must resolve the
-    // Concept's taint provenance by id (a tainted-origin Concept taints the focused session, ADR-0020).
+    // Concept's restriction provenance by id (an untrusted-origin Concept restricts the focused session, ADR-0027).
     private readonly onSelect: (conceptId: string) => void,
     private readonly onQuit: () => void,
   ) {

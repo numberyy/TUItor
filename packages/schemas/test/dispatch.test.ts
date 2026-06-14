@@ -9,7 +9,7 @@ import {
   ENCODE_FIRST_ALTERNATIVE,
   PROTOCOL_VERSION,
   Refusal,
-  TaintCause,
+  RestrictionCause,
 } from "@tuitor/schemas";
 
 // Dispatch envelope depth (doc 6 §3). The envelope carries the protocol version as a literal,
@@ -151,20 +151,20 @@ describe("Refusal — the permitted-alternatives shape", () => {
   });
 });
 
-describe("TaintCause — the journaled origin of a taint (ADR-0020)", () => {
+describe("RestrictionCause — the journaled origin of a session restriction (ADR-0027)", () => {
   for (const origin of ["paste", "ingestion", "memory_out"] as const) {
     test(`${origin} is a valid origin`, () => {
-      expect(TaintCause.safeParse({ origin, detail: "d" }).success).toBe(true);
+      expect(RestrictionCause.safeParse({ origin, detail: "d" }).success).toBe(true);
     });
   }
 
   test("an unknown origin is refused", () => {
-    expect(TaintCause.safeParse({ origin: "telepathy", detail: "d" }).success).toBe(false);
+    expect(RestrictionCause.safeParse({ origin: "telepathy", detail: "d" }).success).toBe(false);
   });
 
   test("the carrying records are optional (memory_out names them; paste need not)", () => {
     expect(
-      TaintCause.safeParse({ origin: "memory_out", detail: "d", records: ["s_old"] }).success,
+      RestrictionCause.safeParse({ origin: "memory_out", detail: "d", records: ["s_old"] }).success,
     ).toBe(true);
   });
 });

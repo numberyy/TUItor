@@ -8,7 +8,6 @@ import {
   CellsDetail,
   DifficultyEstimate,
   type Digest,
-  type DispatchContext,
   type DispatchRequest,
   DispatchRequest as DispatchRequestSchema,
   type DispatchResponse,
@@ -16,7 +15,6 @@ import {
   GRADER_FORMATS,
   GraderType,
   HintLadder,
-  type Item,
   ItemBody,
   Item as ItemSchema,
   JudgeVerdict,
@@ -32,14 +30,16 @@ import {
   RECAP_WANT,
   type Refusal,
   RequestCellsParams,
+  RestrictionCause,
   RunRequest,
   type RunResult,
+  restrictionNotice,
   ScenePatch,
   type SessionUsage,
   SetWakePolicyParams,
   Signal,
   SnapshotParams,
-  TaintCause,
+  TrustSourceParams,
   UsageReport,
 } from "@tuitor/schemas";
 import { z } from "zod";
@@ -56,10 +56,19 @@ import { ComponentLibrary } from "./component-library";
 import { Conductor } from "./conductor";
 import { loadVec } from "./db";
 import { type DigestRecords, EventDigest } from "./eventdigest";
+import { grade } from "./grader";
 import { Journal } from "./journal";
 import { type ItemProposal, Registrar, type Result } from "./registrar";
 import { Sandbox } from "./sandbox";
 import { Sessions } from "./sessions";
+import {
+  provenanceOfConceptIds,
+  provenanceOfIds,
+  provenanceOfItems,
+  type RestrictionCtx,
+  type RestrictionDecl,
+  Trust,
+} from "./trust";
 
 // A Digest sink: where the EventDigest's wake-up Digests go. The server registers one per
 // subscribed session (the socket that sent a Subscribe frame). A session with no subscriber
@@ -102,8 +111,9 @@ export type DispatchOptions = {
 
 // Dispatch (CONTEXT; doc 6 §3, §7): the single typed front door. Every client call rides a
 // DispatchRequest envelope and gets a DispatchResponse back. Dispatch validates the
-// envelope and the method params against @tuitor/schemas, enforces Taint before any tier
-// logic, routes to the Registrar (and to the Canvas/Grader/Conductor as they land), and
+// envelope and the method params against @tuitor/schemas, enforces the session-restriction gate
+// (the Trust module, ADR-0027) before any tier logic, routes to the Registrar (and to the
+// Canvas/Grader/Conductor as they land), and
 // writes the Journal. Invalid or unknown calls produce Refusals, never throws (a Refusal is
 // a correct, structured return value carrying permitted alternatives).
 //
@@ -120,25 +130,54 @@ const KNOWN_CALLERS: ReadonlySet<Caller> = new Set([
   "judge",
 ]);
 
-// A route binds a method name to its param schema and a handler over the Registrar. A
-// route may declare a memory-out taint extractor (ADR-0020), so Dispatch propagates taint
-// with zero caller cooperation — if any record the session read was born tainted, the
-// reading session is tainted. Two flavors:
-//   `taintRecords(value)` — pull provenance straight off the returned text-bearing records
-//     (the response IS the Items, e.g. itemState/dueReviews).
-//   `taintConsumed(ctx, value, session)` — the response carries only ids or a count, but the
-//     session actually consumed text-bearing Items the Conductor/Sessions loaded (a review
-//     queue, a recap, a mounted Item, an exit ticket). The extractor looks the provenance up
-//     by id through the Registrar, so the propagation covers what the session consumed, not
-//     just what the response literally carries (finding).
+// The daemon-instance capability bundle a route reaches for the methods that touch per-session
+// machinery the Registrar does not own — the EventDigest (emitEvent/setWakePolicy), the cost meter
+// (reportUsage/sessionUsage), the agent-child lifecycle (startAgent), the sandbox precompute
+// (runCode/gradeCodeAttempt), and the restrictSession apply. Folding these once-special-cased wire
+// methods into the ROUTES table (audit §4 candidate D) means a route handler — not a hand-written
+// if-branch in dispatch() — needs to call them, so they are exposed here behind one typed seam, the
+// same way `approvals`/`pushReviewComponent`/`trust` already reach Dispatch internals from a route.
+// Every closure binds the live Dispatch, so a route mutates the one authoritative copy (no duplicated
+// state). Pure DELIVERY of the same operations the if-ladder ran — behaviour-preserving by construction.
+type DaemonCtx = {
+  // The sandbox run precomputed BEFORE the transaction (a typed pre-hook; sandbox runs are not
+  // transactional). runCode returns it; gradeCodeAttempt grades on it. Undefined for any other method.
+  prerun: () => RunResult | undefined;
+  // Feed one raw UI event into the session's EventDigest and STAGE any produced wake (emitEvent).
+  ingestEvent: (session: string, event: Event) => void;
+  // Layer per-session wake-policy overrides over the static table (setWakePolicy).
+  setWakePolicy: (session: string, overrides: SetWakePolicyParams["overrides"]) => void;
+  // Has this session been opened in the Registrar? startAgent refuses against a non-session so a
+  // stale/mistyped id cannot spawn a stray child.
+  sessionExists: (session: string) => boolean;
+  // Spawn (once) the session's agent child (startAgent); idempotent — a live agent is a no-op.
+  startAgent: (session: string, adapter: "pi" | "scripted") => { spawned: boolean };
+  // Fold one turn's usage into the session cumulative and push the running total to the live header
+  // (reportUsage); read the cumulative for the status-bar meter (sessionUsage).
+  reportUsage: (session: string, report: UsageReport) => SessionUsage;
+  sessionUsage: (session: string) => SessionUsage;
+  // Wake the agent on a learner's just-made answer (the quiz_answered wake economy). gradeCodeAttempt
+  // fires this from its own handler, the same as a prefab quiz does through the record post-block.
+  emitAnswerWake: (session: string, caller: string, signal: Signal) => void;
+};
+
+// A route binds a method name to its param schema and a handler over the Registrar. A route may
+// attach a per-route memory-out `restriction` declaration (ADR-0027, owned by the Trust module), so
+// Dispatch propagates session restriction with zero caller cooperation — if any record the session
+// read was born from an untrusted source, the reading session becomes Restricted. The declaration's
+// two flavors (records / consumed) and the propagation live in trust.ts; the route only declares.
 type RouteCtx = {
   reg: Registrar;
   canvas: Canvas;
   conductor: Conductor;
   sessions: Sessions;
   library: ComponentLibrary;
-  // Session-scoped, IN-MEMORY component approvals (ADR-0020 decision 3: no approved-hash
-  // persistence — approve every component every time in a tainted session). The map keys are the
+  // The daemon-instance capability bundle (above): the EventDigest / cost-meter / agent-lifecycle /
+  // sandbox-precompute / restrictSession services the once-special-cased wire methods reach now that
+  // they are ROUTES entries, not hand-written if-branches.
+  daemon: DaemonCtx;
+  // Session-scoped, IN-MEMORY component approvals (ADR-0019 decision 3: no approved-hash
+  // persistence — approve every component every time in a Restricted session). The map keys are the
   // `name@version` ids the renderer's review-to-unlock cleared for THIS session; the value is the
   // exact reviewed SOURCE the user saw (C2), so the rung-aware mount check can verify the agent's
   // mount artifact carries that same source — never unreviewed code under an approved identity. Lives
@@ -148,15 +187,28 @@ type RouteCtx = {
   // reads it to run the gates; absent → it Refuses rather than blessing ungated.
   admissionDriver?: AdmissionDriver;
   // Push the review-to-unlock TRIGGER straight to the session's live canvas sink (P1-6; ADR-0019). The
-  // mount route calls this when it Refuses a fresh quarantined T3 in a tainted session, so the renderer
+  // mount route calls this when it Refuses a fresh quarantined T3 in a Restricted session, so the renderer
   // surfaces the human review pane (the agent has no approveComponent tool — C1). A transient push like
   // notice/trace: never journaled, never stored, dropped if no live sink. Injected as a closure over
   // Dispatch's canvasSinks (like `approvals`), so a route may push without reaching Dispatch internals.
-  pushReviewComponent: (session: string, name: string, version: string, source: string) => void;
+  pushReviewComponent: (
+    session: string,
+    name: string,
+    version: string,
+    source: string,
+    trustPath: string | null,
+  ) => void;
+  // The Trust module (ADR-0027): the mount route consults it for the Restricted-session mount gate.
+  // Passed into the ctx so the trust decision stays in one module, not inlined in the route handler.
+  trust: Trust;
 };
 type Route<P> = {
   params: z.ZodType<P>;
-  handle: (ctx: RouteCtx, p: P, session: string) => Result<unknown>;
+  // The fourth arg is the originating request envelope, supplied for the few folded wire methods that
+  // need the caller/context to journal a nested apply (restrictSession's cause-row) or to gate by
+  // caller (gradeCodeAttempt's answer-wake is renderer-only). The ~60 Registrar routes ignore it — a
+  // handler with fewer declared params satisfies the wider signature.
+  handle: (ctx: RouteCtx, p: P, session: string, req: DispatchRequest) => Result<unknown>;
   // The callers a route admits (M1; ADR-0014/0019). Absent → any KNOWN_CALLERS caller may call it. A
   // route that promotes, reviews source, or unlocks a component restricts to ['renderer'] so the
   // agent can never reach it even with a hand-crafted envelope: a non-admitted caller is Refused at
@@ -164,13 +216,10 @@ type Route<P> = {
   // KNOWN_CALLERS membership (which admits "agent") is too coarse for — promotion is a human act, and
   // the agent must never see source (componentSource) or self-approve (approveComponent, C1).
   callers?: readonly Caller[];
-  taintRecords?: (value: unknown) => Provenance[];
-  taintConsumed?: (ctx: RouteCtx, value: unknown, session: string) => Provenance[];
-  // The session the loaded records were consumed INTO — the taint subject — when it is not the
-  // request's context session. A cold resume opens a fresh Session inside the handler and seeds
-  // it with the recap, so the recap's taint must land on that new Session, not the (sessionless)
-  // resume request. Defaults to the context session.
-  taintSubject?: (value: unknown) => string | null;
+  // The per-route memory-out restriction declaration (ADR-0027): which text-bearing records this
+  // read surfaces, so Dispatch (through the Trust module) propagates restriction by record or by id,
+  // and may redirect the restriction subject (a cold resume seeds a fresh Session inside the handler).
+  restriction?: RestrictionDecl;
 };
 
 function route<P>(r: Route<P>): Route<P> {
@@ -178,7 +227,7 @@ function route<P>(r: Route<P>): Route<P> {
 }
 
 // Common param shapes. `session` rides every request that touches session state; it is the
-// taint subject. The Registrar methods that return nothing meaningful are wrapped to a
+// restriction subject. The Registrar methods that return nothing meaningful are wrapped to a
 // uniform `Result<unknown>` so the router stays one shape.
 const ok = <T>(value: T): Result<T> => ({ ok: true, value });
 
@@ -208,9 +257,9 @@ const ItemProposalSchema = z
     { path: ["body", "format"], message: "graderType does not admit this body format" },
   ) satisfies z.ZodType<ItemProposal>;
 
-// taintSession params (the one Dispatch-level, non-Registrar method). The cause is the
-// versioned TaintCause carried into the Journal.
-const TaintParams = z.object({ session: z.string(), cause: TaintCause });
+// restrictSession params (the one Dispatch-level, non-Registrar method). The cause is the
+// versioned RestrictionCause carried into the Journal.
+const RestrictParams = z.object({ session: z.string(), cause: RestrictionCause });
 
 // emitEvent params: one raw UI event into the session's EventDigest (doc 6 §4). Lives at
 // Dispatch, not the Registrar, because it drives the per-session EventDigest and the Digest
@@ -356,27 +405,6 @@ function mountConcepts(
   return [...concepts];
 }
 
-const provenanceOfItems = (value: unknown): Provenance[] =>
-  Array.isArray(value)
-    ? value.map((i) => (i as Item).provenance)
-    : value
-      ? [(value as Item).provenance]
-      : [];
-
-// Provenance of Items named by id, looked up through the Registrar. The Conductor and the
-// resume recap return ids (or counts), not full Items, but the session has loaded the text
-// those ids name; this resolves their birth provenance so taint propagates (finding). Unknown
-// ids resolve to nothing.
-const provenanceOfIds = (reg: Registrar, ids: string[]): Provenance[] =>
-  ids.map((id) => reg.provenanceOf(id)).filter((p): p is Provenance => p !== undefined);
-
-// Provenance of Concepts named by id (placeTrack returns sibling Concept LABELS into the agent
-// context). Concept labels are text-bearing learner memory, so loading them propagates taint by id
-// exactly like provenanceOfIds does for Items — a tainted-origin sibling label taints the placing
-// session (ADR-0020).
-const provenanceOfConceptIds = (reg: Registrar, ids: string[]): Provenance[] =>
-  ids.map((id) => reg.provenanceOfConcept(id)).filter((p): p is Provenance => p !== undefined);
-
 // The CanvasOp a committed Canvas-mutating route delivers to a live renderer (design §1). The op
 // is built from the route's request + result so it carries exactly what the daemon journaled and
 // what the renderer re-drives against its Shell: a `mount` carries the resulting MountState's live
@@ -453,18 +481,20 @@ const ROUTES = {
     params: z.object({ track: z.string(), newSession: z.string() }),
     handle: ({ sessions }, p) => sessions.resume(p.track, p.newSession),
     // A cold resume seeds the fresh Session with a recap composed from due + recent Items
-    // (ADR-0020 names "cold-resume seeds" as a tainting load). The plan carries the recap Item
-    // ids; resolve their provenance so a poisoned Track's recap taints the resuming session.
-    // A warm restore carries only mount handles (no Item text), so it taints nothing here.
-    taintConsumed: ({ reg }, value) => {
-      const plan = value as { mode?: string; recapItems?: string[] };
-      return plan?.mode === "cold" ? provenanceOfIds(reg, plan.recapItems ?? []) : [];
-    },
-    // The resume request carries no session (the cold path opens one inside the handler); the
-    // recap's taint must land on that freshly-opened Session the plan names.
-    taintSubject: (value) => {
-      const plan = value as { mode?: string; session?: string };
-      return plan?.mode === "cold" ? (plan.session ?? null) : null;
+    // (ADR-0027 names "cold-resume seeds" as a restricting load). The plan carries the recap Item
+    // ids; resolve their provenance so a poisoned Track's recap restricts the resuming session.
+    // A warm restore carries only mount handles (no Item text), so it restricts nothing here.
+    restriction: {
+      consumed: ({ reg }, value) => {
+        const plan = value as { mode?: string; recapItems?: string[] };
+        return plan?.mode === "cold" ? provenanceOfIds(reg, plan.recapItems ?? []) : [];
+      },
+      // The resume request carries no session (the cold path opens one inside the handler); the
+      // recap's restriction must land on that freshly-opened Session the plan names.
+      subject: (value) => {
+        const plan = value as { mode?: string; session?: string };
+        return plan?.mode === "cold" ? (plan.session ?? null) : null;
+      },
     },
   }),
   openSession: route({
@@ -579,6 +609,182 @@ const ROUTES = {
     params: z.object({ signal: Signal, session: z.string() }),
     handle: ({ reg }, p) => reg.record(p.signal, p.session),
   }),
+  // Dispatch-level session-machinery routes (audit §4 candidate D). These touch per-session daemon
+  // state the Registrar does not own (the EventDigest, the cost meter, the agent child, the sandbox
+  // precompute, the restrictSession apply), so each reaches it through the `daemon` capability bundle.
+  // They were once a hand-written if-ladder in dispatch() that silently skipped the route machinery
+  // (no callers allowlist, no memory-out seam); as ROUTES entries they go through the one path that
+  // validates params, gates the caller, resolves the session, and journals — and replay (ADR-0010)
+  // exercises a single routing path for every wire method.
+  //
+  // restrictSession marks the session Restricted and journals its cause through the Trust module. The
+  // apply nests as a savepoint inside handle()'s outer transaction (ADR-0027). Both the renderer paste
+  // flow and CLI ingestion reach this over the wire — there is no in-process door.
+  restrictSession: route({
+    params: RestrictParams,
+    handle: ({ trust }, p, _session, req) => {
+      trust.applyRestriction(req, p.session, p.cause);
+      return ok({ restricted: true });
+    },
+  }),
+  // Persisted always-trust, per-source-path (ADR-0027 slice 3). The learner vouches for an outside
+  // source so the NEXT session ingesting the same path opens Trusted instead of Restricted. ALL THREE
+  // are renderer-only (a human act): a malicious file must never be able to mark ITSELF trusted, so the
+  // agent — even with a hand-crafted envelope — can never reach these (gated at Dispatch before the
+  // handler, like component promotion). The default stays RESTRICTED: a path absent from the table is
+  // untrusted. None return text-bearing learner memory (the path is the learner's own decision), so no
+  // restriction declaration — reading the list never propagates restriction.
+  trustSource: route({
+    callers: ["renderer"],
+    params: TrustSourceParams,
+    handle: ({ trust }, p) => {
+      trust.trustSource(p.path);
+      return ok({ trusted: true });
+    },
+  }),
+  isSourceTrusted: route({
+    callers: ["renderer"],
+    params: TrustSourceParams,
+    handle: ({ trust }, p) => ok({ trusted: trust.isSourceTrusted(p.path) }),
+  }),
+  listTrustedSources: route({
+    callers: ["renderer"],
+    params: z.object({}),
+    handle: ({ trust }) => ok({ sources: trust.listTrustedSources() }),
+  }),
+  forgetTrustedSource: route({
+    callers: ["renderer"],
+    params: TrustSourceParams,
+    handle: ({ trust }, p) => ok({ removed: trust.forgetTrustedSource(p.path) }),
+  }),
+  // emitEvent feeds one raw UI event into the session's EventDigest and stages any produced Digest to
+  // the subscriber (the wake economy). An event with no session has nowhere to coalesce — refuse it.
+  emitEvent: route({
+    params: EmitEventParams,
+    handle: ({ daemon }, p, session) => {
+      if (!session)
+        return refuseResult("emitEvent", "an event must name its session in the context");
+      daemon.ingestEvent(session, p.event);
+      return ok({ ingested: true });
+    },
+  }),
+  // setWakePolicy layers per-session wake-policy overrides over the static table (prerequisites §2).
+  // An unknown EventKind fails the SetWakePolicyParams parse upstream — a Refusal, never a silent no-op.
+  setWakePolicy: route({
+    params: SetWakePolicyParams,
+    handle: ({ daemon }, p, session) => {
+      if (!session)
+        return refuseResult("setWakePolicy", "a wake policy override must name its session");
+      daemon.setWakePolicy(session, p.overrides);
+      return ok({ applied: Object.keys(p.overrides).length });
+    },
+  }),
+  // startAgent spawns and tracks the per-session agent child (ADR-0017, design §2). One agent per
+  // session: a second call for a live session is an idempotent no-op. A session-less request has
+  // nothing to attach an agent to; a session never opened in the Registrar is refused too (F-STARTAGENT)
+  // so a stale/mistyped id can't spawn a stray agent. A daemon with no socket path returns spawned:false.
+  startAgent: route({
+    params: StartAgentParams,
+    handle: ({ daemon }, p, session) => {
+      if (!session)
+        return refuseResult("startAgent", "an agent must name its session in the context");
+      if (!daemon.sessionExists(session))
+        return refuseResult(
+          "startAgent",
+          `session ${session} is not open; open it before starting its agent`,
+          [{ method: "openSession", description: "open or learn the session first" }],
+        );
+      return ok(daemon.startAgent(session, p.adapter));
+    },
+  }),
+  // reportUsage folds one turn's measured usage into the session cumulative and returns the running
+  // total (the cost meter). A report with no session has nothing to accumulate onto — refuse it.
+  reportUsage: route({
+    params: UsageReport,
+    handle: ({ daemon }, p, session) => {
+      if (!session) return refuseResult("reportUsage", "a usage report must name its session");
+      return ok(daemon.reportUsage(session, p));
+    },
+  }),
+  // sessionUsage is the read side of the cost meter — the cumulative the status-bar meter shows. A
+  // session-less request reads nothing meaningful — refuse it.
+  sessionUsage: route({
+    params: z.object({}).passthrough(),
+    handle: ({ daemon }, _p, session) => {
+      if (!session) return refuseResult("sessionUsage", "a usage read must name its session");
+      return ok(daemon.sessionUsage(session));
+    },
+  }),
+  // runCode brokers the QuickJS sandbox (a daemon resource, not learner memory). The run was
+  // precomputed BEFORE the transaction (a typed pre-hook; sandbox runs are not transactional) and
+  // carries the session's provenance, so reading it back later propagates restriction (ADR-0020). Its
+  // absence would mean precompute and the route disagree on what runs — a programming bug, surfaced as
+  // an internal error (throw), never a silent re-run.
+  runCode: route({
+    params: RunRequest,
+    handle: ({ daemon }) => {
+      const prerun = daemon.prerun();
+      if (!prerun) throw new Error("runCode: no precomputed run");
+      return ok(prerun);
+    },
+  }),
+  // gradeCodeAttempt: execution-checked grading (roadmap 02 exit criterion 2). The sandbox ran BEFORE
+  // the transaction (precomputeRun); this consumes that result and hands the run to the Grader's
+  // deterministic strategy, which decides correctness by execution (the run-result→correct decision now
+  // lives in grader.ts, not inline here — ADR-0012, audit §4 candidate C). The attempt then records
+  // through the Registrar as an ordinary deterministic `attempted` Signal — zero model involvement, and
+  // nobody bypasses the Registrar. The grade maps Good/Hard/Again in the Grader. The wake fires from
+  // this handler (renderer-caller only).
+  gradeCodeAttempt: route({
+    params: GradeCodeAttemptParams,
+    handle: ({ reg, daemon }, p, session, req) => {
+      if (!session) return refuseResult("gradeCodeAttempt", "a code attempt must name its session");
+      const item = reg.itemState(p.item);
+      if (!item) return refuseResult("gradeCodeAttempt", `no such item ${p.item}`);
+      if (item.body.format !== "code_task") {
+        return refuseResult(
+          "gradeCodeAttempt",
+          `item ${p.item} is not a code task; execution grading applies only to code_task Items`,
+        );
+      }
+      const activity = item.body.activity ?? "fix_this";
+      // The run is guaranteed precomputed for a valid code Item (precomputeRun builds it from the same
+      // body). Its absence means the precompute path and this one disagree on what counts as runnable —
+      // a programming bug, not a learner outcome — so throw an internal error rather than silently
+      // re-deriving a run and masking the divergence.
+      const run = daemon.prerun();
+      if (!run) throw new Error(`gradeCodeAttempt: no precomputed run for code item ${p.item}`);
+      // The Grader's deterministic strategy reads the run by activity (predict_output → stdout match;
+      // fix_this/fill_in_blank → execution-check value) and applies the hint cap. The deterministic
+      // strategy never defers, so the GradeReport is always present; `correct` is reported back to the
+      // renderer alongside the run, recovered from the rung (Again ⇔ wrong).
+      const outcome = grade({
+        graderType: "deterministic",
+        run,
+        activity,
+        response: p.response,
+        hintsUsed: p.hintsUsed,
+      });
+      if (!outcome.graded) throw new Error("gradeCodeAttempt: deterministic grade must not defer");
+      const correct = outcome.report.fsrsGrade !== "again";
+      const signal: Signal = {
+        kind: "attempted",
+        item: p.item,
+        activity: p.activity,
+        response: p.response,
+        outcome: { adapter: "deterministic", correct },
+        hintsUsed: p.hintsUsed,
+        context: p.context,
+      };
+      const recorded = reg.record(signal, session);
+      if (!recorded.ok) return recorded;
+      // Same wake as a prefab quiz: a learner who just finished a code exercise wakes the agent. The
+      // generic record post-block does not run for gradeCodeAttempt (it keys on method === "record"),
+      // so this path fires it directly. Renderer-caller only — the gate lives inside emitAnswerWake.
+      daemon.emitAnswerWake(session, req.caller, signal);
+      return ok({ correct, run });
+    },
+  }),
   mayReveal: route({
     params: z.object({ item: z.string() }),
     handle: ({ reg }, p) => reg.mayReveal(p.item),
@@ -643,22 +849,22 @@ const ROUTES = {
     handle: ({ reg }, p) =>
       ok(reg.mintMisconception(p.track, p.label, p.description, p.session, false)),
   }),
-  // Reads that return text-bearing records carry the memory-out taint seam (ADR-0020):
-  // loading a tainted-origin Item taints the reading session before any tier logic runs.
+  // Reads that return text-bearing records carry the memory-out restriction seam (ADR-0027):
+  // loading an untrusted-origin Item restricts the reading session before any tier logic runs.
   itemState: route({
     params: z.object({ item: z.string() }),
     handle: ({ reg }, p) => ok(reg.itemState(p.item) ?? null),
-    taintRecords: provenanceOfItems,
+    restriction: { records: provenanceOfItems },
   }),
   dueReviews: route({
     params: z.object({ nowMs: z.number().int().nonnegative().optional() }),
     handle: ({ reg }, p) => ok(reg.dueReviews(p.nowMs)),
-    taintRecords: provenanceOfItems,
+    restriction: { records: provenanceOfItems },
   }),
   pendingProposals: route({
     params: z.object({ activityId: z.string() }),
     handle: ({ reg }, p) => ok(reg.pendingProposals(p.activityId)),
-    taintRecords: provenanceOfItems,
+    restriction: { records: provenanceOfItems },
   }),
   mastery: route({
     params: z.object({ concept: z.string(), nowMs: z.number().int().nonnegative().optional() }),
@@ -685,19 +891,22 @@ const ROUTES = {
       });
     },
     // The sibling Concept LABELS this returns are text-bearing learner memory from other Tracks in the
-    // Subject. If any was authored in a tainted session (e.g. a Track taught from an ingested PDF), its
-    // label reaching the agent must taint the placing session (ADR-0020) — resolve provenance by Concept id.
-    taintConsumed: ({ reg }, value) => {
-      const v = value as { siblings?: { concept: string }[] };
-      return provenanceOfConceptIds(
-        reg,
-        (v.siblings ?? []).map((s) => s.concept),
-      );
+    // Subject. If any was authored in a Restricted session (e.g. a Track taught from an ingested PDF),
+    // its label reaching the agent must restrict the placing session (ADR-0027) — resolve provenance
+    // by Concept id.
+    restriction: {
+      consumed: ({ reg }, value) => {
+        const v = value as { siblings?: { concept: string }[] };
+        return provenanceOfConceptIds(
+          reg,
+          (v.siblings ?? []).map((s) => s.concept),
+        );
+      },
     },
   }),
   // The Subjects the learner is studying (id + label) — listed in the frozen snapshot so the tutor can
   // place a fresh Track under an existing Subject, and read by the dashboard. A Subject label carries no
-  // learner-authored material, so no taint seam.
+  // learner-authored material, so no restriction seam.
   subjects: route({
     params: z.object({}),
     handle: ({ reg }) => ok({ subjects: reg.listSubjects() }),
@@ -716,10 +925,11 @@ const ROUTES = {
   }),
   // The open learner-model screen (D-9; v0.4): every Concept in a Track with mastery + decay numbers +
   // prereq ids, painted by `tuitor model`. The request carries no session, so the read itself has no
-  // taint seam. But the screen is NOT purely display-only: selecting a Concept seeds a session focused
-  // on it, which loads that Concept's LABEL into the session — so the SELECT path (resumeConceptLive)
-  // resolves the chosen Concept's provenance (conceptProvenance below) and taints the session if it is
-  // tainted-origin (ADR-0020). `track` is explicit; numbers pinned to nowMs (the injected clock).
+  // restriction seam. But the screen is NOT purely display-only: selecting a Concept seeds a session
+  // focused on it, which loads that Concept's LABEL into the session — so the SELECT path
+  // (resumeConceptLive) resolves the chosen Concept's provenance (conceptProvenance below) and
+  // restricts the session if it is untrusted-origin (ADR-0027). `track` is explicit; numbers pinned to
+  // nowMs (the injected clock).
   conceptGraph: route({
     params: z.object({
       track: z.string(),
@@ -727,16 +937,17 @@ const ROUTES = {
     }),
     handle: ({ reg }, p) => ok({ concepts: reg.conceptGraph(p.track, p.nowMs) }),
   }),
-  // The taint provenance of one Concept by id — what the model-screen SELECT path reads before seeding a
-  // session focused on that Concept: a tainted-origin Concept (minted in an ingested session) taints the
-  // focused session (ADR-0020 memory-out). Ids + a flag only; null when the Concept is unknown.
+  // The provenance of one Concept by id — what the model-screen SELECT path reads before seeding a
+  // session focused on that Concept: an untrusted-origin Concept (minted in an ingested session)
+  // restricts the focused session (ADR-0027 memory-out). Ids + a flag only; null when the Concept is
+  // unknown.
   conceptProvenance: route({
     params: z.object({ concept: z.string() }),
     handle: ({ reg }, p) => ok(reg.provenanceOfConcept(p.concept) ?? null),
   }),
   // The Track's misconception vocabulary for the model screen (plans/11 §5) — label + description, the
   // tags the tutor named. DISPLAY-ONLY, same posture as conceptGraph: descriptions are text, but the
-  // screen never loads them into a session, so no taint seam (mirror subjectOverview).
+  // screen never loads them into a session, so no restriction seam (mirror subjectOverview).
   listMisconceptions: route({
     params: z.object({ track: z.string() }),
     handle: ({ reg }, p) => ok({ misconceptions: reg.listMisconceptions(p.track) }),
@@ -749,8 +960,8 @@ const ROUTES = {
   // derivation and the skip-and-count of code_task/explain_back live in export.ts (presentation),
   // never in the daemon. DISPLAY/EXPORT read, same posture as subjectOverview/conceptGraph: it
   // returns text (prompts, bodies, labels) but is NEVER loaded into an agent session (no session in
-  // the request), so — like those reads — NO taint seam (if it ever fed a session, add a
-  // taintConsumed over the Item + Concept ids).
+  // the request), so — like those reads — NO restriction seam (if it ever fed a session, add a
+  // `restriction.consumed` over the Item + Concept ids).
   exportItems: route({
     params: z.object({ track: z.string().optional() }),
     handle: ({ reg }, p) => ok(reg.exportItems(p.track)),
@@ -778,7 +989,7 @@ const ROUTES = {
   // path (local-first: learner data leaves the machine only as the LLM API call; an export is not
   // that). EXPORT/DISPLAY read, same posture as exportItems: it returns text (topics, labels, prompts)
   // but is NEVER loaded into an agent session (no session in the request), so — like exportItems — NO
-  // taint seam (if it ever fed a session, add a taintConsumed over the Item + Concept ids).
+  // restriction seam (if it ever fed a session, add a `restriction.consumed` over the Item + Concept ids).
   exportState: route({
     params: z.object({ track: z.string().optional() }),
     handle: ({ reg }, p) => ok(reg.exportState(p.track)),
@@ -790,7 +1001,7 @@ const ROUTES = {
   // recentStruggles: an explicit `track` wins (the renderer/CLI screen path), else the context
   // session's Track (the agent path); a sessionless, trackless request yields an empty forecast, never
   // a crash. CONCEPT IDS + NUMBERS only — no label/text — so, exactly like the mastery route, there is
-  // NO taint seam: numbers and ids carry no taint (ADR-0020).
+  // NO restriction seam: numbers and ids carry no restriction (ADR-0027; numbers clean).
   decayForecast: route({
     params: z.object({
       track: z.string().optional(),
@@ -806,25 +1017,27 @@ const ROUTES = {
   // open — the Items in this Track the learner recently got WRONG (again) or only barely right (hard),
   // so it REVISITS instead of re-teaching from zero. Scoped to the session's Track; a sessionless or
   // Review session (no Track) yields an empty list, never a crash. The struggle prompts are
-  // text-bearing learner-memory, so loading them propagates taint by Item id (ADR-0020) exactly like
-  // dueReviews/recentItems — a tainted-origin struggle taints the reading session before it reaches the
-  // tutor's frozen prefix.
+  // text-bearing learner-memory, so loading them propagates restriction by Item id (ADR-0027) exactly
+  // like dueReviews/recentItems — an untrusted-origin struggle restricts the reading session before it
+  // reaches the tutor's frozen prefix.
   recentStruggles: route({
     params: z.object({ session: z.string() }),
     handle: ({ reg }, p) => {
       const track = reg.trackOfSession(p.session);
       return ok({ struggles: track ? reg.recentStruggles(track) : [] });
     },
-    taintConsumed: ({ reg }, value) => {
-      const v = value as { struggles?: { item: string }[] };
-      return provenanceOfIds(
-        reg,
-        (v.struggles ?? []).map((s) => s.item),
-      );
+    restriction: {
+      consumed: ({ reg }, value) => {
+        const v = value as { struggles?: { item: string }[] };
+        return provenanceOfIds(
+          reg,
+          (v.struggles ?? []).map((s) => s.item),
+        );
+      },
     },
   }),
   // Offloading-health metrics (v0.2; roadmap 02 §5, doc 8/D-9). `tuitor stats` reads this. Returns
-  // plain numbers + window metadata; no text-bearing record, so no taint seam. `track` scopes to one
+  // plain numbers + window metadata; no text-bearing record, so no restriction seam. `track` scopes to one
   // Track (null = all); the window is [windowFromMs (null = all time), nowMs (the injected clock)].
   offloadingMetrics: route({
     params: z.object({
@@ -835,15 +1048,15 @@ const ROUTES = {
     handle: ({ reg }, p) =>
       ok(reg.offloadingMetrics(p.nowMs, p.windowFromMs ?? null, p.track ?? null)),
   }),
-  // --- Canvas (doc 6 §2). The single mount door over the Artifact union. The taint check is
-  // a *precondition of mount*, evaluated here before the Canvas ever sees the artifact
-  // (CONTEXT: "Taint is checked at Dispatch, before any Tier logic runs"). v0.3 makes it
-  // RUNG-AWARE (prereqs §4; ADR-0019/0020): in a tainted session, a Generated Component mounts
-  // only if it is blessed (reviewed at bless, only props supplied), or approved AND the renderer's
-  // review-to-unlock cleared it for THIS session (the in-memory approval envelope, ADR-0020 dec 3:
-  // approve every component every time). A fresh quarantined component with neither is Refused with
-  // the review-to-unlock alternative. A clean (untainted) session mounts any kind — quarantined T3
-  // is normal there. Prefabs and Scenes are data, always allowed.
+  // --- Canvas (doc 6 §2). The single mount door over the Artifact union. The mount-gate restriction
+  // check (the Trust module, ADR-0027) is a *precondition of mount*, evaluated here before the Canvas
+  // ever sees the artifact (CONTEXT: "restriction is checked at Dispatch, before any Tier logic
+  // runs"). v0.3 makes it RUNG-AWARE (prereqs §4; ADR-0019/0027): in a Restricted session, a
+  // Generated Component mounts only if it is blessed (reviewed at bless, only props supplied), or
+  // approved AND the renderer's review-to-unlock cleared it for THIS session (the in-memory approval
+  // envelope, ADR-0019 dec 3: approve every component every time). A fresh quarantined component with
+  // neither is Refused with the review-to-unlock alternative. A Trusted session mounts any kind —
+  // quarantined T3 is normal there. Prefabs and Scenes are data, always allowed.
   mount: route({
     params: z.object({
       handle: z.string(),
@@ -861,14 +1074,14 @@ const ROUTES = {
       // before-test gate (a standalone cold quiz does not). Defaults false: the safe shape is gated.
       coupledPretest: z.boolean().default(false),
     }),
-    handle: ({ reg, canvas, library, approvals, pushReviewComponent }, p, session) => {
+    handle: ({ reg, canvas, library, approvals, pushReviewComponent, trust }, p, session) => {
       let artifact = p.artifact;
       // Encode-before-test gate (audit P0-1; pre-v1 audit §2c): a pure-assessment prefab (today `quiz`)
       // mounted against a Concept with NO prior encoding moment this session is premature retrieval, not
       // retrieval practice — Refused with the encode-first / coupled-pretest alternatives, the way
       // mayReveal Refuses a reveal with no prior attempt. A coupled-pretest the agent authored as one
       // unit passes (it carries its own answer-bearing instruction). The gate runs BEFORE the Canvas
-      // ever sees the artifact, like the taint check — pedagogy is a precondition of mount (ADR-0005).
+      // ever sees the artifact, like the restriction check — pedagogy is a precondition of mount (ADR-0005).
       if (
         artifact.kind === "prefab" &&
         GATED_INTERACTIVE_PREFABS.has(artifact.name) &&
@@ -890,63 +1103,19 @@ const ROUTES = {
           );
         }
       }
-      if (artifact.kind === "generated_component" && reg.sessionTainted(session)) {
-        const id = `${artifact.name}@${artifact.version}`;
-        const rung = library.rungOf(id);
-        // blessed/installed mount the STORED reviewed source (C2): the agent-supplied artifact.source is
-        // never trusted in a tainted session — "only props supplied at mount" (ADR-0019). Substituting
-        // the library row's reviewed source means unreviewed code can never mount under a reviewed
-        // name@version, even if the agent tampered the artifact. A blessed/installed rung GUARANTEES a
-        // row (rungOf read it), so a missing row here is a corruption, not a learner outcome — throw a
-        // loud internal error rather than let the agent's source pass through (a silent C2 bypass).
-        if (rung === "blessed" || rung === "installed") {
-          const stored = library.get(id);
-          if (!stored) {
-            throw new Error(
-              `blessed/installed component ${id} has no stored row — cannot substitute the reviewed source`,
-            );
-          }
-          artifact = { ...artifact, source: stored.source };
-        } else {
-          // Not blessed/installed: the only path is the session's in-memory review-to-unlock envelope
-          // (quarantined→approved, session-scoped — ADR-0020 dec 3, never a persisted rung change). The
-          // envelope records the EXACT source the user reviewed; the mount hard-rejects if the agent's
-          // artifact source differs (C2) — an approval unlocks the reviewed source, not the identity.
-          const approvedSource = approvals(session).get(id);
-          if (approvedSource === undefined) {
-            // Surface the review-to-unlock pane to the LEARNER (P1-6): the agent gets this Refusal but has
-            // no approveComponent tool, so push the source to the live renderer where the human reviews it
-            // (y/N → approveComponent). Transient, dropped if no live sink — a headless caller just gets the
-            // Refusal. The mount artifact's own source is the exact text the user reviews and approves (C2).
-            pushReviewComponent(session, artifact.name, artifact.version, artifact.source ?? "");
-            return refuseResult(
-              "mount",
-              "tainted sessions run no unreviewed code (ADR-0019); this Generated Component is not blessed or approved-for-this-session and requires user review before mount",
-              [
-                {
-                  method: "approveComponent",
-                  description: "the user reviews the source to unlock it for this session",
-                },
-                { method: "mount", description: "mount a Scene or blessed component instead" },
-              ],
-            );
-          }
-          if ((artifact.source ?? "") !== approvedSource) {
-            return refuseResult(
-              "mount",
-              `the mount source for ${id} differs from the source the user reviewed and approved; unreviewed code may not mount under an approved identity (ADR-0019)`,
-              [
-                {
-                  method: "approveComponent",
-                  description: "the user re-reviews the changed source to unlock it",
-                },
-              ],
-            );
-          }
-          // Source matches the reviewed one — mount exactly what was approved (defence: not the agent's
-          // current artifact, which may carry an undetected difference normalized away above).
-          artifact = { ...artifact, source: approvedSource };
-        }
+      // The mount-gate restriction check (ADR-0019/0027): in a Restricted session a fresh generated
+      // component mounts only if blessed/installed (reviewed source substituted) or approved-for-this-
+      // session. The whole trust decision lives in the Trust module; here we only consult it and either
+      // mount the verdict's source or return its Refusal.
+      if (artifact.kind === "generated_component" && trust.isRestricted(session)) {
+        const verdict = trust.mayMountRestricted(session, artifact, {
+          library,
+          approvals,
+          pushReviewComponent,
+          refuse: refuseResult,
+        });
+        if (!verdict.ok) return verdict.refusal;
+        artifact = verdict.artifact;
       }
       const mounted = canvas.mount(session, p.handle, artifact, p.placement);
       // Record the encoding event AFTER a successful mount of an encoding artifact — a Scene (any kind),
@@ -1020,7 +1189,7 @@ const ROUTES = {
   }),
   // libraryOverview (M4; v0.3 prereqs §5): the reuse metric the library MUST surface before it ships.
   // One row per stored component with its rung + usage/crash counters + bless stamp; `tuitor library`
-  // renders it (the reuse metric = usage_count over sessions-since-bless). Plain numbers, no taint (ids
+  // renders it (the reuse metric = usage_count over sessions-since-bless). Plain numbers, no restriction (ids
   // and counts carry none). Any caller may read it — it is a dashboard, like offloadingMetrics.
   libraryOverview: route({
     params: z.object({}),
@@ -1035,7 +1204,7 @@ const ROUTES = {
     // RENDERER-ONLY (C1/M1; ADR-0019/0020): this IS the human review-to-unlock. The agent has no
     // approveComponent tool, and even a hand-crafted agent envelope is Refused here — only the
     // renderer's review pane, after the user read the source, may add a component to the session's
-    // approval envelope. Without this, a tainted session's agent could self-approve its own fresh
+    // approval envelope. Without this, a Restricted session's agent could self-approve its own fresh
     // quarantined component and mount unreviewed code under the trust ladder.
     callers: ["renderer"],
     // `source` is the EXACT source the renderer's review pane showed the user (C2). It is recorded
@@ -1063,8 +1232,8 @@ const ROUTES = {
   // climbs the ladder, ADR-0014). The manifest is data parsed without executing the module (ADR-0007),
   // validated by the params schema. A re-author of the same name@version is Refused (bump the version)
   // so a generated component never silently clobbers a row a human may have reviewed. The stored
-  // component carries the SESSION's taint provenance (ADR-0020). The agent then mounts it by id; the
-  // rung-aware mount check (clean session → quarantined mounts; tainted → needs review) gates it.
+  // component carries the SESSION's birth provenance (ADR-0027). The agent then mounts it by id; the
+  // rung-aware mount check (Trusted session → quarantined mounts; Restricted → needs review) gates it.
   generateComponent: route({
     params: z.object({ source: z.string(), manifest: Manifest }),
     handle: ({ reg, library }, p, session) => {
@@ -1116,7 +1285,7 @@ const ROUTES = {
         source: p.source,
         manifest: p.manifest,
         birthSession: session,
-        tainted: reg.sessionTainted(session),
+        tainted: reg.sessionRestricted(session),
       });
       return ok({ id: stored.id, name: stored.name, version: stored.version, rung: stored.rung });
     },
@@ -1251,9 +1420,11 @@ const ROUTES = {
   startReview: route({
     params: z.object({}),
     handle: ({ conductor }, _p, session) => conductor.startReview(session),
-    // ADR-0020 names "review judging" as a tainting load. startReview returns only a count, but
-    // the session has consumed the full due queue the Conductor armed — taint from its Items.
-    taintConsumed: ({ conductor }, _value, session) => conductor.queueProvenance(session),
+    // ADR-0027 names "review judging" as a restricting load. startReview returns only a count, but
+    // the session has consumed the full due queue the Conductor armed — restrict from its Items.
+    restriction: {
+      consumed: ({ conductor }, _value, session) => conductor.queueProvenance(session),
+    },
   }),
   // The cold-resume recap quiz (ADR-0013): the same review driver, seeded from the recap queue
   // (due + recent) instead of the full due queue. `next`/`submit`/`finish` drive it identically.
@@ -1268,18 +1439,22 @@ const ROUTES = {
         session,
         conductor.recapQueue(p.want, reg.trackOfSession(session) ?? undefined),
       ),
-    // The cold-resume recap seeds the session with text-bearing Items (ADR-0020). Taint from
+    // The cold-resume recap seeds the session with text-bearing Items (ADR-0027). Restrict from
     // the armed recap queue, not the count startReview returns.
-    taintConsumed: ({ conductor }, _value, session) => conductor.queueProvenance(session),
+    restriction: {
+      consumed: ({ conductor }, _value, session) => conductor.queueProvenance(session),
+    },
   }),
   reviewNext: route({
     params: z.object({}),
     handle: ({ conductor }, _p, session) => conductor.next(session),
     // next() mounts an Item's stored artifact and returns its prompt text — a memory-out load
-    // for a tainted-born Item (ADR-0020). Taint from the Item just served.
-    taintConsumed: ({ reg }, value) => {
-      const step = value as { done?: boolean; item?: string };
-      return step?.done === false && step.item ? provenanceOfIds(reg, [step.item]) : [];
+    // for an untrusted-born Item (ADR-0027). Restrict from the Item just served.
+    restriction: {
+      consumed: ({ reg }, value) => {
+        const step = value as { done?: boolean; item?: string };
+        return step?.done === false && step.item ? provenanceOfIds(reg, [step.item]) : [];
+      },
     },
   }),
   reviewSubmit: route({
@@ -1290,10 +1465,12 @@ const ROUTES = {
     params: z.object({}),
     handle: ({ conductor }, _p, session) => conductor.finish(session),
     // The exit ticket names the Items reviewed this sitting (text the session surfaces at
-    // close). Resolve their provenance so a tainted-origin Item taints the closing session.
-    taintConsumed: ({ reg }, value) => {
-      const ticket = value as { items?: string[] };
-      return provenanceOfIds(reg, ticket?.items ?? []);
+    // close). Resolve their provenance so an untrusted-origin Item restricts the closing session.
+    restriction: {
+      consumed: ({ reg }, value) => {
+        const ticket = value as { items?: string[] };
+        return provenanceOfIds(reg, ticket?.items ?? []);
+      },
     },
   }),
   // Close a lesson Session with its exit ticket (roadmap 01): the Conductor composes the ticket
@@ -1303,11 +1480,13 @@ const ROUTES = {
     params: z.object({}),
     handle: ({ conductor }, _p, session) => conductor.closeSessionWithTicket(session),
     // The lesson-close exit ticket names the Items newly ratified this sitting. They were born
-    // in this session, so a clean session stays clean; but a tainted-origin Item carried in via
-    // an edit would taint here too — resolve their provenance for completeness (ADR-0020).
-    taintConsumed: ({ reg }, value) => {
-      const ticket = value as { items?: string[] };
-      return provenanceOfIds(reg, ticket?.items ?? []);
+    // in this session, so a Trusted session stays Trusted; but an untrusted-origin Item carried in
+    // via an edit would restrict here too — resolve their provenance for completeness (ADR-0027).
+    restriction: {
+      consumed: ({ reg }, value) => {
+        const ticket = value as { items?: string[] };
+        return provenanceOfIds(reg, ticket?.items ?? []);
+      },
     },
   }),
   // --- Judge (v0.2; prerequisites §3, plans/08). The daemon-side judge drains the Conductor's
@@ -1343,16 +1522,18 @@ const ROUTES = {
   }),
   // The renderer's read of THIS session's pending judge-deferred rows (finding: scoped to the caller's
   // session — a deferred explain-back belongs to the learner who attempted it, so a clean lesson never
-  // surfaces or is tainted by an unrelated session's card; the judge's global drain is judgeNext). Every
-  // row is text-bearing: the learner's `response` is born in the row's session (and the judge's `notes`,
-  // when present, share it), so a row born tainted re-taints its own reading session from the moment it
-  // is enqueued — before any judge runs (ADR-0020). The taint is driven from the rows' own
-  // tainted+session_id columns, not the notes (null pre-defer), so a reader of its own born-tainted-but-
-  // unjudged row is tainted too.
+  // surfaces or is restricted by an unrelated session's card; the judge's global drain is judgeNext).
+  // Every row is text-bearing: the learner's `response` is born in the row's session (and the judge's
+  // `notes`, when present, share it), so a row born from an untrusted source re-restricts its own
+  // reading session from the moment it is enqueued — before any judge runs (ADR-0027). The restriction
+  // is driven from the rows' own tainted+session_id columns, not the notes (null pre-defer), so a
+  // reader of its own born-untrusted-but-unjudged row is restricted too.
   judgeDeferred: route({
     params: z.object({}),
     handle: ({ conductor }, _p, session) => ok(conductor.judgeDeferred(session)),
-    taintConsumed: ({ conductor }, _value, session) => conductor.deferredProvenance(session),
+    restriction: {
+      consumed: ({ conductor }, _value, session) => conductor.deferredProvenance(session),
+    },
   }),
 } as const;
 
@@ -1374,6 +1555,9 @@ export class Dispatch {
   private readonly sessions: Sessions;
   private readonly library: ComponentLibrary;
   readonly journal: Journal;
+  // The Trust module (ADR-0027): the single home for session restriction — provenance resolution,
+  // memory-out propagation, the restrictSession apply, and the mount-gate restriction check.
+  private readonly trust: Trust;
   private now = 0;
   // The injected randomness source for the in-flight call (ADR-0010): the run_code sandbox seeds
   // its deterministic Date/Math.random from this, so a recorded run replays byte-identically.
@@ -1422,10 +1606,10 @@ export class Dispatch {
   // door. startJudge spawns it once (idempotent) when a judge is configured; stopAllAgents KILLs it at
   // shutdown. In-memory like the agent handles: a respawned daemon re-spawns it on the next startJudge.
   private judge: AgentHandle | undefined;
-  // Session-scoped, IN-MEMORY component approval envelopes (ADR-0020 decision 3: NO approved-hash
+  // Session-scoped, IN-MEMORY component approval envelopes (ADR-0019 decision 3: NO approved-hash
   // persistence). Each entry maps the `name@version` ids the renderer's review-to-unlock cleared for
   // that session to the EXACT reviewed source the user saw (C2); the rung-aware mount check reads it so
-  // an approved component mounts in a tainted session only after a per-session review AND only with the
+  // an approved component mounts in a Restricted session only after a per-session review AND only with the
   // reviewed source. Never written to the DB — approve every component every time. Dropped at session
   // close, like the EventDigest/usage maps.
   private readonly componentApprovals = new Map<string, Map<string, string>>();
@@ -1467,11 +1651,32 @@ export class Dispatch {
     // search stands in — no embedding egress regardless, population deferred, local-first).
     this.library = new ComponentLibrary(db, () => this.now, loadVec(db));
     this.journal = new Journal(db);
+    // The Trust module owns session restriction over the same DB + Registrar + Journal + injected
+    // clock — the apply nests as a savepoint inside handle()'s outer transaction (ADR-0027 atomicity).
+    // The onRestricted hook stages the plain-English RESTRICTED notice (ADR-0027 slice 3): fired once
+    // per session on the first Trusted→Restricted transition, it STAGES a transient `notice` push so
+    // the learner sees in-frame why custom widgets paused. Staged (not pushed inline) so a rolled-back
+    // restriction delivers nothing, like every other push (F-COMMIT).
+    this.trust = new Trust(
+      db,
+      this.reg,
+      this.journal,
+      () => this.now,
+      (session, cause) => {
+        this.pendingPushes.push(() =>
+          this.canvasSinks.get(session)?.({
+            type: "notice",
+            level: "info",
+            text: restrictionNotice(cause),
+          }),
+        );
+      },
+    );
   }
 
   // The session's in-memory component-approval map (id → reviewed source), created lazily. The
   // rung-aware mount check and the approveComponent route both read it through here; never persisted
-  // (ADR-0020 decision 3).
+  // (ADR-0019 decision 3).
   private approvalsFor(session: string): Map<string, string> {
     let map = this.componentApprovals.get(session);
     if (!map) {
@@ -1522,6 +1727,23 @@ export class Dispatch {
           });
       }
     }
+    // Late-attach catch-up for the RESTRICTED notice (ADR-0027 slice 3). On an ingestion entry the
+    // session is restricted in runLearn BEFORE the renderer subscribes, so the one-shot notice staged
+    // by onRestricted flushed with no sink and was dropped. Re-emit it here so a renderer attaching to
+    // an already-Restricted session still sees why. Transient like every notice; origin reconstructed
+    // from the stored source path (an ingested file always has one; memory-out/paste do not).
+    if (this.reg.sessionRestricted(session)) {
+      const sourcePath = this.reg.restrictionSourcePath(session);
+      sink({
+        type: "notice",
+        level: "info",
+        text: restrictionNotice({
+          origin: sourcePath ? "ingestion" : "memory_out",
+          detail: sourcePath ?? "",
+          ...(sourcePath ? { sourcePath } : {}),
+        }),
+      });
+    }
     return () => {
       if (this.canvasSinks.get(session) === sink) this.canvasSinks.delete(session);
     };
@@ -1533,7 +1755,7 @@ export class Dispatch {
   //
   // Atomicity (roadmap storage; CONTEXT line 162: "records it in one transaction"): the state
   // mutation and the journal row that records it commit or roll back together. They share one
-  // SQLite DB, so the handler's own `db.transaction` (record/ratify/taint) nests as a savepoint
+  // SQLite DB, so the handler's own `db.transaction` (record/ratify/restrict) nests as a savepoint
   // inside this outer transaction — a journal append failure rolls the committed state change
   // back rather than leaving it durable but unjournaled (which would break verification replay,
   // ADR-0010). A journal failure also never throws out of `handle` into the socket callback: it
@@ -1635,125 +1857,12 @@ export class Dispatch {
     if (!KNOWN_CALLERS.has(req.caller)) {
       return refusalResponse(req, "unknown caller", `caller ${req.caller} is not recognized`);
     }
-    // taintSession is the one method that lives at Dispatch, not the Registrar: it sets the
-    // session flag and journals its cause. Routable over the wire here; also exposed as the
-    // typed `taintSession` method for the in-process paste flow (the renderer's paste-taint guard).
-    if (req.method === "taintSession") {
-      const tp = TaintParams.safeParse(req.params);
-      if (!tp.success)
-        return refusalResponse(req, "taintSession", `malformed params: ${tp.error.message}`);
-      this.applyTaint(req, tp.data.session, tp.data.cause);
-      return okResponse(req, { tainted: true });
-    }
-    // emitEvent also lives at Dispatch, not the Registrar: it feeds the per-session
-    // EventDigest and pushes any produced Digests to the subscriber. An event with no session
-    // has nowhere to coalesce — refuse it rather than silently drop.
-    if (req.method === "emitEvent") {
-      const ep = EmitEventParams.safeParse(req.params);
-      if (!ep.success)
-        return refusalResponse(req, "emitEvent", `malformed params: ${ep.error.message}`);
-      const session = sessionOf(req);
-      if (session === null)
-        return refusalResponse(req, "emitEvent", "an event must name its session in the context");
-      this.ingestEvent(session, ep.data.event);
-      return okResponse(req, { ingested: true });
-    }
-    // setWakePolicy lives at Dispatch, not the Registrar: it tunes the session's EventDigest
-    // (daemon-instance state, not learner memory) with per-session overrides over the static wake
-    // table (prerequisites §2). An unknown EventKind in the override map fails the params parse —
-    // a Refusal, never a silent no-op. Session-scoped; cleared at session end.
-    if (req.method === "setWakePolicy") {
-      const wp = SetWakePolicyParams.safeParse(req.params);
-      if (!wp.success)
-        return refusalResponse(req, "setWakePolicy", `malformed params: ${wp.error.message}`);
-      const session = sessionOf(req);
-      if (session === null)
-        return refusalResponse(
-          req,
-          "setWakePolicy",
-          "a wake policy override must name its session",
-        );
-      this.setWakePolicy(session, wp.data.overrides);
-      return okResponse(req, { applied: Object.keys(wp.data.overrides).length });
-    }
-    // startAgent lives at Dispatch, not the Registrar (ADR-0017, design §2): it spawns and tracks
-    // the per-session agent CHILD — daemon-instance lifecycle, not learner memory. One agent per
-    // session: a second call for a live session is an idempotent no-op (the design's rule), so the
-    // CLI can call it freely on resume. A session-less request has nothing to attach an agent to —
-    // refuse it. A session never opened in the Registrar is refused too (F-STARTAGENT), so a stale or
-    // mistyped id can't spawn a stray agent against a non-session. A daemon stood up with no socket
-    // path (an in-memory test Dispatch) cannot spawn — refuse rather than spawn against a missing
-    // socket. Journaled automatically; the spawned pi agent is not part of replay (like judge/mcp).
-    if (req.method === "startAgent") {
-      const sp = StartAgentParams.safeParse(req.params);
-      if (!sp.success)
-        return refusalResponse(req, "startAgent", `malformed params: ${sp.error.message}`);
-      const session = sessionOf(req);
-      if (session === null)
-        return refusalResponse(req, "startAgent", "an agent must name its session in the context");
-      if (!this.reg.sessionExists(session))
-        return refusalResponse(
-          req,
-          "startAgent",
-          `session ${session} is not open; open it before starting its agent`,
-          [{ method: "openSession", description: "open or learn the session first" }],
-        );
-      return okResponse(req, this.startAgent(session, sp.data.adapter));
-    }
-    // reportUsage lives at Dispatch, not the Registrar: the cost meter is daemon-instance state, not
-    // learner memory (prerequisites "cost meter"). The agent reports each turn's measured token/cost
-    // usage; Dispatch folds it into the session cumulative and returns the running total, which the
-    // status bar shows. Journaled automatically (a dispatch call), so the cumulative is recomputable
-    // from the journal. A report with no session has nothing to accumulate onto — refuse it.
-    if (req.method === "reportUsage") {
-      const up = UsageReport.safeParse(req.params);
-      if (!up.success)
-        return refusalResponse(req, "reportUsage", `malformed params: ${up.error.message}`);
-      const session = sessionOf(req);
-      if (session === null)
-        return refusalResponse(req, "reportUsage", "a usage report must name its session");
-      return okResponse(req, this.reportUsage(session, up.data));
-    }
-    // sessionUsage: the read side of the cost meter, the session cumulative for the status-bar meter.
-    // Daemon-instance state like reportUsage, so it is special-cased here, not a Registrar route. A
-    // sessionless request reads nothing meaningful — refuse it.
-    if (req.method === "sessionUsage") {
-      const session = sessionOf(req);
-      if (session === null)
-        return refusalResponse(req, "sessionUsage", "a usage read must name its session");
-      return okResponse(req, this.sessionUsage(session));
-    }
-    // runCode lives at Dispatch, not the Registrar: it brokers the QuickJS sandbox (a daemon
-    // resource, not learner memory). The run is deterministic under the injected seed, so a
-    // recorded run replays byte-identically. The result carries the calling session's provenance —
-    // run output is a text-bearing record (ADR-0020): a tainted session's run is marked, so reading
-    // it back out later propagates taint. A guest fault or limit hit is a structured RunResult
-    // ({ok:false}), never a Dispatch error — the degradation ladder lands on text.
-    if (req.method === "runCode") {
-      const rp = RunRequest.safeParse(req.params);
-      if (!rp.success)
-        return refusalResponse(req, "runCode", `malformed params: ${rp.error.message}`);
-      // The run was precomputed before the transaction (sandbox runs are not transactional);
-      // precomputeRun always produces it for a valid-params runCode call, so consume it. Its absence
-      // would mean precompute and dispatch disagree on what runs — a programming bug, surfaced as an
-      // internal error, never a silent re-run.
-      if (!this.prerun) throw new Error("runCode: no precomputed run");
-      return okResponse(req, this.prerun);
-    }
-    // gradeCodeAttempt: execution-checked grading (roadmap 02 exit criterion 2). The sandbox run
-    // decides correctness, then the result rides the ordinary `attempted` Signal through the
-    // Registrar — zero model involvement, and nobody bypasses the Registrar. The run happens BEFORE
-    // the Registrar's record transaction (sandbox runs are not transactional; the result is passed
-    // in), and is deterministic so verification replay re-runs it byte-identically.
-    if (req.method === "gradeCodeAttempt") {
-      const gp = GradeCodeAttemptParams.safeParse(req.params);
-      if (!gp.success)
-        return refusalResponse(req, "gradeCodeAttempt", `malformed params: ${gp.error.message}`);
-      const session = sessionOf(req);
-      if (session === null)
-        return refusalResponse(req, "gradeCodeAttempt", "a code attempt must name its session");
-      return this.gradeCodeAttempt(req, gp.data, session, this.prerun);
-    }
+    // Every wire method (save the three transient agent* side channels intercepted in handle() before
+    // the transaction) is now ONE ROUTES entry (audit §4 candidate D) — the once-special-cased
+    // session-machinery methods (restrictSession/emitEvent/setWakePolicy/startAgent/reportUsage/
+    // sessionUsage/runCode/gradeCodeAttempt) fold in, reaching the daemon-instance services they need
+    // through the `daemon` capability bundle. The sandbox precompute for runCode/gradeCodeAttempt is a
+    // typed pre-hook (precomputeRun, run before the transaction); the route just consumes its result.
     const r = ROUTES[req.method as Method] as Route<unknown> | undefined;
     if (!r) {
       return refusalResponse(req, req.method, `unknown method ${req.method}`, [
@@ -1777,9 +1886,9 @@ export class Dispatch {
     }
 
     const session = sessionOf(req);
-    // Memory-out taint propagation (ADR-0020): a read returning a tainted-origin record
-    // taints the reading session before the result is handed back. Numbers carry no taint;
-    // only text-bearing records (Items) expose provenance, so only their routes propagate.
+    // (Memory-out restriction propagation runs post-success, below, through the Trust module —
+    // ADR-0027. A read returning an untrusted-origin record restricts the reading session before the
+    // result is handed back; numbers carry no provenance, so only text-bearing routes propagate.)
     //
     // A handler may throw two distinct kinds of failure, and they must not be conflated. A
     // ZodError is malformed inner content (e.g. Registrar's ItemSchema.parse on a stored
@@ -1800,13 +1909,25 @@ export class Dispatch {
           conductor: this.conductor,
           sessions: this.sessions,
           library: this.library,
+          daemon: {
+            prerun: () => this.prerun,
+            ingestEvent: (s, event) => this.ingestEvent(s, event),
+            setWakePolicy: (s, overrides) => this.setWakePolicy(s, overrides),
+            sessionExists: (s) => this.reg.sessionExists(s),
+            startAgent: (s, adapter) => this.startAgent(s, adapter),
+            reportUsage: (s, report) => this.reportUsage(s, report),
+            sessionUsage: (s) => this.sessionUsage(s),
+            emitAnswerWake: (s, caller, signal) => this.emitAnswerWake(s, caller, signal),
+          },
           approvals: (s) => this.approvalsFor(s),
           admissionDriver: this.opts.admissionDriver,
-          pushReviewComponent: (s, name, version, source) =>
-            this.pushReviewComponent(s, name, version, source),
+          pushReviewComponent: (s, name, version, source, trustPath) =>
+            this.pushReviewComponent(s, name, version, source, trustPath),
+          trust: this.trust,
         },
         p.data,
         session ?? "",
+        req,
       );
     } catch (e) {
       if (e instanceof z.ZodError) {
@@ -1825,7 +1946,7 @@ export class Dispatch {
     if (result.ok && req.method === "closeSession" && session) {
       this.digesters.delete(session);
       this.usage.delete(session);
-      // The session's component approvals are ephemeral, in-memory, session-scoped (ADR-0020): drop
+      // The session's component approvals are ephemeral, in-memory, session-scoped (ADR-0019): drop
       // them so the next session must review every component again (approve every time).
       this.componentApprovals.delete(session);
       // The session is over: KILL its agent child (ADR-0017). A clean stop is final — the
@@ -1833,34 +1954,13 @@ export class Dispatch {
       this.stopAgent(session);
     }
     if (result.ok) {
-      const ctx = {
-        reg: this.reg,
-        canvas: this.canvas,
-        conductor: this.conductor,
-        sessions: this.sessions,
-        library: this.library,
-        approvals: (s: string) => this.approvalsFor(s),
-        pushReviewComponent: (s: string, name: string, version: string, source: string) =>
-          this.pushReviewComponent(s, name, version, source),
-      };
-      // The taint subject is the session the records were loaded into: the context session for
-      // most routes, but a route may redirect it (cold resume seeds a fresh Session inside the
-      // handler — the recap's taint lands on that new Session, not the sessionless request).
-      const subject = r.taintSubject ? r.taintSubject(result.value) : session;
-      if (subject) {
-        const provenance = [
-          ...(r.taintRecords ? r.taintRecords(result.value) : []),
-          ...(r.taintConsumed ? r.taintConsumed(ctx, result.value, subject) : []),
-        ];
-        const tainting = provenance.filter((pr) => pr?.tainted);
-        if (tainting.length > 0) {
-          this.applyTaint(req, subject, {
-            origin: "memory_out",
-            detail: `${req.method} loaded ${tainting.length} tainted-origin record(s)`,
-            records: [...new Set(tainting.map((pr) => pr.sessionId))],
-          });
-        }
-      }
+      // Memory-out restriction propagation (ADR-0027): the whole invariant — resolve the route's
+      // declared provenance, filter to untrusted origins, restrict the subject session — lives in the
+      // Trust module's propagate(). One call, so deleting trust.ts breaks propagation in exactly this
+      // one place (the deletion test). The subject defaults to the context session; a route may
+      // redirect it (a cold resume seeds a fresh Session inside the handler).
+      const restrictCtx: RestrictionCtx = { reg: this.reg, conductor: this.conductor };
+      this.trust.propagate(req, r.restriction, restrictCtx, result.value, session);
       // Canvas-push (design §1): an authoritative Canvas-mutating route that committed delivers the
       // matching CanvasOp to the session's canvas subscriber. Only route RESULTS push — a renderer
       // `step_advanced` event echo flows through emitEvent (the wake economy), never here, so a gate
@@ -1887,56 +1987,8 @@ export class Dispatch {
       : { ...okResponse(req, null), result: { outcome: "refusal", refusal: result.refusal } };
   }
 
-  // Explicit taint: the renderer's paste-taint guard drives this on a confirmed large paste
-  // (ingestion tools are v0.4); it marks a session tainted with a journaled cause. Sticky
-  // and idempotent (ADR-0020): tainting an already-tainted session preserves the original
-  // cause — the first cause is the one the review UI shows.
-  taintSession(session: string, cause: TaintCause, context: DispatchContext): void {
-    this.now = context.nowMs;
-    const req: DispatchRequest = {
-      protocolVersion: PROTOCOL_VERSION,
-      callId: `taint:${session}:${context.nowMs}`,
-      caller: "renderer",
-      method: "taintSession",
-      params: { session, cause },
-      context,
-    };
-    this.applyTaint(req, session, cause);
-  }
-
-  // Sticky-with-provenance core: set the flag if unset, and journal the cause exactly once.
-  // Re-tainting is a no-op that preserves the original cause (idempotent).
-  //
-  // Atomicity (ADR-0020: taint is sticky, journaled with provenance): the flag write and the
-  // cause-journal commit or roll back together. A session must never end up tainted with no
-  // journaled cause — applyTaint is idempotent (early-returns once set), so a lost cause could
-  // never be backfilled, and the review UI would show a tainted session it cannot explain. The
-  // pair rides one transaction; when applyTaint runs inside handle()'s outer transaction (the
-  // memory-out propagation path) it nests as a savepoint, so the whole call still commits or
-  // rolls back as one unit.
-  private applyTaint(req: DispatchRequest, session: string, cause: TaintCause): void {
-    if (this.reg.sessionTainted(session)) return;
-    const taintReq: DispatchRequest = {
-      protocolVersion: PROTOCOL_VERSION,
-      callId: `${req.callId}:taint`,
-      caller: req.caller,
-      method: "taintSession",
-      params: { session, cause },
-      context: req.context,
-    };
-    this.db.transaction(() => {
-      this.reg.taintSession(session);
-      this.journal.append({
-        session,
-        recordedMs: req.context.nowMs,
-        request: taintReq,
-        response: okResponse(taintReq, { tainted: true, cause }),
-      });
-    })();
-  }
-
-  sessionTainted(session: string): boolean {
-    return this.reg.sessionTainted(session);
+  sessionRestricted(session: string): boolean {
+    return this.trust.isRestricted(session);
   }
 
   // Precompute the sandbox run for a sandbox-brokered method BEFORE the DB transaction opens, so the
@@ -1957,7 +2009,7 @@ export class Dispatch {
       if (item?.body.format !== "code_task") return undefined;
       const built = buildCodeRun(item.body, gp.data.response, {
         sessionId: session,
-        tainted: this.reg.sessionTainted(session),
+        tainted: this.reg.sessionRestricted(session),
       });
       return this.sandbox.run({ ...built, seed: this.seed });
     }
@@ -1972,24 +2024,11 @@ export class Dispatch {
   private runCode(source: string, language: "js" | "ts", session: string | null): RunResult {
     const provenance: Provenance = {
       sessionId: session ?? "",
-      tainted: session ? this.reg.sessionTainted(session) : false,
+      tainted: session ? this.reg.sessionRestricted(session) : false,
     };
     return this.sandbox.run({ source, language, seed: this.seed, provenance });
   }
 
-  // Execution-checked grading (roadmap 02 exit criterion 2; plans/08 deterministic run-result
-  // mode). The sandbox ran BEFORE the transaction (precomputeRun); this consumes that result,
-  // decides correctness by execution, then records the attempt through the Registrar as an ordinary
-  // deterministic `attempted` Signal — the grade maps Good (correct, no hints) / Hard (correct,
-  // hints) / Again (wrong) in the Registrar, never here (gradeFromOutcome). For predict_output the
-  // learner's `response` is their predicted stdout, compared against the actual run of the read-only
-  // `starter`. For fix_this / fill_in_blank the `response` is the learner's edited source; the run
-  // Wake the agent on a learner's just-made answer (the quiz_answered wake economy). Every interactive
-  // grading surface routes here so the agent learns of the answer the same way regardless of path: a
-  // deterministic attempt (MCQ, code task) carries its own correctness; a self-asserted self-grade
-  // (flashcard, short-answer) maps good|easy → correct and again|hard → struggled; a judged attempt
-  // defers correctness (it rides grade-on-reconnect), so it emits nothing. Renderer-caller only — the
-  // agent's OWN records never wake it. The event coalesces per the wake policy and flushes post-commit.
   // Push the review-to-unlock TRIGGER to the session's live canvas sink (P1-6; ADR-0019/0020). Mirrors
   // the give-up `notice` push: a TRANSIENT delivery straight to the sink (not via canvasOpFor, never
   // stored in this.canvas), so it never journals and never replays into a re-attaching renderer's
@@ -2002,10 +2041,27 @@ export class Dispatch {
     name: string,
     version: string,
     source: string,
+    trustPath: string | null,
   ): void {
-    this.canvasSinks.get(session)?.({ type: "review_component", name, version, source });
+    // Carry the restriction source path (when an ingest set one) so the pane can offer "approve &
+    // always trust this source" (ADR-0027 slice 4). Omit the field entirely when there is none — a
+    // paste/memory_out restriction has no single path to vouch for, so the pane offers only the
+    // session-scoped approve.
+    this.canvasSinks.get(session)?.({
+      type: "review_component",
+      name,
+      version,
+      source,
+      ...(trustPath ? { trustPath } : {}),
+    });
   }
 
+  // Wake the agent on a learner's just-made answer (the quiz_answered wake economy). Every interactive
+  // grading surface routes here so the agent learns of the answer the same way regardless of path: a
+  // deterministic attempt (MCQ, code task) carries its own correctness; a self-asserted self-grade
+  // (flashcard, short-answer) maps good|easy → correct and again|hard → struggled; a judged attempt
+  // defers correctness (it rides grade-on-reconnect), so it emits nothing. Renderer-caller only — the
+  // agent's OWN records never wake it. The event coalesces per the wake policy and flushes post-commit.
   private emitAnswerWake(session: string, caller: string, signal: Signal): void {
     if (caller !== "renderer" || signal.kind !== "attempted") return;
     const o = signal.outcome;
@@ -2020,69 +2076,6 @@ export class Dispatch {
       item: signal.item,
       correct,
     });
-  }
-
-  // evaluated the body's `executionCheck` as its FINAL value (with Boolean captured before the
-  // learner code, so a shadowed global cannot forge it), and the attempt is correct iff that value
-  // is "true". A non-code Item refuses. The run result rides back so the renderer can show the
-  // actual output beside the verdict.
-  private gradeCodeAttempt(
-    req: DispatchRequest,
-    p: {
-      item: string;
-      activity: string;
-      response: string;
-      hintsUsed: number;
-      context: AttemptContext;
-    },
-    session: string,
-    prerun: RunResult | undefined,
-  ): DispatchResponse {
-    const item = this.reg.itemState(p.item);
-    if (!item) return refusalResponse(req, "gradeCodeAttempt", `no such item ${p.item}`);
-    if (item.body.format !== "code_task") {
-      return refusalResponse(
-        req,
-        "gradeCodeAttempt",
-        `item ${p.item} is not a code task; execution grading applies only to code_task Items`,
-      );
-    }
-    const activity = item.body.activity ?? "fix_this";
-    // The run is guaranteed precomputed for a valid code Item (precomputeRun builds it from the same
-    // body). Its absence means the precompute path and this one disagree on what counts as runnable —
-    // a programming bug, not a learner outcome — so throw an internal error rather than silently
-    // re-deriving a run and masking the divergence.
-    if (!prerun) throw new Error(`gradeCodeAttempt: no precomputed run for code item ${p.item}`);
-    const run = prerun;
-    // predict_output: the learner's predicted stdout matches the actual stdout (trimmed — a trailing
-    // newline is not a wrong answer). fix_this / fill_in_blank: the execution-check's final VALUE is
-    // "true" (read off run.value, never stdout, so a console.log line cannot forge the verdict). A
-    // run error grades wrong rather than throwing (honest degradation — a broken exercise is not a
-    // pass).
-    const correct =
-      activity === "predict_output"
-        ? run.ok && run.output.trim() === p.response.trim()
-        : run.ok && run.value === "true";
-
-    const signal: Signal = {
-      kind: "attempted",
-      item: p.item,
-      activity: p.activity,
-      response: p.response,
-      outcome: { adapter: "deterministic", correct },
-      hintsUsed: p.hintsUsed,
-      context: p.context,
-    };
-    const recorded = this.reg.record(signal, session);
-    if (!recorded.ok)
-      return {
-        ...okResponse(req, null),
-        result: { outcome: "refusal", refusal: recorded.refusal },
-      };
-    // Same wake as a prefab quiz: a learner who just finished a code exercise wakes the agent
-    // (the generic record post-block this path returns before never runs for gradeCodeAttempt).
-    this.emitAnswerWake(session, req.caller, signal);
-    return okResponse(req, { correct, run });
   }
 
   // Tear down the sandbox worker (daemon shutdown). Idempotent.
@@ -2397,9 +2390,9 @@ export class Dispatch {
   }
 }
 
-// The calling session, from the injected context — the journal partition key and the taint
+// The calling session, from the injected context — the journal partition key and the restriction
 // subject. Ambient to the connection, the same for every call in a session, so a read keyed
-// only by item id still journals and taints under its session.
+// only by item id still journals and restricts under its session.
 function sessionOf(req: DispatchRequest): string | null {
   return req.context.session ?? null;
 }

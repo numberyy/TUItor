@@ -215,22 +215,22 @@ describe("warm resume restores the mid-walkthrough step position (v0.2 gate step
   });
 });
 
-describe("paste-taint over Dispatch taints the session", () => {
-  test("taintSession marks the session and is sticky; a declined paste makes no such call", () => {
+describe("paste-restriction over Dispatch restricts the session", () => {
+  test("restrictSession marks the session and is sticky; a declined paste makes no such call", () => {
     const d = dispatch();
     ok(d, "learnTrack", { track: "t", topic: "Rust", session: "s1" }, 1000, "s1");
-    expect(d.sessionTainted("s1")).toBe(false);
+    expect(d.sessionRestricted("s1")).toBe(false);
     const res = d.handle(
       req(
-        "taintSession",
+        "restrictSession",
         { session: "s1", cause: { origin: "paste", detail: "200-char paste" } },
         2000,
-        "taint",
+        "restrict",
         "s1",
         "renderer",
       ),
     );
     expect(res.result.outcome).toBe("ok");
-    expect(d.sessionTainted("s1")).toBe(true);
+    expect(d.sessionRestricted("s1")).toBe(true);
   });
 });

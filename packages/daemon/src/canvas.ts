@@ -21,8 +21,8 @@ import type { Result } from "./registrar";
 // vocabulary is just `mount` / `patch` / `unmount` / `snapshot` over the tagged Artifact
 // union; the Scene interpreter and the (v0.3) T3 supervisor are adapters behind this seam.
 //
-// The taint check is NOT here — it runs at Dispatch before any mount reaches the Canvas
-// (CONTEXT: "Taint is checked at Dispatch, before any Tier logic runs"; doc 6 §7). The Canvas
+// The restriction check is NOT here — it runs at Dispatch before any mount reaches the Canvas
+// (CONTEXT: "Session restriction is checked at Dispatch, before any Tier logic runs"; doc 6 §7). The Canvas
 // trusts that a `mount` it receives already cleared trust policy. Pedagogy and trust live in
 // preconditions upstream; the Canvas is pure mount/state mechanics.
 

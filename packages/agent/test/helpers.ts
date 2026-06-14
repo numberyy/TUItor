@@ -70,7 +70,6 @@ export const SCRIPT: Script = [
       dispatch("mayReveal", { item: ITEM }),
       // Take the permitted hint instead — the pedagogy move the Refusal steered us to.
       dispatch("nextHintLevel", { item: ITEM }),
-      { kind: "branch", label: "explore-hint" },
     ],
   },
   {
@@ -139,11 +138,9 @@ export function recordScriptedSession(d: Dispatch, agent = new ScriptedAgent(SCR
     d.handle(req(method, params, next(), `${SESSION}-r${rn++}`, "renderer"));
 
   // Apply one scripted turn: feed the just-pushed Digest to the agent and emit its Dispatch
-  // moves as the agent caller, in order. branch/rewind moves are observed, not emitted (no
-  // engine in v0.1) — mirroring the real client's applyMoves.
+  // moves as the agent caller, in order — mirroring the real client's applyMoves.
   const drive = (digest: Digest) => {
     for (const move of agent.receive(digest)) {
-      if (move.kind !== "dispatch") continue;
       const params =
         "session" in move.call.params
           ? { ...move.call.params, session: SESSION }
@@ -286,7 +283,6 @@ export function recordFullLoop(d: Dispatch, agent = new ScriptedAgent(LOOP_SCRIP
 
   const drive = (digest: Digest) => {
     for (const move of agent.receive(digest)) {
-      if (move.kind !== "dispatch") continue;
       const params =
         "session" in move.call.params
           ? { ...move.call.params, session: LOOP_SESSION }

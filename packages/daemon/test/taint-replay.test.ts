@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { Dispatch, openDb, verify } from "../src/index";
 import { HINTS, MCQ, REF, req } from "./helpers";
 
-// Verification replay must reconstruct session taint (ADR-0010 + ADR-0020): an explicit
-// taintSession row is re-driven so a later taint-bearing response (here a runCode run's
+// Verification replay must reconstruct session restriction (ADR-0010 + ADR-0027): an explicit
+// restrictSession row is re-driven so a later restriction-bearing response (here a runCode run's
 // provenance) replays byte-identically. Regression for the bug where verify() returned before
-// applying taintSession, leaving the replayed session clean where the recording was tainted.
-test("a tainted session's runCode provenance replays byte-identically", () => {
+// applying restrictSession, leaving the replayed session Trusted where the recording was Restricted.
+test("a Restricted session's runCode provenance replays byte-identically", () => {
   const db = openDb(":memory:");
   const d = new Dispatch(db);
   const S = "s";
@@ -39,7 +39,7 @@ test("a tainted session's runCode provenance replays byte-identically", () => {
   );
   d.handle(
     req(
-      "taintSession",
+      "restrictSession",
       { session: S, cause: { origin: "paste", detail: "big paste" } },
       6,
       "c6",

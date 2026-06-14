@@ -292,6 +292,37 @@ const MIGRATIONS: { id: number; up: string }[] = [
       ALTER TABLE episode_moments ADD COLUMN concept_id TEXT;
     `,
   },
+  {
+    id: 9,
+    up: `
+      -- Persisted always-trust, per-source-path (ADR-0027 slice 3; owner decision: per-source-path
+      -- like VS Code per-folder trust). When a learner answers "always trust this source" (or runs
+      -- 'tuitor learn --trust <file>' and later opts to remember it), the absolute file path lands
+      -- here, and the NEXT session that ingests the same path opens Trusted instead of Restricted.
+      -- The default stays RESTRICTED: a path absent from this table is untrusted. Only the renderer
+      -- caller writes it (a human act, route-gated) — a malicious file can never mark ITSELF trusted.
+      -- No provenance/tainted column: this is the learner's own trust decision, not learner memory,
+      -- so it carries no birth_session and propagates no restriction. 'tuitor trust --forget <path>'
+      -- is a plain DELETE; the learner owns this list (local-first).
+      CREATE TABLE trusted_sources (
+        path       TEXT PRIMARY KEY,
+        trusted_ms INTEGER NOT NULL
+      );
+    `,
+  },
+  {
+    id: 10,
+    up: `
+      -- The outside-source path that Restricted a session, retained so the review-to-unlock pane can
+      -- offer "approve & always trust this source" (ADR-0027 slice 4). When an ingest restricts the
+      -- session it carries the absolute file path; the daemon stores it here so a later fresh-T3
+      -- Refusal can push it to the pane, where approving persists it (per-source-path always-trust).
+      -- Set once, with the FIRST restriction cause (restriction is sticky), and only for an ingestion
+      -- cause — a paste/memory_out restriction has no single path, so the column stays NULL and the
+      -- pane offers only the session-scoped approve. Nullable + purely additive; no backfill.
+      ALTER TABLE sessions ADD COLUMN restriction_source_path TEXT;
+    `,
+  },
 ];
 
 // Load the sqlite-vec extension and assert its ABI with SELECT vec_version() (v0.3 prereqs §5: a

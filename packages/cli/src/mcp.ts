@@ -198,14 +198,14 @@ function buildHintLadder(concept: string, back: string, supplied?: string[]): Hi
 // `prompt` and `back` the flashcard body (native review reconstructs front=prompt, back=body.back, so
 // artifactRef props stay empty). Any refusal surfaces as a helpful MCP error, never a silent failure.
 //
-// TAINT (ADR-0016/0020/0023): this DOES taint the review session. `front`/`back`/`hints` are TEXT of
-// unknown provenance — a foreign coding agent (Claude Code) summarized material it read (a diff, a
-// repo) — which is exactly the carrier ADR-0020 names (unlike record_outcome, which writes only
-// numbers, so it correctly does not taint). ADR-0016 forbids a "but it's the learner's own source"
-// exemption, and ADR-0023 taints ingested material by default; we mirror the `tuitor learn <file>`
-// ingestion taint (index.ts) on the same taintSession seam, so the authored Concept/Item are born
-// tainted and re-taint whoever loads them later. The session never runs T3, so the T2 cap costs
-// nothing here — the only effect is the memory-out propagation ADR-0020 exists to guarantee.
+// RESTRICTION (ADR-0016/0023/0027): this DOES restrict the review session. `front`/`back`/`hints` are
+// TEXT of unknown provenance — a foreign coding agent (Claude Code) summarized material it read (a
+// diff, a repo) — which is exactly the carrier ADR-0027 names (unlike record_outcome, which writes
+// only numbers, so it correctly does not restrict). ADR-0016 forbids a "but it's the learner's own
+// source" exemption, and ADR-0023 restricts ingested material by default; we mirror the `tuitor learn
+// <file>` ingestion restriction (index.ts) on the same restrictSession seam, so the authored
+// Concept/Item are born untrusted and re-restrict whoever loads them later. The session never runs T3,
+// so the T2 cap costs nothing here — the only effect is the memory-out propagation ADR-0027 guarantees.
 export async function createReviewItem(
   caller: McpCaller,
   ensureSession: () => Promise<{ session: string; activity: string }>,
@@ -223,11 +223,11 @@ export async function createReviewItem(
     .digest("hex")
     .slice(0, 16)}`;
 
-  // Foreign-agent text just crossed into this session — taint it (see the TAINT note above) before
-  // authoring anything, so the Concept and Item are both born tainted.
-  const taintRes = unwrap(
+  // Foreign-agent text just crossed into this session — restrict it (see the RESTRICTION note above)
+  // before authoring anything, so the Concept and Item are both born untrusted.
+  const restrictRes = unwrap(
     await caller.send(
-      "taintSession",
+      "restrictSession",
       {
         session,
         cause: { origin: "ingestion", detail: `mcp create_review_item: ${input.concept}` },
@@ -235,7 +235,7 @@ export async function createReviewItem(
       nowMs,
     ),
   );
-  if (!taintRes.ok) return errorResult(taintRes.message);
+  if (!restrictRes.ok) return errorResult(restrictRes.message);
 
   // Idempotent re-save: this exact card (same content hash) is already in the queue — return success
   // without re-proposing (propose would refuse the duplicate id). itemState returns null for a

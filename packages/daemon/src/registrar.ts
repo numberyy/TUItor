@@ -15,12 +15,12 @@ import {
 } from "@tuitor/schemas";
 import {
   curveRetrievability,
-  gradeFromOutcome,
   newCardState,
   predictedDropMs,
   retrievability,
   schedule,
 } from "./fsrs";
+import { gradeOfOutcome } from "./grader";
 import { offloadingMetrics } from "./metrics";
 
 // The Registrar (CONTEXT; doc 6 §1): the one module that owns all learner-memory writes
@@ -475,9 +475,9 @@ export class Registrar {
   // HONESTY NOTE (ADR-0020): this returns Item prompts/bodies and Concept LABELS — text-bearing
   // learner memory — but it is an EXPORT/DISPLAY read: the CLI consumes it to write a LOCAL file the
   // learner asked for, and it is NEVER loaded into an agent session (no session in the request), so
-  // ADR-0020 memory-out propagation does not apply (mirrors subjectOverview/conceptGraph — no taint
-  // seam). If this were ever fed into a session, the route would need a taintConsumed over the Item
-  // ids (provenanceOf) and Concept ids (provenanceOfConcept).
+  // ADR-0027 memory-out propagation does not apply (mirrors subjectOverview/conceptGraph — no
+  // restriction seam). If this were ever fed into a session, the route would need a restriction.consumed
+  // over the Item ids (provenanceOf) and Concept ids (provenanceOfConcept).
   exportItems(track?: string): { items: Item[]; labels: Record<string, string> } {
     const rows = track
       ? this.db
@@ -586,7 +586,7 @@ export class Registrar {
   // one Track, omitted it spans every Track. Kept THIN: no presentation, no derived fields — the CLI
   // tags and serializes. LOCAL-FIRST/EXPORT read, same honesty posture as exportItems/subjectOverview:
   // it returns text (topics, labels, prompts) but is NEVER loaded into an agent session (no session in
-  // the request), so no taint seam (if it ever fed a session, add a taintConsumed over the ids).
+  // the request), so no restriction seam (if it ever fed a session, add a restriction.consumed over the ids).
   exportState(track?: string): {
     subjects: { id: string; label: string }[];
     tracks: { id: string; topic: string; subject: string | null }[];
@@ -662,19 +662,44 @@ export class Registrar {
     };
   }
 
-  // Session taint flag — sticky, owned here like all session state. Dispatch flips it
-  // (via taintSession or memory-out propagation) and journals the cause; the Registrar
-  // only stores the bit. Removal can't untaint (the context already absorbed the source),
-  // so this only ever sets, never clears.
-  sessionTainted(session: string): boolean {
+  // Session Restricted flag — sticky, owned here like all session state. Dispatch flips it
+  // (via restrictSession or memory-out propagation, through the Trust module) and journals the
+  // cause; the Registrar only stores the bit. Removal can't un-restrict (the context already
+  // absorbed the untrusted source), so this only ever sets, never clears. The DB column is still
+  // named `tainted` — the persisted shape is unchanged, only the vocabulary moved (ADR-0027).
+  sessionRestricted(session: string): boolean {
     const row = this.db
       .query<{ tainted: number }, [string]>("SELECT tainted FROM sessions WHERE id = ?")
       .get(session);
     return row?.tainted === 1;
   }
 
-  taintSession(session: string): void {
+  // Set the sticky Restricted flag, and (only on the FIRST restriction, and only when an ingest
+  // supplied one) record the outside-source path so the review-to-unlock pane can later offer
+  // "approve & always trust this source" (ADR-0027 slice 4). The path is written only if the column
+  // is still NULL — restriction is sticky, so the FIRST cause's path is the one the pane vouches for;
+  // a later memory_out re-restriction (no path) never clobbers it.
+  restrictSession(session: string, sourcePath?: string): void {
     this.db.query("UPDATE sessions SET tainted = 1 WHERE id = ?").run(session);
+    if (sourcePath !== undefined) {
+      this.db
+        .query(
+          "UPDATE sessions SET restriction_source_path = ? WHERE id = ? AND restriction_source_path IS NULL",
+        )
+        .run(sourcePath, session);
+    }
+  }
+
+  // The outside-source path that Restricted this session, if an ingest supplied one (ADR-0027 slice
+  // 4). The mount route reads it to thread into the review_component pane so "approve & always trust
+  // this source" persists the right path. NULL for a paste/memory_out restriction (no single path).
+  restrictionSourcePath(session: string): string | null {
+    const row = this.db
+      .query<{ restriction_source_path: string | null }, [string]>(
+        "SELECT restriction_source_path FROM sessions WHERE id = ?",
+      )
+      .get(session);
+    return row?.restriction_source_path ?? null;
   }
 
   // Session end closes every open Activity (flushing the ratify card for each) and stamps
@@ -776,7 +801,7 @@ export class Registrar {
         )
         // Born tainted if asked OR the session is tainted, so a Concept authored from ingested
         // material re-taints whoever loads it later (ADR-0020), like the propose/moment writes.
-        .run(id, track, label, session, tainted || this.sessionTainted(session) ? 1 : 0);
+        .run(id, track, label, session, tainted || this.sessionRestricted(session) ? 1 : 0);
       this.db.query("DELETE FROM concept_edges WHERE concept_id = ?").run(id);
       for (const p of prereqs) {
         this.db.query("INSERT INTO concept_edges (concept_id, prereq_id) VALUES (?, ?)").run(id, p);
@@ -838,7 +863,7 @@ export class Registrar {
     // the row's tainted column (provenanceOf-by-id, e.g. recentStruggles) and the content's embedded
     // provenance (provenanceOfItems, e.g. itemState/dueReviews). Without the session OR an Item
     // authored from ingested untrusted material would be born "clean" and never propagate its taint.
-    const born = tainted || this.sessionTainted(session);
+    const born = tainted || this.sessionRestricted(session);
     return this.db.transaction(() => {
       // Insert with a provisional episodeAnchor (the Episode id), then re-stamp the stored
       // content with the moment id once the moment exists — the moment's item_id FK needs the
@@ -884,7 +909,7 @@ export class Registrar {
         session,
         "item_proposed",
         provisional.id,
-        tainted || this.sessionTainted(session),
+        tainted || this.sessionRestricted(session),
       );
       const anchored: Item =
         moment !== null ? { ...provisional, episodeAnchor: `moment:${moment}` } : provisional;
@@ -934,7 +959,7 @@ export class Registrar {
       // calls ratify WITHOUT a session, so it never double-appends. An edited record carried in via
       // the edit may carry a tainted-origin body; the moment inherits the session's taint.
       if (verdict === "edited" && session) {
-        this.appendMoment(session, "item_edited", item, this.sessionTainted(session));
+        this.appendMoment(session, "item_edited", item, this.sessionRestricted(session));
       }
       return ok(next);
     })();
@@ -1064,7 +1089,7 @@ export class Registrar {
   // is visible, but it cannot satisfy a Concept-scoped gate.
   recordEncoding(session: string, concept: string | null): void {
     this.db.transaction(() => {
-      this.appendMoment(session, "encoding", null, this.sessionTainted(session), concept);
+      this.appendMoment(session, "encoding", null, this.sessionRestricted(session), concept);
     })();
   }
 
@@ -1138,7 +1163,7 @@ export class Registrar {
           )
           // Tainted if asked OR the session is tainted (ingested material), so the Syllabus entry
           // re-taints a later reader (ADR-0020), consistent with the Item/Concept writes.
-          .run(track, c, i, session, tainted || this.sessionTainted(session) ? 1 : 0);
+          .run(track, c, i, session, tainted || this.sessionRestricted(session) ? 1 : 0);
       });
     })();
   }
@@ -1221,7 +1246,7 @@ export class Registrar {
       )
       // Tainted if asked OR the session is tainted, so a misconception minted from ingested material
       // re-taints a later reader (ADR-0020), consistent with the other text-bearing writes.
-      .run(track, label, description, session, tainted || this.sessionTainted(session) ? 1 : 0);
+      .run(track, label, description, session, tainted || this.sessionRestricted(session) ? 1 : 0);
   }
 
   // --- record(signal): one transaction per Signal -----------------------------------
@@ -1238,7 +1263,7 @@ export class Registrar {
         // Escalation state already advanced by nextHintLevel; this is the delivery fact. It is
         // a pedagogically meaningful moment, so it is logged to the Episode.
         return this.db.transaction(() => {
-          this.appendMoment(session, "hint_taken", signal.item, this.sessionTainted(session));
+          this.appendMoment(session, "hint_taken", signal.item, this.sessionRestricted(session));
           return ok(undefined);
         })();
       case "revealed": {
@@ -1266,7 +1291,7 @@ export class Registrar {
             session,
             `item_${signal.decision.verdict}`,
             signal.item,
-            this.sessionTainted(session),
+            this.sessionRestricted(session),
           );
           return ok(undefined);
         })();
@@ -1289,7 +1314,7 @@ export class Registrar {
     const row = this.itemRow(signal.item);
     if (!row) return refuse("attempted", `no such item ${signal.item}`);
     const now = this.clock();
-    const grade = gradeFromOutcome(signal.outcome, signal.hintsUsed);
+    const grade = gradeOfOutcome(signal.outcome, signal.hintsUsed);
     const prev = row.fsrs ? (JSON.parse(row.fsrs) as Item["fsrs"]) : undefined;
     // Same-day re-attempts are Activities, not reviews: scheduling updates only when the
     // Item is due (plans/08). Drilling a fresh Item does not advance its schedule.
@@ -1314,7 +1339,7 @@ export class Registrar {
         )
         .run(signal.item, signal.activity, now, JSON.stringify(signal.outcome), grade, scheduled);
       // The attempt is an Episode moment, appended in the same transaction (doc 6 §1).
-      this.appendMoment(session, "attempted", signal.item, this.sessionTainted(session));
+      this.appendMoment(session, "attempted", signal.item, this.sessionRestricted(session));
       return ok(undefined);
     })();
   }
@@ -1353,7 +1378,7 @@ export class Registrar {
         )
         .run(signal.item, now, JSON.stringify({ reveal: true, learnerInitiated: true }), scheduled);
       // The reveal is an Episode moment (the offloading fact), appended in the same transaction.
-      this.appendMoment(session, "revealed", signal.item, this.sessionTainted(session));
+      this.appendMoment(session, "revealed", signal.item, this.sessionRestricted(session));
       return ok(undefined);
     })();
   }

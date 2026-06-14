@@ -13,15 +13,20 @@ import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
 
-// Component-review Prefab (P1-6; ADR-0019/0020 dec 3). The trust ladder's renderer-side review-to-unlock:
-// in a TAINTED session a fresh quarantined Generated Component is Refused at mount with `approveComponent`
-// as the alternative — but the agent has no approveComponent tool (C1) and the learner had no way to act,
-// so T3 was dead in exactly the sessions where the ladder matters. This widget is the human review gate:
-// it shows the component's identity and FULL source, and on [y] calls `approveComponent` (the renderer-only
-// route) to add it to this session's in-memory approval envelope so the agent's re-mount clears. [n]/[esc]
-// declines (nothing approved). The widget decides no pedagogy and no policy — it shows the source the human
-// must read and reports their y/N; the daemon holds the approval, scoped to the session, dropped at close
-// (every component is reviewed every time, ADR-0020 dec 3 — no persisted approved-hash). The `onResolve`
+// Component-review Prefab (P1-6; ADR-0019/0020/0027 dec 3). The trust model's renderer-side
+// review-to-unlock: in a RESTRICTED session a fresh quarantined Generated Component is Refused at mount
+// with `approveComponent` as the alternative — but the agent has no approveComponent tool (C1) and the
+// learner had no way to act, so T3 was dead in exactly the sessions where the trust ladder matters. This
+// widget is the human review gate: it shows the component's identity and FULL source, and on [y] calls
+// `approveComponent` (the renderer-only route) to add it to this session's in-memory approval envelope so
+// the agent's re-mount clears. When the session was Restricted by an ingested source (trustPath set), it
+// ALSO offers [a] "approve & always trust this source" (ADR-0027 slice 4): approve this component for the
+// session AND persist that source path so the NEXT session ingesting it opens Trusted (skips the pane).
+// [n]/[esc] declines (nothing approved). The widget decides no pedagogy and no policy — it shows the
+// source the human must read and reports their verdict; the daemon holds the session approval (scoped to
+// the session, dropped at close — every component is reviewed every time, ADR-0019/0027 — no persisted
+// approved-hash) and the per-source-path always-trust list. Persisting trust is a HUMAN act here (the
+// always-trust routes are renderer-only): a malicious file can never trust itself. The `onResolve`
 // callback lets the live driver re-drive the mount the moment the human approves, without a model round-trip.
 
 export type ComponentReviewProps = {
@@ -32,6 +37,12 @@ export type ComponentReviewProps = {
   // `approveComponent` records against the id (C2), so unreviewed code never mounts under a reviewed
   // identity. The mount check re-verifies the agent's artifact carries this same source.
   source: string;
+  // The outside-source path that Restricted this session, when an ingest set one (ADR-0027 slice 4).
+  // Present → the pane offers [a] "approve & always trust this source", which persists this path
+  // (trustSource) so the next session ingesting it opens Trusted. Absent (a paste/memory_out
+  // restriction has no single path) → only [y] session-scoped approve is offered. Persisting trust
+  // here is the human's decision, never the agent's: trustSource is a renderer-only route.
+  trustPath?: string;
   // Called once with the human's verdict after the daemon answered (approve → true, decline → false), so
   // the live driver can re-drive the now-approved mount (or drop the review pane). Optional so a golden
   // test can mount the bare widget.
@@ -49,6 +60,7 @@ export const componentReviewPrefab: PrefabDef<ComponentReviewProps> = {
         name: { type: "string" },
         version: { type: "string" },
         source: { type: "string" },
+        trustPath: { type: "string" },
       },
       required: ["name", "version", "source"],
     },
@@ -87,7 +99,7 @@ class ComponentReviewRenderable extends BoxRenderable {
         content: {
           chunks: [
             bold(fg(theme.text)(`${props.name}@${props.version}`)),
-            dim("  (tainted session — runs no unreviewed code, ADR-0019)"),
+            dim("  (Restricted session — runs no unreviewed code, ADR-0019/0027)"),
           ],
         } as StyledText,
       }),
@@ -108,8 +120,20 @@ class ComponentReviewRenderable extends BoxRenderable {
       );
     }
     this.add(sourceBox);
+    // The choices: [y] approve for this session, [n] decline, and — only when an ingested source
+    // Restricted this session (trustPath set) — [a] approve AND always trust that source so the next
+    // session ingesting it opens Trusted (ADR-0027 slice 4). A paste/memory_out restriction has no
+    // single path to vouch for, so [a] is hidden there.
     this.statusLine = new TextRenderable(ctx, {
-      content: { chunks: [dim("approve and mount? [y] yes  [n] no")] } as StyledText,
+      content: {
+        chunks: [
+          dim(
+            props.trustPath
+              ? "approve and mount? [y] yes  [a] approve & always trust this source  [n] no"
+              : "approve and mount? [y] yes  [n] no",
+          ),
+        ],
+      } as StyledText,
     });
     this.add(this.statusLine);
     this.onKeyDown = (k) => this.handleKey(k);
@@ -117,8 +141,12 @@ class ComponentReviewRenderable extends BoxRenderable {
 
   private handleKey(k: KeyEvent): void {
     if (this.busy || this.resolved) return;
-    if (k.name === "y") void this.run(() => this.decide(true));
-    else if (k.name === "n" || k.name === "escape") void this.run(() => this.decide(false));
+    if (k.name === "y") void this.run(() => this.decide(true, false));
+    // [a] approve AND always trust the source — only when an ingested source Restricted this session
+    // (a path to vouch for). Ignored otherwise, so a stray [a] on a paste-restriction pane is a no-op.
+    else if (k.name === "a" && this.props.trustPath !== undefined)
+      void this.run(() => this.decide(true, true));
+    else if (k.name === "n" || k.name === "escape") void this.run(() => this.decide(false, false));
   }
 
   // Run one async decision with the busy latch and a loud failure surface — a rejected Dispatch call can
@@ -139,9 +167,12 @@ class ComponentReviewRenderable extends BoxRenderable {
 
   // Exactly one verdict per pane (`resolved`/`busy` latch a double-press). Approve → call approveComponent
   // (the renderer-only review-to-unlock) with the EXACT source the human read (C2); a Refusal is rendered
-  // verbatim and leaves the pane un-resolved (nothing was approved). Decline approves nothing. Either way
+  // verbatim and leaves the pane un-resolved (nothing was approved). When `alwaysTrust` (the [a] choice),
+  // also persist the source path via trustSource AFTER the approve lands, so the next session ingesting it
+  // opens Trusted (ADR-0027 slice 4) — but always-trust NEVER widens this approval: the same component is
+  // approved for this session, only the SOURCE is remembered. Decline approves nothing. Either way
   // `onResolve` fires so the live driver re-drives the mount or drops the pane.
-  private async decide(approve: boolean): Promise<void> {
+  private async decide(approve: boolean, alwaysTrust: boolean): Promise<void> {
     if (!approve) {
       this.resolved = true;
       this.statusLine.content = {
@@ -166,9 +197,37 @@ class ComponentReviewRenderable extends BoxRenderable {
       } as StyledText;
       return;
     }
+    // Persist the source path AFTER the session approval landed (ADR-0027 slice 4). Only the human
+    // reaches this — trustSource is renderer-only — so a malicious file can never trust itself. A
+    // trustSource Refusal/error surfaces verbatim and leaves the pane un-resolved, so the component is
+    // NOT mounted on a half-applied always-trust (the human can retry [y] to just approve this session).
+    if (alwaysTrust && this.props.trustPath !== undefined) {
+      const t = (
+        await this.client.call({
+          method: "trustSource",
+          params: { path: this.props.trustPath },
+        })
+      ).result;
+      if (t.outcome === "refusal") {
+        this.statusLine.content = { chunks: [fg(theme.muted)(t.refusal.reason)] } as StyledText;
+        return;
+      }
+      if (t.outcome === "error") {
+        this.statusLine.content = {
+          chunks: [fg(theme.wrong)(`always-trust failed: ${t.error.message}`)],
+        } as StyledText;
+        return;
+      }
+    }
     this.resolved = true;
     this.statusLine.content = {
-      chunks: [fg(theme.correct)("approved for this session — mounting")],
+      chunks: [
+        fg(theme.correct)(
+          alwaysTrust
+            ? "approved & source always trusted — mounting"
+            : "approved for this session — mounting",
+        ),
+      ],
     } as StyledText;
     this.props.onResolve?.(true);
   }

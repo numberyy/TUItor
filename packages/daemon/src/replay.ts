@@ -46,13 +46,14 @@ function verifyInto(
 ): VerificationResult {
   recorded.forEach((entry, index) => {
     const actual = fresh.handle(entry.request);
-    // A taintSession row must be re-driven so the fresh Dispatch reconstructs the taint state —
-    // otherwise taint-bearing responses (a runCode run's provenance, a memory-out read) diverge
-    // because the replayed session is clean where the recording was tainted (ADR-0010 + ADR-0020,
-    // finding). Its EFFECT applies above via handle(); we only skip diffing its OWN response,
-    // because the synthetic memory-out effect rows carry a `cause` the re-driven explicit route does
-    // not echo — a spurious divergence, not a real one. The taint it set is what later rows depend on.
-    if (entry.request.method === "taintSession") return;
+    // A restrictSession row must be re-driven so the fresh Dispatch reconstructs the restriction state
+    // — otherwise restriction-bearing responses (a runCode run's provenance, a memory-out read)
+    // diverge because the replayed session is Trusted where the recording was Restricted (ADR-0010 +
+    // ADR-0027, finding). Its EFFECT applies above via handle(); we only skip diffing its OWN
+    // response, because the synthetic memory-out effect rows carry a `cause` the re-driven explicit
+    // route does not echo — a spurious divergence, not a real one. The restriction it set is what
+    // later rows depend on.
+    if (entry.request.method === "restrictSession") return;
     // A startAgent row spawns the per-session agent CHILD, a non-replayable side effect (the pi
     // agent is not part of byte-stable replay — same posture as the judge/mcp children, ADR-0017).
     // Its response carries `spawned`, which depends on whether THIS Dispatch was stood up with a

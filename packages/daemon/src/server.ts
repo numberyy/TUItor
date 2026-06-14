@@ -212,7 +212,7 @@ function handleFrame(dispatch: Dispatch, socket: Socket<ConnState>, line: string
 
   // Hand the raw value to Dispatch. Dispatch validates the envelope itself and returns a
   // structured Refusal for anything malformed — it never throws — so the server stays a dumb
-  // pipe and the pedagogy/taint rules stay in one place.
+  // pipe and the pedagogy/restriction rules stay in one place.
   writeFrame(socket, dispatch.handle(parsed));
 }
 

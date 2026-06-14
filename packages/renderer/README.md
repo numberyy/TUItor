@@ -30,10 +30,10 @@ What's here:
 - **Playback driver** (`playback.ts`) — feeds a recorded session (the **Journal**'s playback
   replay) into the shell under an injected clock, so the UI is iterated with zero daemon and
   zero tokens. Honors the speed multiplier; deterministic by construction.
-- **Paste-taint guard** (`pasteTaint.ts`) — the accident-prevention UX (ADR-0020): a single large
+- **Paste guard** (`pasteGuard.ts`) — the accident-prevention UX (ADR-0027): a single large
   input chunk trips the heuristic, the learner is asked "treat as untrusted? [y/N]", and only a
-  "yes" taints the session — through **Dispatch** (`taintSession`), never a local flag. Declining
-  makes no Dispatch call (the untainted path stays clean). The confirm step is injected so the flow
+  "yes" restricts the session — through **Dispatch** (`restrictSession`), never a local flag. Declining
+  makes no Dispatch call (the Trusted path stays clean). The confirm step is injected so the flow
   is unit-tested with no terminal; the threshold and predicate live in `@tuitor/schemas`. A
   heuristic, not a boundary — the real boundary is the learner's review of what they pasted.
 

@@ -283,8 +283,8 @@ test("a large bracketed paste through the shell taints the session via Dispatch"
     new Shell(renderer, client, { mode: "alternate-screen", onPaste: async () => true });
     await mockInput.pasteBracketedText("p".repeat(PASTE_HEURISTIC_CHARS + 5));
     await settle();
-    expect(client.count("taintSession")).toBe(1);
-    const cause = client.last("taintSession")?.params.cause as { origin: string };
+    expect(client.count("restrictSession")).toBe(1);
+    const cause = client.last("restrictSession")?.params.cause as { origin: string };
     expect(cause.origin).toBe("paste");
   } finally {
     renderer.destroy();
@@ -298,7 +298,7 @@ test("a declined paste through the shell makes no Dispatch call (untainted stays
     new Shell(renderer, client, { mode: "alternate-screen", onPaste: async () => false });
     await mockInput.pasteBracketedText("q".repeat(PASTE_HEURISTIC_CHARS + 5));
     await settle();
-    expect(client.count("taintSession")).toBe(0);
+    expect(client.count("restrictSession")).toBe(0);
   } finally {
     renderer.destroy();
   }
@@ -319,7 +319,7 @@ test("a small paste through the shell never prompts (sub-threshold)", async () =
     await mockInput.pasteBracketedText("small");
     await settle();
     expect(asked).toBe(false);
-    expect(client.count("taintSession")).toBe(0);
+    expect(client.count("restrictSession")).toBe(0);
   } finally {
     renderer.destroy();
   }

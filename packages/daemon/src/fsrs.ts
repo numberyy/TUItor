@@ -1,4 +1,4 @@
-import type { AttemptOutcome, FsrsGrade, FsrsState, JudgeVerdict } from "@tuitor/schemas";
+import type { FsrsGrade, FsrsState } from "@tuitor/schemas";
 import {
   type Card,
   createEmptyCard,
@@ -69,34 +69,10 @@ function stateToCard(s: FsrsState): Card {
   };
 }
 
-// Grade-mapping (plans/08). Deterministic and self-asserted adapters map outcomes onto
-// FSRS grades here; judged outcomes arrive as agent-submitted GradeReports and carry
-// their grade directly. No adapter ever assigns Easy automatically — Easy comes only
-// from the learner's explicit "too easy" action.
-export function gradeFromOutcome(outcome: AttemptOutcome, hintsUsed: number): FsrsGrade {
-  switch (outcome.adapter) {
-    case "deterministic":
-      if (!outcome.correct) return "again";
-      return hintsUsed > 0 ? "hard" : "good";
-    case "self_asserted":
-      return outcome.selfGrade;
-    case "judged":
-      return outcome.report.fsrsGrade;
-  }
-}
-
-// The judged adapter's grade mapping (plans/08; prerequisites §3): wrong → Again, gaps → Hard,
-// solid → Good. Lives here beside gradeFromOutcome — the Grader's grade-mapping seam — so the daemon
-// judge maps a verdict to a grade in one place and the Registrar still records an ordinary judged
-// Signal. No adapter assigns Easy automatically (Easy is the learner's explicit "too easy" only).
-const VERDICT_GRADE: Record<JudgeVerdict["verdict"], FsrsGrade> = {
-  wrong: "again",
-  gaps: "hard",
-  solid: "good",
-};
-export function gradeFromVerdict(verdict: JudgeVerdict["verdict"]): FsrsGrade {
-  return VERDICT_GRADE[verdict];
-}
+// Grade-MAPPING (outcome→rung, verdict→rung, the hint cap, the confidence-floor defer) moved to the
+// Grader (grader.ts; ADR-0012, audit §4 candidate C) so "how is an attempt graded" has one home. This
+// module is now purely the FSRS scheduling engine: it maps a grade the Grader already decided onto a
+// schedule, and reads retrievability/decay off the memory model. No grade-mapping policy lives here.
 
 export function newCardState(nowMs: number): FsrsState {
   return cardToState(createEmptyCard(new Date(nowMs)));

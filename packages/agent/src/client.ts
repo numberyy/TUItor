@@ -12,14 +12,15 @@ import {
   type Subscribe,
 } from "@tuitor/schemas";
 import { connect, type Socket } from "bun";
-import type { AgentMove, AgentPort } from "./port";
+import type { AgentMove, AgentPort, EmitTurnMove } from "./port";
 
 // The agent's side of the socket (ADR-0017): tuitor-agent is an ordinary, unprivileged Dispatch
 // client — the same front door as the renderer and the CLI, with no special path. It connects
 // to tuitord, completes the protocol handshake, subscribes to its session's Digests, then runs
-// a wake loop: each pushed Digest drives the configured AgentPort, whose moves are sent back as
-// Dispatch envelopes (the agent caller). branch/rewind moves are applied to the engine (a no-op
-// here in v0.1 beyond being observed; the pi adapter binds them in step 9).
+// the shared wake loop: each pushed Digest drives the configured AgentPort's turn, whose moves
+// are sent back as Dispatch envelopes (the agent caller). A move is one Dispatch call (AgentMove
+// === DispatchMove). The SAME loop drives both adapters — the deterministic scripted port and the
+// pi port — so production runs the path the integration suite exercises (ADR-0002, ADR-0017).
 //
 // Two frame kinds arrive on this one connection after the handshake: Digest pushes (kind
 // "digest", out-of-band wakes) and Dispatch responses (no kind, the reply to a move we sent).
@@ -238,10 +239,23 @@ export function emitText(conn: AgentConn, text: string, nowMs: number): Promise<
   return emitMove(conn, { method: "agentText", params: { text } }, nowMs);
 }
 
-// Apply one turn's moves in order: emit each Dispatch move over the socket (awaiting its
-// response), and observe branch/rewind. Returns the Dispatch responses in order so a caller
-// (the integration suite) can assert what the daemon answered. branch/rewind are observed, not
-// emitted, in v0.1 — the seam carries them; the pi adapter binds them to the engine in step 9.
+// Emit one move during a turn: a `dispatch` move goes over the socket, awaiting its response,
+// returned so the port can feed it back to the model. This is the single emit both adapters share
+// — the pi port hands the model's tool calls to it, the scripted port hands its fixture moves to
+// it — bound to the connection by `bindEmit` so a port never names wire framing or the session.
+function emitTurnMove(conn: AgentConn, move: AgentMove, nowMs: number): Promise<DispatchResponse> {
+  return emitMove(conn, move.call, nowMs);
+}
+
+// Bind the shared per-turn emit to a connection: the EmitTurnMove a port receives in `turn`.
+export function bindEmit(conn: AgentConn): EmitTurnMove {
+  return (move, nowMs) => emitTurnMove(conn, move, nowMs);
+}
+
+// Apply one turn's moves in order, returning the Dispatch responses so a caller (the fixture
+// recorders, the loud-failure suite) can assert what the daemon answered. A thin wrapper over
+// the shared emit for callers that already have the whole move list in hand (the scripted
+// fixture path); the live wake loop drives the port's `turn` instead, which emits as it goes.
 export async function applyMoves(
   conn: AgentConn,
   moves: AgentMove[],
@@ -249,28 +263,29 @@ export async function applyMoves(
 ): Promise<DispatchResponse[]> {
   const responses: DispatchResponse[] = [];
   for (const move of moves) {
-    if (move.kind === "dispatch") {
-      responses.push(await emitMove(conn, move.call, nowMs));
-    }
-    // branch / rewind: observed here; v0.1 has no engine behind them to drive.
+    responses.push(await emitTurnMove(conn, move, nowMs));
   }
   return responses;
 }
 
-// Run the wake loop: receive Digests, drive the port, apply its moves, until `stop` is
-// signalled (the agent process idles between wakes — tuitord supervises its lifetime). Each
-// turn is timestamped with the injected clock so a recorded session replays byte-stably.
+// The one shared wake loop (ADR-0002, ADR-0017): receive Digests, drive the configured port's
+// turn, until `stop` is signalled (the agent process idles between wakes — tuitord supervises
+// its lifetime). It owns the per-wake clock: `clock()` advances ONCE per wake and every move the
+// turn emits shares that wake's timestamp (the port passes it to each emit), so a recorded
+// session replays byte-stably and the scripted/pi adapters keep one journaled cadence. The turn
+// is awaited before parking on the next Digest, so a wake never interleaves with the next. This
+// is the path PRODUCTION runs for the pi port too — there is no parallel pi loop.
 export async function runWakeLoop(
   conn: AgentConn,
   port: AgentPort,
   clock: () => number,
   stop: { stopped: boolean },
 ): Promise<void> {
+  const emit = bindEmit(conn);
   while (!stop.stopped) {
     const digest = await nextDigest(conn);
     if (stop.stopped) return;
-    const moves = port.receive(digest);
-    await applyMoves(conn, moves, clock());
+    await port.turn(digest, emit, clock());
   }
 }
 

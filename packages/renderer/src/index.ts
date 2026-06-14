@@ -37,7 +37,7 @@ export {
   PASTE_HEURISTIC_CHARS,
   PASTE_PROMPT,
   PasteGuard,
-} from "./pasteTaint";
+} from "./pasteGuard";
 export {
   drivePlayback,
   type PlaybackHandle,

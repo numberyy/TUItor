@@ -59,9 +59,9 @@
     "recordedMs": 8003000,
     "request": {
       "protocolVersion": 1,
-      "callId": "trust-fix-2:taint",
+      "callId": "trust-fix-2:restrict",
       "caller": "renderer",
-      "method": "taintSession",
+      "method": "restrictSession",
       "params": {
         "session": "trust-fix",
         "cause": {
@@ -76,12 +76,12 @@
     },
     "response": {
       "protocolVersion": 1,
-      "callId": "trust-fix-2:taint",
+      "callId": "trust-fix-2:restrict",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
-          "tainted": true,
+          "restricted": true,
           "cause": {
             "origin": "paste",
             "detail": "pasted a doc"
@@ -97,7 +97,7 @@
       "protocolVersion": 1,
       "callId": "trust-fix-2",
       "caller": "renderer",
-      "method": "taintSession",
+      "method": "restrictSession",
       "params": {
         "session": "trust-fix",
         "cause": {
@@ -117,7 +117,7 @@
       "result": {
         "outcome": "ok",
         "value": {
-          "tainted": true
+          "restricted": true
         }
       }
     }
@@ -152,7 +152,7 @@
         "outcome": "refusal",
         "refusal": {
           "refused": "mount",
-          "reason": "tainted sessions run no unreviewed code (ADR-0019); this Generated Component is not blessed or approved-for-this-session and requires user review before mount",
+          "reason": "this is a Restricted session, which runs no unreviewed code (ADR-0019); this Generated Component is not blessed or approved-for-this-source and requires user review before mount",
           "permitted": [
             {
               "method": "approveComponent",

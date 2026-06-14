@@ -339,7 +339,7 @@ describe("MCP create_review_item", () => {
     expect(b.scheduled).toBe(true);
   });
 
-  test("the created Item is born TAINTED (foreign-agent text propagates per ADR-0020)", async () => {
+  test("the created Item is born untrusted (foreign-agent text propagates per ADR-0027)", async () => {
     const { caller, ensure } = await reviewSession();
     const v = parseToolJson(
       await createReviewItem(

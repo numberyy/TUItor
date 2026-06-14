@@ -24,14 +24,8 @@ export { Conductor } from "./conductor";
 export { loadVec, openDb } from "./db";
 export { type CanvasSink, type DigestSink, Dispatch, type DispatchOptions } from "./dispatch";
 export { EventDigest, WAKE_POLICY, WAKE_POLICY_VERSION, type WakePolicy } from "./eventdigest";
-export {
-  gradeFromOutcome,
-  gradeFromVerdict,
-  newCardState,
-  predictedDropMs,
-  retrievability,
-  schedule,
-} from "./fsrs";
+export { newCardState, predictedDropMs, retrievability, schedule } from "./fsrs";
+export { type GradeInput, type GradeOutcome, grade, gradeOfOutcome } from "./grader";
 export { Journal, type JournalEntry } from "./journal";
 export {
   type DaemonRunHandle,

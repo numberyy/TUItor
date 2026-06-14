@@ -108,8 +108,8 @@ export type LiveSession = {
   // the other renderer pushes; awaited only by a test asserting the daemon stored the grid.
   pushCells(): Promise<DispatchResponse>;
   // Mount the renderer-side review-to-unlock pane for a quarantined Generated Component the daemon Refused
-  // in a tainted session (P1-6; ADR-0019). Full path: the daemon Refuses a fresh quarantined T3 in a
-  // tainted session and pushes a transient `review_component` op to the live canvas sink (dispatch.ts);
+  // in a Restricted session (P1-6; ADR-0019). Full path: the daemon Refuses a fresh quarantined T3 in a
+  // Restricted session and pushes a transient `review_component` op to the live canvas sink (dispatch.ts);
   // the live driver's apply() surfaces this pane automatically (show source → human y/N → approveComponent
   // → a learner_message wake re-mounts the now-approved component). Still exposed on the handle so a
   // test/host can drive the pane directly without a live daemon.
@@ -197,7 +197,7 @@ export async function startLiveSession(
     client,
     socketCanvasSource(conn),
     liveActivity(session),
-    // review: true enables the renderer-side review-to-unlock pane (P1-6) — a tainted-session fresh
+    // review: true enables the renderer-side review-to-unlock pane (P1-6) — a Restricted-session fresh
     // quarantined T3 the daemon Refused is reviewed by the human (show source → y/N → approveComponent),
     // so T3 is no longer dead in exactly the sessions where the trust ladder matters (ADR-0019).
     { load: componentLoad, review: true },

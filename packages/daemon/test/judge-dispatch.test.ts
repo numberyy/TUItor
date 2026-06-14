@@ -35,7 +35,7 @@ function seedJudged(d: Dispatch, S: string, tainted = false): number {
   call("openTrack", { id: "trk", topic: "Rust", session: S });
   call("openSession", { id: S, track: "trk" });
   if (tainted) {
-    call("taintSession", { session: S, cause: { origin: "paste", detail: "pasted" } });
+    call("restrictSession", { session: S, cause: { origin: "paste", detail: "pasted" } });
   }
   call("upsertConcept", { id: "c1", label: "Own", track: "trk", session: S, prereqs: [] });
   call("openActivity", { id: "a1", session: S, kind: "lesson" });
@@ -221,7 +221,7 @@ describe("judgeDeferred is session-scoped (finding) — and its taint stays with
     const d = new Dispatch(db);
     // Enqueue + defer a verdict in a TAINTED session S; its deferred row is born tainted.
     const id = seedJudged(d, "S", true);
-    expect(d.sessionTainted("S")).toBe(true);
+    expect(d.sessionRestricted("S")).toBe(true);
     d.handle(
       req(
         "judgeSubmit",
@@ -241,10 +241,10 @@ describe("judgeDeferred is session-scoped (finding) — and its taint stays with
     // belongs to the learner who attempted it, so B never surfaces (or is tainted by) S's row.
     const B = "B";
     d.handle(req("openSession", { id: B, track: "trk" }, 2_000_200, "B-0", B, "renderer"));
-    expect(d.sessionTainted(B)).toBe(false);
+    expect(d.sessionRestricted(B)).toBe(false);
     const foreign = d.handle(req("judgeDeferred", {}, 2_000_300, "B-1", B, "renderer"));
     expect((value(foreign) as { id: number }[]).length).toBe(0);
-    expect(d.sessionTainted(B)).toBe(false);
+    expect(d.sessionRestricted(B)).toBe(false);
   });
 
   test("a clean-session defer row read by its owner does not taint, and is invisible to others", () => {
@@ -263,12 +263,12 @@ describe("judgeDeferred is session-scoped (finding) — and its taint stays with
     );
     // S reads its own clean row and stays clean.
     d.handle(req("judgeDeferred", {}, 2_000_150, "S-r", "S", "renderer"));
-    expect(d.sessionTainted("S")).toBe(false);
+    expect(d.sessionRestricted("S")).toBe(false);
     // B never sees S's row.
     const B = "B";
     d.handle(req("openSession", { id: B, track: "trk" }, 2_000_200, "B-0", B, "renderer"));
     const foreign = d.handle(req("judgeDeferred", {}, 2_000_300, "B-1", B, "renderer"));
     expect((value(foreign) as { id: number }[]).length).toBe(0);
-    expect(d.sessionTainted(B)).toBe(false);
+    expect(d.sessionRestricted(B)).toBe(false);
   });
 });

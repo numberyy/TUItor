@@ -14,7 +14,7 @@ import {
 import type { Manifest } from "@tuitor/schemas";
 import { Placement, type Scene } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
-import { type Confirm, PasteGuard } from "./pasteTaint";
+import { type Confirm, PasteGuard } from "./pasteGuard";
 import {
   type ComponentCrash,
   type ComponentEvent,

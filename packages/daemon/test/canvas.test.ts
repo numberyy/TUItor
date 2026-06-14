@@ -160,10 +160,10 @@ describe("Mount Refusal paths (each named)", () => {
     expect(snap.mounts[0]?.placement).toBe("focus");
   });
 
-  test("a fresh Generated Component is Refused in a tainted session (taint at Dispatch)", () => {
+  test("a fresh Generated Component is Refused in a Restricted session (restriction at Dispatch)", () => {
     const { db, d } = mk();
-    openSession(db, "s", true); // session born tainted
-    expect(d.sessionTainted("s")).toBe(true);
+    openSession(db, "s", true); // session born Restricted
+    expect(d.sessionRestricted("s")).toBe(true);
     const r = refusal(
       d.handle(
         req(

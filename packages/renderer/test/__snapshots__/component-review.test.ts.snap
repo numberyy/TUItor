@@ -2,8 +2,9 @@
 
 exports[`golden component-review @ 40 cols (identity + source + y/N shown) 1`] = `
 "┌─review unreviewed component──────────┐
-│ viz@1.0.0  (tainted session — runs   │
-│ no unreviewed code, ADR-0019)        │
+│ viz@1.0.0  (Restricted session —     │
+│ runs no unreviewed code, ADR-0019/   │
+│ 0027)                                │
 │ export const component = ({ ctx,   █ │
 │ container }) => {                  █ │
 │   container.add(new BoxRenderable( █ │
@@ -20,13 +21,12 @@ exports[`golden component-review @ 40 cols (identity + source + y/N shown) 1`] =
 └──────────────────────────────────────┘
                                         
                                         
-                                        
 "
 `;
 
 exports[`golden component-review @ 80 cols (identity + source + y/N shown) 1`] = `
 "┌─review unreviewed component──────────────────────────────────────────────────┐
-│ viz@1.0.0  (tainted session — runs no unreviewed code, ADR-0019)             │
+│ viz@1.0.0  (Restricted session — runs no unreviewed code, ADR-0019/0027)     │
 │ export const component = ({ ctx, container }) => {                         █ │
 │   container.add(new BoxRenderable(ctx, { id: "x", border: true }));        █ │
 │ };                                                                         █ │
@@ -50,7 +50,7 @@ exports[`golden component-review @ 80 cols (identity + source + y/N shown) 1`] =
 
 exports[`golden component-review @ 120 cols (identity + source + y/N shown) 1`] = `
 "┌─review unreviewed component──────────────────────────────────────────────────────────────────────────────────────────┐
-│ viz@1.0.0  (tainted session — runs no unreviewed code, ADR-0019)                                                     │
+│ viz@1.0.0  (Restricted session — runs no unreviewed code, ADR-0019/0027)                                             │
 │ export const component = ({ ctx, container }) => {                                                                 █ │
 │   container.add(new BoxRenderable(ctx, { id: "x", border: true }));                                                █ │
 │ };                                                                                                                 █ │

@@ -1,11 +1,11 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { basename, extname } from "node:path";
+import { basename, extname, resolve } from "node:path";
 
 // Source ingestion (ADR-0023): when `tuitor learn <arg>` resolves to a readable local file, the
-// CLI teaches FROM that file instead of treating <arg> as a bare topic — and ingesting it taints
-// the session (origin "ingestion"), capping the trust ladder at T2 (ADR-0020). This module is the
+// CLI teaches FROM that file instead of treating <arg> as a bare topic — and ingesting it restricts
+// the session (origin "ingestion"), capping the trust ladder at T2 (ADR-0027). This module is the
 // thin I/O boundary plus the one pure decision (buildLearnPlan), so the testable logic needs no
-// socket or renderer; runLearn does only the taint + learn + live-session wiring around it.
+// socket or renderer; runLearn does only the restriction + learn + live-session wiring around it.
 
 // The size cap on inlined material: it rides one prompt seed (the material is in the conversation,
 // not the frozen prefix), so it stays small. Bytes, not characters — a binary file is rejected by
@@ -33,7 +33,7 @@ function labelFromFilename(filename: string): string {
 // Never throws — any fs error returns null.
 export function readSource(
   arg: string,
-): { label: string; filename: string; content: string } | null {
+): { label: string; filename: string; content: string; path: string } | null {
   try {
     if (!existsSync(arg) || !statSync(arg).isFile()) return null;
     const bytes = readFileSync(arg);
@@ -41,7 +41,10 @@ export function readSource(
     const text = bytes.subarray(0, SOURCE_CAP_BYTES).toString("utf-8");
     const content = truncated ? text + TRUNCATION_MARKER : text;
     const filename = basename(arg);
-    return { label: labelFromFilename(filename), filename, content };
+    // The absolute path is the persisted-trust key (ADR-0027 slice 3, per-source-path): always-trust
+    // is keyed off the resolved absolute path so the same file vouched-for once is recognized next
+    // session regardless of the cwd the learner ran `tuitor learn` from.
+    return { label: labelFromFilename(filename), filename, content, path: resolve(arg) };
   } catch {
     return null;
   }
@@ -57,13 +60,14 @@ const PLAN_FIRST =
   "practice → retrieval) and ratify it, THEN open the first activity.";
 
 // The pure learn decision: given the raw CLI argument, decide the Track label, the opening seed,
-// and whether this is an ingestion. runLearn calls this and then does the I/O (taint + learn +
+// and whether this is an ingestion. runLearn calls this and then does the I/O (restriction + learn +
 // live session); keeping it pure lets the tests pin the behavior without a socket or renderer.
 export function buildLearnPlan(arg: string): {
   label: string;
   seed: string;
   ingested: boolean;
   filename?: string;
+  path?: string;
 } {
   const src = readSource(arg);
   if (!src) return { label: arg, seed: `Teach me ${arg}.${PLAN_FIRST}`, ingested: false };
@@ -72,5 +76,8 @@ export function buildLearnPlan(arg: string): {
     seed: `Teach me from this material (${src.filename}):\n\n${src.content}\n\n${PLAN_FIRST.trim()}`,
     ingested: true,
     filename: src.filename,
+    // The absolute path, the persisted-trust key (ADR-0027 slice 3): runLearn skips restriction when
+    // this path is on the always-trust list, and `--trust` / "always trust" record it under this key.
+    path: src.path,
   };
 }

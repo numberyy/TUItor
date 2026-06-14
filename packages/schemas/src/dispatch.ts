@@ -107,17 +107,54 @@ export const DispatchResponse = z.object({
 });
 export type DispatchResponse = z.infer<typeof DispatchResponse>;
 
-// Why a session became tainted, journaled alongside the sticky flag (ADR-0020; doc 6 §7).
+// Why a session became Restricted, journaled alongside the sticky flag (ADR-0027; doc 6 §7).
 // `paste` and `ingestion` are caller-driven causes; `memory_out` is the back-door cause —
-// a Dispatch read loaded a tainted-origin record into the session, with zero caller
-// cooperation. `records` names what carried it in (the offending item/concept ids), so the
-// review UI can say why a clean-looking session is tainted.
-export const TaintCause = z.object({
+// a Dispatch read loaded an untrusted-source record into the session, with zero caller
+// cooperation. The origin values KEEP their spellings: they name the CAUSE, not the verdict.
+// `records` names what carried it in (the offending item/concept ids), so the review UI can
+// say why a Trusted-looking session became Restricted.
+// `sourcePath` is the absolute path of the outside file that caused the restriction (ingestion
+// only — a paste/memory_out has no single path). It is the persisted-always-trust KEY (ADR-0027
+// slice 4): the review pane's "approve & always trust this source" persists exactly this path, so
+// the next session ingesting it opens Trusted. Optional — absent for paste/memory_out, where the
+// pane offers only a session-scoped approve (there is no path to vouch for).
+export const RestrictionCause = z.object({
   origin: z.enum(["paste", "ingestion", "memory_out"]),
   detail: z.string(),
   records: z.array(z.string()).optional(),
+  sourcePath: z.string().optional(),
 });
-export type TaintCause = z.infer<typeof TaintCause>;
+export type RestrictionCause = z.infer<typeof RestrictionCause>;
+
+// The plain-English in-frame line the learner sees the moment a session becomes Restricted (ADR-0027
+// slice 3: make restriction visible). Today restriction is INVISIBLE — a session silently caps the
+// trust ladder and the learner never learns why a custom widget paused. This is the one sentence
+// that fixes that DX bug, phrased per cause so the learner knows what brought it on. Returned here so
+// the daemon (which pushes it as a transient `notice`) and its tests read one wording, not a literal
+// each. NOT security copy — it explains the consequence ("custom widgets pause for your review"), not
+// a guarantee; the real boundary is the human review of the generated source (ADR-0006/0019).
+export function restrictionNotice(cause: RestrictionCause): string {
+  const why =
+    cause.origin === "ingestion"
+      ? "This lesson is built from an outside source"
+      : cause.origin === "paste"
+        ? "You pasted in outside material"
+        : "This session loaded learner memory from an outside source";
+  return `${why}, so any custom widget the tutor writes will pause for your review before it runs. (Restricted session — run  tuitor learn --trust <file>  to vouch for a source you trust.)`;
+}
+
+// Persisted always-trust is per-source-path (ADR-0027 owner decision: per-source-path, like VS Code
+// per-folder trust). `trustSource`/`forgetTrustedSource` carry the path; `listTrustedSources` takes
+// nothing. The path is the absolute file path the learner vouched for; the daemon stores it so the
+// NEXT session that ingests the same path opens Trusted (no review prompts). Only the renderer caller
+// may write the table — a malicious file must never be able to mark itself trusted (ADR-0027): trust
+// is a human act, gated renderer-only at the route exactly like component promotion.
+export const TrustSourceParams = z.object({ path: z.string().min(1) });
+export type TrustSourceParams = z.infer<typeof TrustSourceParams>;
+
+// One persisted always-trust row, returned by `listTrustedSources` (drives `tuitor trust --list`).
+export const TrustedSource = z.object({ path: z.string(), trustedMs: z.number().int() });
+export type TrustedSource = z.infer<typeof TrustedSource>;
 
 // The large-paste heuristic (roadmap 01 taint plumbing; ADR-0020): a single input chunk this
 // many characters or longer is treated as a candidate paste of outside material, prompting
@@ -128,7 +165,7 @@ export type TaintCause = z.infer<typeof TaintCause>;
 export const PASTE_HEURISTIC_CHARS = 200;
 
 // Is `text` a large-paste candidate by the heuristic? Pure and clock-free; the prompt and the
-// taintSession call are the renderer's, the threshold is here.
+// restrictSession call are the renderer's, the threshold is here.
 export function isLargePaste(text: string, boundary = PASTE_HEURISTIC_CHARS): boolean {
   return text.length >= boundary;
 }

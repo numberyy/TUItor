@@ -17,16 +17,25 @@ import { SceneRenderable } from "./scene";
 import type { Shell } from "./shell";
 
 // The identity + source of a quarantined Generated Component the human reviews before it may mount in a
-// tainted session (P1-6; ADR-0019/0020). The `source` is what the trust-check Refusal carried — the exact
-// text the human reads and `approveComponent` records against the id (C2).
-export type ReviewableComponent = { name: string; version: string; source: string };
+// Restricted session (P1-6; ADR-0019/0020/0027). The `source` is what the trust-check Refusal carried —
+// the exact text the human reads and `approveComponent` records against the id (C2). `trustPath` is the
+// outside-source path that Restricted the session, when an ingest set one (ADR-0027 slice 4): present →
+// the pane offers "approve & always trust this source", which persists that path so the next session
+// ingesting it opens Trusted. Absent (a paste/memory_out restriction) → the pane offers only the
+// session-scoped approve.
+export type ReviewableComponent = {
+  name: string;
+  version: string;
+  source: string;
+  trustPath?: string;
+};
 
 // How the live driver loads, supervises, and admits a Generated Component (M2/M5). Injected so a test
 // stands a fixture module + a recording report in for the real `import()` + emitEvent. `load` is the
 // PluginHost dynamic-import seam; `admit` defaults on (the renderer runs the bless gates and the driver
 // submits the verdict via recordAdmission) but a test can turn it off to isolate the mount/crash path.
 //
-// `review` is the renderer-side review-to-unlock seam (P1-6; ADR-0019). In a TAINTED session a fresh
+// `review` is the renderer-side review-to-unlock seam (P1-6; ADR-0019). In a RESTRICTED session a fresh
 // quarantined T3 is Refused at mount with `approveComponent` as the alternative — but the agent has no
 // approveComponent tool (C1), so the LEARNER must act. The daemon pushes a transient `review_component` op
 // to the live sink on that Refusal (dispatch.ts), which apply() turns into LiveDriver.reviewComponent: it
@@ -79,7 +88,7 @@ export type LiveDriverHandle = {
   // The most-recently-mounted interactive artifact, for the host's Tab focus cycle (F-FOCUS).
   active(): Renderable | undefined;
   // Mount the renderer-side review-to-unlock pane for a quarantined component the daemon Refused in a
-  // tainted session (P1-6). apply() calls this on a delivered `review_component` op (the daemon's trigger);
+  // Restricted session (P1-6). apply() calls this on a delivered `review_component` op (the daemon's trigger);
   // exposed on the handle too so a test/host can drive the pane directly without a live daemon.
   reviewComponent(component: ReviewableComponent, onApproved?: () => void): void;
 };
@@ -165,13 +174,13 @@ export class LiveDriver {
         this.shell.setLiveUsage(op.totalTokens, op.costUsd);
         break;
       case "review_component":
-        // The review-to-unlock TRIGGER (P1-6; ADR-0019/0020): the daemon Refused a fresh quarantined T3 in
-        // this tainted session and pushed the source here, because the agent has no approveComponent tool
+        // The review-to-unlock TRIGGER (P1-6; ADR-0019/0027): the daemon Refused a fresh quarantined T3 in
+        // this Restricted session and pushed the source here, because the agent has no approveComponent tool
         // (C1) — the LEARNER must review it. Mount the review pane (reviewComponent is a no-op when the
         // component seam is off — a clean-session/test driver). On approval, wake the agent to re-mount the
         // now-approved component (it re-issues the same mount, which clears the in-memory approval envelope).
         this.reviewComponent(
-          { name: op.name, version: op.version, source: op.source },
+          { name: op.name, version: op.version, source: op.source, trustPath: op.trustPath },
           () => void this.wakeForReMount(op.name, op.version),
         );
         break;
@@ -231,7 +240,7 @@ export class LiveDriver {
       return;
     }
     // A Generated Component (M5; v0.3 prereqs §2): the daemon already cleared the mount at Dispatch (the
-    // rung/taint gate), so load + supervise it through the PluginHost rather than flooring it. Needs the
+    // rung/restriction gate), so load + supervise it through the PluginHost rather than flooring it. Needs the
     // source/manifest on the op (the daemon carries them) AND the injected component seam; absent either,
     // it falls through to the Floor (a Shell with no component support, or a malformed op, degrades, never
     // crashes). The mount is async (dynamic import); kick it off and let the op stream continue.
@@ -371,7 +380,7 @@ export class LiveDriver {
   }
 
   // Mount the renderer-side review-to-unlock pane for a quarantined Generated Component the daemon Refused
-  // in a tainted session (P1-6; ADR-0019/0020). This is the human review gate: the pane shows the
+  // in a Restricted session (P1-6; ADR-0019/0027). This is the human review gate: the pane shows the
   // component's identity + FULL source, and on [y] calls `approveComponent` (the renderer-only route) to
   // add it to this session's in-memory approval envelope — so the agent's next mount of the same source
   // clears, instead of T3 being dead in exactly the sessions where the trust ladder matters. `onApproved`
@@ -389,6 +398,7 @@ export class LiveDriver {
       name: component.name,
       version: component.version,
       source: component.source,
+      trustPath: component.trustPath,
       onResolve: (approved) => {
         // The verdict is in — tear the pane down (it must not linger as a stale Tab target) and, on
         // approve, fire the callback so the host re-drives the now-approved mount. A decline leaves the

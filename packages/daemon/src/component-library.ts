@@ -19,7 +19,7 @@ import type { Clock } from "./registrar";
 // in Dispatch, never persisted, ADR-0020). The clock is injected (ADR-0010): no ambient time.
 
 // blessed→approved demotion fires past this many crashes (v0.3 prereqs §5). A blessed component that
-// keeps crashing is no longer trustworthy enough to mount unreviewed in a tainted session, so it drops
+// keeps crashing is no longer trustworthy enough to mount unreviewed in a Restricted session, so it drops
 // a rung and leaves search until a human re-blesses it.
 export const CRASH_DEMOTE_THRESHOLD = 3;
 
@@ -122,7 +122,7 @@ export class ComponentLibrary {
   }
 
   // The full stored component, source included — for the bless ceremony's source-diff review and the
-  // mount taint check (which needs the rung). The agent's get_component route returns manifest+snapshot
+  // mount restriction check (which needs the rung). The agent's get_component route returns manifest+snapshot
   // only (componentHit), never this; source crossing the agent seam is a separate, deliberate act.
   get(id: string): Component | undefined {
     const row = this.db
@@ -132,7 +132,7 @@ export class ComponentLibrary {
   }
 
   // The current rung of a component named by id, or undefined if the library has never seen it (a
-  // fresh quarantined-but-unstored mount). The mount taint check reads this to decide blessed→pass.
+  // fresh quarantined-but-unstored mount). The mount restriction check reads this to decide blessed→pass.
   rungOf(id: string): Rung | undefined {
     const row = this.db
       .query<{ rung: Rung }, [string]>("SELECT rung FROM components WHERE id = ?")

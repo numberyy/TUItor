@@ -29,6 +29,7 @@ import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
 import { startReviewSession } from "./review";
 import { formatLibrary, formatStats } from "./stats";
+import { type AskTrust, applyIngestTrust, runTrust } from "./trust";
 
 // The tuitor CLI: a Dispatch client over the socket. v0.1's commands:
 //   tuitor learn "<topic>"  — create-or-reopen the Track, run the Syllabus propose→ratify flow,
@@ -152,14 +153,16 @@ async function runLiveSession(
 export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
+  opts: { trust?: boolean; ask?: AskTrust } = {},
 ): Promise<void> {
   // Pre-flight BEFORE opening the daemon or writing anything: a never-configured learner gets the
   // actionable setup message and exits here, so a failed first run leaves no orphaned, never-started
   // Track behind (runLiveSession re-checks, but only after `learn` has written the Track).
   if (!tutorConfiguredOrReport(env)) process.exit(1);
   // Source ingestion (ADR-0023): if `topic` resolves to a readable local file, teach FROM it — the
-  // Track opens on the file's human label (not the path), and ingesting taints the session, capping
-  // the trust ladder at T2. A bare topic is unchanged (ingested:false → byte-identical old path).
+  // Track opens on the file's human label (not the path), and ingesting an untrusted source makes the
+  // session Restricted, capping the trust ladder at T2. A bare topic is unchanged (ingested:false →
+  // byte-identical old path).
   const plan = buildLearnPlan(topic);
   const deps = liveDeps();
   const session = deps.sessionId();
@@ -167,13 +170,18 @@ export async function runLearn(
   const caller = socketCaller(conn, session);
   // Override sessionId so the Caller's session matches the one learn opens (one sitting, one id).
   await learn(caller, plan.label, { ...deps, sessionId: () => session });
-  if (plan.ingested) {
-    // Taint before the lesson opens: the material is untrusted content of unknown provenance, so
-    // the session runs no unreviewed T3 code (ADR-0020). Reuses the existing taintSession seam.
-    await caller.send(
-      "taintSession",
-      { session, cause: { origin: "ingestion", detail: `ingested ${plan.filename}` } },
-      deps.clock(),
+  if (plan.ingested && plan.path) {
+    // The entry-trust decision (ADR-0027 slice 3). Default is RESTRICTED — but the learner can vouch
+    // for the source: `--trust`, a remembered always-trust (persisted per-path, honored here), or the
+    // interactive entry prompt. applyIngestTrust folds these together, persists a vouched path, and
+    // restricts unless trusted (the daemon then surfaces the plain-English RESTRICTED notice in-frame).
+    // All three routes it touches are renderer-only writes — a malicious file can never trust itself.
+    await applyIngestTrust(
+      caller,
+      session,
+      { path: plan.path, filename: plan.filename ?? topic },
+      opts,
+      deps.clock,
     );
   }
   // Seed the agent so a fresh lesson opens on the topic (or the inlined material) — the simpler
@@ -204,8 +212,8 @@ async function resumeTrackLive(
   // The agent's opening turn IS the warm-up (it revisits recentStruggles/decayForecast from its frozen
   // prefix). We do NOT arm a daemon-side recap queue here (the old startRecap): the agent has no recap
   // tool to drive it and nothing called reviewNext, so the armed queue never mounted — yet startRecap's
-  // taintConsumed tainted the cold session for recap items the learner never saw (ADR-0020). Arming a
-  // queue that taints but is never displayed is the dead-end the audit named; the offline-review session
+  // restriction.consumed restricted the cold session for recap items the learner never saw (ADR-0027).
+  // Arming a queue that restricts but is never displayed is the dead-end the audit named; the offline-review session
   // (`tuitor review`) is the real recap-quiz surface, driven end-to-end. The seed wording still reflects
   // whether there is recent work to revisit (plan.recapItems, computed daemon-side as the warm-up hint).
   let seed: string | undefined;
@@ -234,17 +242,18 @@ async function resumeConceptLive(
   const newSession = deps.sessionId();
   const caller = socketCaller(conn, newSession);
   const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
-  // ADR-0020: seeding the chosen Concept's LABEL into this session loads text-bearing learner memory.
-  // If the Concept is tainted-origin (e.g. minted from an ingested PDF), TAINT this session so it runs
-  // no unreviewed T3 code — the same memory-out propagation a tainted Item load triggers. Resolve the
-  // Concept's provenance by id (the screen passes the id for exactly this), then taint before the seed.
+  // ADR-0027: seeding the chosen Concept's LABEL into this session loads text-bearing learner memory.
+  // If the Concept is untrusted-origin (e.g. minted from an ingested PDF), RESTRICT this session so it
+  // runs no unreviewed T3 code — the same memory-out propagation an untrusted Item load triggers.
+  // Resolve the Concept's provenance by id (the screen passes the id for exactly this), then restrict
+  // before the seed.
   const prov = await caller.send("conceptProvenance", { concept: conceptId }, deps.clock());
   if (
     prov.result.outcome === "ok" &&
     (prov.result.value as { tainted?: boolean } | null)?.tainted === true
   ) {
     await caller.send(
-      "taintSession",
+      "restrictSession",
       {
         session: plan.session,
         cause: { origin: "memory_out", detail: `focused concept ${conceptId}` },
@@ -707,6 +716,9 @@ const HELP = `tuitor — agent-driven terminal learning (pre-release — \`tuito
 usage:
   tuitor                   home: your Subjects → Tracks (mastery + due); pick one to continue
   tuitor learn "<topic>"   create or reopen a Track and begin a lesson
+  tuitor learn <file> [--trust]  teach from a local file; restricted by default, --trust to vouch for it
+  tuitor trust --list      list the outside sources you've chosen to always trust
+  tuitor trust --forget <path>  forget an always-trusted source
   tuitor resume            jump straight back into your last Track (warm within ~4h, else a cold recap)
   tuitor review            review your due cards offline, with zero tokens (no tutor needed)
   tuitor model [track]     open your learner model: every Concept's mastery, decay, prereqs; pick one to focus
@@ -771,12 +783,21 @@ if (import.meta.main) {
   } else if (cmd === "mcp") {
     await runMcp();
   } else if (cmd === "learn") {
-    const topic = process.argv[3];
+    // `--trust` may appear before or after the topic/file (ADR-0027 slice 3): vouch for the source so
+    // the session opens Trusted. The topic is the first non-flag positional, so a stray flag is never
+    // mistaken for a Track named "--trust".
+    const rest = process.argv.slice(3);
+    const trust = rest.includes("--trust");
+    const topic = rest.find((a) => !a.startsWith("--"));
     if (!topic) {
-      process.stderr.write('usage: tuitor learn "<topic>"\n');
+      process.stderr.write('usage: tuitor learn "<topic>" [--trust]\n');
       process.exit(2);
     }
-    await runLearn(topic);
+    await runLearn(topic, process.env, { trust });
+  } else if (cmd === "trust") {
+    // `tuitor trust --list` (default) / `tuitor trust --forget <path>`: manage the persisted
+    // always-trust list (ADR-0027 slice 3).
+    await runTrust(process.argv.slice(3));
   } else if (cmd === "resume") {
     await runResume();
   } else if (cmd === "review") {

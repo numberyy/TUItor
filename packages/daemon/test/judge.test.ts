@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { JudgeVerdict } from "@tuitor/schemas";
-import { gradeFromVerdict } from "../src/index";
+import type { JudgeRubric, JudgeVerdict } from "@tuitor/schemas";
+import { grade } from "../src/index";
 import { harness, judgedAttempt, RUBRIC, seedScheduled } from "./conductor-helpers";
 
 // The daemon-side judge drain (v0.2; prerequisites §3, plans/08). The Conductor owns the queue: a
@@ -43,11 +43,25 @@ function enqueueViaReview(
   return row.id;
 }
 
-describe("gradeFromVerdict — the judged grade mapping (plans/08)", () => {
+describe("the Grader's judged strategy — verdict grade mapping (plans/08)", () => {
+  // A rubric whose floor lets a confident verdict grade (so we read the mapped rung off the report).
+  const rubric: JudgeRubric = {
+    version: 1,
+    criteria: [{ id: "c", description: "d" }],
+    confidenceThreshold: 0.7,
+  };
+  function rung(v: JudgeVerdict["verdict"]): string | undefined {
+    const out = grade({
+      graderType: "judged",
+      verdict: { verdict: v, misconceptions: [], confidence: 0.9, rationale: "r" },
+      rubric,
+    });
+    return out.graded ? out.report.fsrsGrade : undefined;
+  }
   test("wrong -> Again, gaps -> Hard, solid -> Good", () => {
-    expect(gradeFromVerdict("wrong")).toBe("again");
-    expect(gradeFromVerdict("gaps")).toBe("hard");
-    expect(gradeFromVerdict("solid")).toBe("good");
+    expect(rung("wrong")).toBe("again");
+    expect(rung("gaps")).toBe("hard");
+    expect(rung("solid")).toBe("good");
   });
 });
 

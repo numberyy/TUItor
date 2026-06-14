@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { buildLearnPlan, readSource, SOURCE_CAP_BYTES } from "../src/ingestion";
 
 // Source ingestion (ADR-0023): the pure decision is testable without a socket or renderer. The
-// taint emission itself rides runLearn (socket + live session) and is integration-covered by the
-// dogfood; here we pin the file-vs-topic decision, the size/binary handling, and the seed shape —
-// buildLearnPlan's `ingested` flag is exactly what gates the taintSession call in runLearn.
+// restriction emission itself rides runLearn (socket + live session) and is integration-covered by
+// the dogfood; here we pin the file-vs-topic decision, the size/binary handling, and the seed shape —
+// buildLearnPlan's `ingested` flag is exactly what gates the restrictSession call in runLearn.
 
 let dir: string;
 beforeEach(() => {

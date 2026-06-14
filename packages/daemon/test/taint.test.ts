@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { DispatchContext, TaintCause } from "@tuitor/schemas";
+import type { RestrictionCause } from "@tuitor/schemas";
 import { Dispatch, openDb, Registrar } from "../src/index";
 import { HINTS, MCQ, REF, req } from "./helpers";
 
@@ -7,8 +7,6 @@ function mk() {
   const db = openDb(":memory:");
   return { db, d: new Dispatch(db) };
 }
-
-const ctx = (nowMs: number, session?: string): DispatchContext => ({ nowMs, session });
 
 // Open a session with one item born in it. `tainted` controls the session/item birth taint.
 function sessionWithItem(reg: Registrar, session: string, itemId: string, tainted: boolean) {
@@ -33,14 +31,23 @@ function sessionWithItem(reg: Registrar, session: string, itemId: string, tainte
 }
 
 describe("Taint stickiness (ADR-0020 §1)", () => {
-  test("an explicit taintSession marks the session and reads back tainted", () => {
+  test("an explicit restrictSession marks the session and reads back restricted", () => {
     const { db, d } = mk();
     const reg = new Registrar(db, () => 1);
     reg.openTrack("t", "Rust", "s", false);
     reg.openSession("s", "t", false);
-    expect(d.sessionTainted("s")).toBe(false);
-    d.taintSession("s", { origin: "paste", detail: "big paste" }, ctx(10));
-    expect(d.sessionTainted("s")).toBe(true);
+    expect(d.sessionRestricted("s")).toBe(false);
+    d.handle(
+      req(
+        "restrictSession",
+        { session: "s", cause: { origin: "paste", detail: "big paste" } },
+        10,
+        "r0",
+        "s",
+        "renderer",
+      ),
+    );
+    expect(d.sessionRestricted("s")).toBe(true);
   });
 
   test("removal can't untaint: there is no clear path — taint only ever sets", () => {
@@ -48,10 +55,28 @@ describe("Taint stickiness (ADR-0020 §1)", () => {
     const reg = new Registrar(db, () => 1);
     reg.openTrack("t", "Rust", "s", false);
     reg.openSession("s", "t", false);
-    d.taintSession("s", { origin: "ingestion", detail: "pdf" }, ctx(10));
+    d.handle(
+      req(
+        "restrictSession",
+        { session: "s", cause: { origin: "ingestion", detail: "pdf" } },
+        10,
+        "r0",
+        "s",
+        "renderer",
+      ),
+    );
     // No API clears it; a second call cannot lower it.
-    d.taintSession("s", { origin: "paste", detail: "noise" }, ctx(20));
-    expect(d.sessionTainted("s")).toBe(true);
+    d.handle(
+      req(
+        "restrictSession",
+        { session: "s", cause: { origin: "paste", detail: "noise" } },
+        20,
+        "r1",
+        "s",
+        "renderer",
+      ),
+    );
+    expect(d.sessionRestricted("s")).toBe(true);
   });
 
   test("tainting an already-tainted session is idempotent and preserves the original cause", () => {
@@ -59,17 +84,30 @@ describe("Taint stickiness (ADR-0020 §1)", () => {
     const reg = new Registrar(db, () => 1);
     reg.openTrack("t", "Rust", "s", false);
     reg.openSession("s", "t", false);
-    const first: TaintCause = { origin: "ingestion", detail: "the original pdf" };
-    d.taintSession("s", first, ctx(10));
-    d.taintSession("s", { origin: "paste", detail: "a later paste" }, ctx(20));
-    // Exactly one taint row is journaled, and it carries the first cause.
-    const taintRows = db
+    const first: RestrictionCause = { origin: "ingestion", detail: "the original pdf" };
+    d.handle(req("restrictSession", { session: "s", cause: first }, 10, "r0", "s", "renderer"));
+    d.handle(
+      req(
+        "restrictSession",
+        { session: "s", cause: { origin: "paste", detail: "a later paste" } },
+        20,
+        "r1",
+        "s",
+        "renderer",
+      ),
+    );
+    // applyRestriction journals the cause row exactly once (its callId ends in `:restrict`); the
+    // second wire call early-returns before journaling another, so only the first cause survives.
+    // (handle() journals its own outer envelope per call — those are the wire round-trip, not the
+    // cause row; the idempotency property is about the single cause-bearing row.)
+    const causeRows = db
       .query<{ request: string }, [string]>(
-        "SELECT request FROM journal WHERE session_id = ? AND method = 'taintSession' ORDER BY id",
+        "SELECT request FROM journal WHERE session_id = ? AND method = 'restrictSession' AND json_extract(request, '$.callId') LIKE '%:restrict' ORDER BY id",
       )
       .all("s");
-    expect(taintRows.length).toBe(1);
-    const cause = (JSON.parse(taintRows[0]?.request ?? "{}").params as { cause: TaintCause }).cause;
+    expect(causeRows.length).toBe(1);
+    const cause = (JSON.parse(causeRows[0]?.request ?? "{}").params as { cause: RestrictionCause })
+      .cause;
     expect(cause.detail).toBe("the original pdf");
   });
 });
@@ -80,16 +118,25 @@ describe("The taint cause's provenance appears in the Journal (ADR-0020 §1)", (
     const reg = new Registrar(db, () => 1);
     reg.openTrack("t", "Rust", "s", false);
     reg.openSession("s", "t", false);
-    d.taintSession("s", { origin: "paste", detail: "essay", records: ["src-1"] }, ctx(5));
+    d.handle(
+      req(
+        "restrictSession",
+        { session: "s", cause: { origin: "paste", detail: "essay", records: ["src-1"] } },
+        5,
+        "r0",
+        "s",
+        "renderer",
+      ),
+    );
     const row = db
       .query<{ request: string; response: string }, [string]>(
-        "SELECT request, response FROM journal WHERE session_id = ? AND method = 'taintSession'",
+        "SELECT request, response FROM journal WHERE session_id = ? AND method = 'restrictSession'",
       )
       .get("s");
-    const cause = (JSON.parse(row?.request ?? "{}").params as { cause: TaintCause }).cause;
+    const cause = (JSON.parse(row?.request ?? "{}").params as { cause: RestrictionCause }).cause;
     expect(cause.origin).toBe("paste");
     expect(cause.records).toEqual(["src-1"]);
-    expect(JSON.parse(row?.response ?? "{}").result.value.tainted).toBe(true);
+    expect(JSON.parse(row?.response ?? "{}").result.value.restricted).toBe(true);
   });
 });
 
@@ -101,11 +148,11 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     sessionWithItem(reg, "A", "dirty", true);
     // Fresh session B opens clean.
     reg.openSession("B", "t", false);
-    expect(d.sessionTainted("B")).toBe(false);
+    expect(d.sessionRestricted("B")).toBe(false);
     // B reads the tainted-origin item through Dispatch — and becomes tainted, no cooperation.
     const r = d.handle(req("itemState", { item: "dirty" }, 200, "rb", "B"));
     expect(r.result.outcome).toBe("ok");
-    expect(d.sessionTainted("B")).toBe(true);
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 
   test("the propagation is checked at Dispatch before any tier logic — the journal shows the memory_out cause", () => {
@@ -116,10 +163,10 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     d.handle(req("itemState", { item: "dirty" }, 200, "rb", "B"));
     const taint = db
       .query<{ request: string }, [string]>(
-        "SELECT request FROM journal WHERE session_id = ? AND method = 'taintSession'",
+        "SELECT request FROM journal WHERE session_id = ? AND method = 'restrictSession'",
       )
       .get("B");
-    const cause = (JSON.parse(taint?.request ?? "{}").params as { cause: TaintCause }).cause;
+    const cause = (JSON.parse(taint?.request ?? "{}").params as { cause: RestrictionCause }).cause;
     expect(cause.origin).toBe("memory_out");
     expect(cause.records).toContain("A");
   });
@@ -130,7 +177,7 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     sessionWithItem(reg, "A", "clean", false);
     reg.openSession("B", "t", false);
     d.handle(req("itemState", { item: "clean" }, 200, "rb", "B"));
-    expect(d.sessionTainted("B")).toBe(false);
+    expect(d.sessionRestricted("B")).toBe(false);
   });
 
   test("an Item authored with tainted=false in a TAINTED session is still born tainted → re-taints a later reader", () => {
@@ -138,10 +185,10 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     const reg = new Registrar(db, () => 100);
     reg.openTrack("t", "Rust", "A", false);
     reg.openSession("A", "t", false);
-    // Session A is tainted by ingested material AFTER opening, before the agent authors anything.
+    // Session A is Restricted by ingested material AFTER opening, before the agent authors anything.
     d.handle(
       req(
-        "taintSession",
+        "restrictSession",
         { session: "A", cause: { origin: "ingestion", detail: "doc.md" } },
         150,
         "ti",
@@ -169,9 +216,9 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     // A fresh clean session B loads the Item → it re-taints B (memory-out), because the Item carries
     // the tainted provenance even though the author's explicit param was false (ADR-0020).
     reg.openSession("B", "t", false);
-    expect(d.sessionTainted("B")).toBe(false);
+    expect(d.sessionRestricted("B")).toBe(false);
     d.handle(req("itemState", { item: "i" }, 200, "rb", "B"));
-    expect(d.sessionTainted("B")).toBe(true);
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 
   test("a read returning a mix of clean and tainted-origin records still taints", () => {
@@ -207,7 +254,7 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     // dueReviews returns both items; the mix must still taint B.
     const r = d.handle(req("dueReviews", { nowMs: 10 ** 13 }, 200, "due", "B"));
     expect(r.result.outcome).toBe("ok");
-    expect(d.sessionTainted("B")).toBe(true);
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 
   test("a recentStruggles read of a tainted-origin struggle Item taints the resuming session (v0.4b)", () => {
@@ -246,12 +293,12 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     );
     // Fresh session B opens clean, on the same Track.
     reg.openSession("B", "t", false);
-    expect(d.sessionTainted("B")).toBe(false);
+    expect(d.sessionRestricted("B")).toBe(false);
     // B reads its recent struggles (the route resolves the Track from the session) — and is tainted
     // by the tainted-origin struggle prompt it loads (ADR-0020 memory-out via the route's taintConsumed).
     const r2 = d.handle(req("recentStruggles", { session: "B" }, 300, "rs", "B"));
     expect(r2.result.outcome).toBe("ok");
-    expect(d.sessionTainted("B")).toBe(true);
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 
   test("conceptProvenance exposes a Concept's taint so `tuitor model` select can taint the focused session (v0.4)", () => {
@@ -290,13 +337,13 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     // Concept label into the agent's context, so loading it must taint t2's session (ADR-0020 memory-out).
     reg.openTrack("t2", "Rust testing", "B", false);
     reg.openSession("B", "t2", false);
-    expect(d.sessionTainted("B")).toBe(false);
+    expect(d.sessionRestricted("B")).toBe(false);
     const r = d.handle(req("placeTrack", { subject: "Rust", session: "B" }, 200, "p2", "B"));
     expect(r.result.outcome).toBe("ok");
     expect(
       (r.result as { value: { siblings: { concept: string }[] } }).value.siblings,
     ).toHaveLength(1);
-    expect(d.sessionTainted("B")).toBe(true);
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 
   test("memory-out taint is itself sticky and idempotent across repeated reads", () => {
@@ -308,7 +355,7 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     d.handle(req("itemState", { item: "dirty" }, 300, "r2", "B"));
     const rows = db
       .query<{ n: number }, [string]>(
-        "SELECT COUNT(*) AS n FROM journal WHERE session_id = ? AND method = 'taintSession'",
+        "SELECT COUNT(*) AS n FROM journal WHERE session_id = ? AND method = 'restrictSession'",
       )
       .get("B");
     expect(rows?.n).toBe(1); // tainted once, not on every read
@@ -321,7 +368,29 @@ describe("Memory-out taint propagation, end-to-end (ADR-0020 §4)", () => {
     reg.openSession("B", "t", false);
     // mastery returns only numbers (coverage/retention) — no text-bearing record, no taint.
     d.handle(req("mastery", { concept: "c" }, 200, "m", "B"));
-    expect(d.sessionTainted("B")).toBe(false);
+    expect(d.sessionRestricted("B")).toBe(false);
+  });
+
+  // Consolidation / deletion-test property (ADR-0027; audit P2-E): ALL memory-out propagation flows
+  // through the ONE Trust-module seam dispatch calls in handle() (trust.propagate), driven by a route's
+  // opt-in `restriction` declaration — never per-route bespoke code. itemState DECLARES its seam, so it
+  // restricts; exportItems returns the SAME text-bearing Item but DECLARES no seam (it is an
+  // EXPORT/DISPLAY read, never loaded into a session), so it propagates nothing. The seam is single and
+  // opt-in: deleting trust.ts would break propagation in exactly that one place, not route-by-route.
+  test("propagation is single-seam: a declared read restricts, an undeclared text read does not", () => {
+    const { db, d } = mk();
+    const reg = new Registrar(db, () => 100);
+    sessionWithItem(reg, "A", "dirty", true);
+    // A fresh session reading the tainted-origin Item through exportItems (NO restriction declaration)
+    // stays Trusted — propagation is not scattered per-route, it is the one declared seam or nothing.
+    reg.openSession("C", "t", false);
+    const exp = d.handle(req("exportItems", {}, 250, "undecl", "C"));
+    expect(exp.result.outcome).toBe("ok");
+    expect(d.sessionRestricted("C")).toBe(false);
+    // The SAME Item through itemState (which DOES declare the seam) restricts — same mechanism, one place.
+    reg.openSession("B", "t", false);
+    d.handle(req("itemState", { item: "dirty" }, 200, "decl", "B"));
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 });
 
@@ -371,11 +440,11 @@ describe("Memory-out taint through the Conductor and resume (ADR-0020 §4, findi
     seedScheduled(reg, "t", "A", "dirty", true);
     // A fresh clean Review session B starts a review — far-future clock so the Item is due.
     reg.openSession("B", "t", false);
-    expect(d.sessionTainted("B")).toBe(false);
+    expect(d.sessionRestricted("B")).toBe(false);
     const started = d.handle(req("startReview", {}, 10 ** 13, "sr", "B"));
     expect(started.result.outcome).toBe("ok");
     // startReview returns only a count, yet B has consumed the tainted due queue — B is tainted.
-    expect(d.sessionTainted("B")).toBe(true);
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 
   test("reviewNext mounting a tainted-origin Item taints the reviewing session", () => {
@@ -387,7 +456,7 @@ describe("Memory-out taint through the Conductor and resume (ADR-0020 §4, findi
     // Even if startReview's propagation were removed, next() surfaces the Item's prompt text.
     const step = d.handle(req("reviewNext", {}, 10 ** 13, "rn", "B"));
     expect(step.result.outcome).toBe("ok");
-    expect(d.sessionTainted("B")).toBe(true);
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 
   test("a cold-resume recap of a tainted-origin Item taints the resuming session", () => {
@@ -400,7 +469,7 @@ describe("Memory-out taint through the Conductor and resume (ADR-0020 §4, findi
     const plan = d.handle(req("resumeTrack", { track: "t", newSession: "B" }, 10 ** 13, "rt"));
     expect(plan.result.outcome).toBe("ok");
     // The fresh cold Session B was seeded with the tainted recap — it is tainted, no cooperation.
-    expect(d.sessionTainted("B")).toBe(true);
+    expect(d.sessionRestricted("B")).toBe(true);
   });
 
   test("a clean Track's review never taints the reviewing session", () => {
@@ -410,7 +479,7 @@ describe("Memory-out taint through the Conductor and resume (ADR-0020 §4, findi
     reg.openSession("B", "t", false);
     d.handle(req("startReview", {}, 10 ** 13, "sr", "B"));
     d.handle(req("reviewNext", {}, 10 ** 13, "rn", "B"));
-    expect(d.sessionTainted("B")).toBe(false);
+    expect(d.sessionRestricted("B")).toBe(false);
   });
 
   test("the reviewing session's taint records the memory_out cause in the Journal", () => {
@@ -421,32 +490,38 @@ describe("Memory-out taint through the Conductor and resume (ADR-0020 §4, findi
     d.handle(req("startReview", {}, 10 ** 13, "sr", "B"));
     const taint = db
       .query<{ request: string }, [string]>(
-        "SELECT request FROM journal WHERE session_id = ? AND method = 'taintSession'",
+        "SELECT request FROM journal WHERE session_id = ? AND method = 'restrictSession'",
       )
       .get("B");
-    const cause = (JSON.parse(taint?.request ?? "{}").params as { cause: TaintCause }).cause;
+    const cause = (JSON.parse(taint?.request ?? "{}").params as { cause: RestrictionCause }).cause;
     expect(cause.origin).toBe("memory_out");
     expect(cause.records).toContain("A");
   });
 });
 
-describe("taintSession is routable over the wire (uniform seam)", () => {
-  test("a taintSession envelope marks the session and returns ok", () => {
+describe("restrictSession is routable over the wire (uniform seam)", () => {
+  test("a restrictSession envelope marks the session and returns ok", () => {
     const { db, d } = mk();
     const reg = new Registrar(db, () => 1);
     reg.openTrack("t", "Rust", "s", false);
     reg.openSession("s", "t", false);
     const r = d.handle(
-      req("taintSession", { session: "s", cause: { origin: "paste", detail: "x" } }, 5, "t0", "s"),
+      req(
+        "restrictSession",
+        { session: "s", cause: { origin: "paste", detail: "x" } },
+        5,
+        "t0",
+        "s",
+      ),
     );
     expect(r.result.outcome).toBe("ok");
-    expect(d.sessionTainted("s")).toBe(true);
+    expect(d.sessionRestricted("s")).toBe(true);
   });
 
-  test("a taintSession envelope with a malformed cause is Refused, never throws", () => {
+  test("a restrictSession envelope with a malformed cause is Refused, never throws", () => {
     const { d } = mk();
     const r = d.handle(
-      req("taintSession", { session: "s", cause: { origin: "bogus" } }, 5, "t1", "s"),
+      req("restrictSession", { session: "s", cause: { origin: "bogus" } }, 5, "t1", "s"),
     );
     expect(r.result.outcome).toBe("refusal");
   });

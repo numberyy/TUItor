@@ -10,16 +10,19 @@ import {
   SessionManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { DispatchResponse } from "@tuitor/schemas";
+import type { Digest, DispatchResponse } from "@tuitor/schemas";
 import { codexAuthStorage } from "./codex-auth";
 import type { ProviderModelConfig } from "./config";
 import {
   type AssembledMessage,
   assemble,
+  ContextBudgetError,
   type ConversationEntry,
+  compact,
   type FrozenContext,
+  renderDigest,
 } from "./context";
-import type { DispatchMove } from "./port";
+import type { AgentPort, DispatchMove, EmitTurnMove } from "./port";
 import { PEDAGOGY_PROMPT } from "./prompt";
 import { callTool, TUTORING_TOOLS, type TutoringTool } from "./tools";
 import { zodToTypebox } from "./typebox";
@@ -542,4 +545,187 @@ export async function createPiSession(
         },
       }
     : result;
+}
+
+// The connection-bound emitters the pi adapter needs from the agent process, each parameterized
+// by the wake's `nowMs` (the shared loop owns the clock — pi no longer keeps its own monotonic
+// counter). `move` carries a tutoring tool call to the daemon (the agent caller) and returns the
+// DispatchResponse for the model; the four transient sinks (trace/text/tool/usage) are
+// fire-and-forget side channels (never journaled, never in the frozen context). In production
+// these are the agent client's emitMove/emitTrace/emitText/emitToolActivity bound to the live
+// connection; a test injects recording stubs, so the whole pi port runs with no socket.
+export type PiConnEmitters = {
+  move: (call: DispatchMove["call"], nowMs: number) => Promise<DispatchResponse>;
+  trace?: (text: string, nowMs: number) => void;
+  text?: (text: string, nowMs: number) => void;
+  toolActivity?: (
+    op: {
+      phase: "start" | "end";
+      id: string;
+      name: string;
+      summary?: string;
+      ok?: boolean;
+      ms?: number;
+    },
+    nowMs: number,
+  ) => void;
+  usage?: (usage: TurnUsage, nowMs: number) => void;
+};
+
+// What createPiAgent needs to stand up the pi port: the provider/model config, the data dir for
+// session files, the once-frozen profile snapshot (ADR-0011), and the connection-bound emitters.
+// A test injects `model` (pi's faux model) and `traceNow`/`traceTimer` exactly as PiSessionDeps does.
+export type PiAgentDeps = {
+  config: ProviderModelConfig;
+  dataDir: string;
+  profileSnapshot: string;
+  emitters: PiConnEmitters;
+  model?: unknown;
+  traceNow?: () => number;
+  traceTimer?: TraceTimer;
+};
+
+// The one-line recovery re-prompt (audit P0-6). Fed back to the model when a wake mounted nothing and
+// produced no prose — the model's failed tool call (a Zod validation error or a Registrar Refusal) is
+// already in its in-turn transcript, so this only has to tell it to repair and finish with something on
+// screen. Kept terse: it is a transient turn message, never the frozen prefix.
+const RECOVERY_NUDGE =
+  "Your last move did not put anything on the learner's screen (a tool call failed or was refused). " +
+  "Read the error in your previous tool result, fix the call, and end this turn with one mounted activity " +
+  "(a worked-example, quiz, or flashcard) — never leave the screen blank.";
+
+// The pi adapter's per-wake mutable state, shared between the PiAgent's `turn` and the pi
+// session's tool-call emit + transient sinks (which pi invokes from inside session.prompt / its
+// hooks, where there is no nowMs to thread). `now` is the wake's shared timestamp, set at the top
+// of each turn; `mounted` is the propose-failure recovery flag (audit P0-6), reset per wake and
+// flipped true the instant a `mount` move returns ok. Both adapters keep one timestamp per wake
+// (never per-move), so the journaled cadence is honest and replay is byte-stable (ADR-0011).
+type PiWakeState = { now: number; mounted: boolean };
+
+// The pi adapter as an AgentPort (ADR-0002, ADR-0017; doc 6 §6): the model loop sits behind the
+// SAME seam the scripted adapter does, driven by the SAME shared wake loop (client.ts). Each
+// `turn` is one wake: append the Digest to the append-only conversation (ADR-0011), assert the
+// context still fits (loud before the model is prompted — pi swallows in-hook throws), prompt the
+// model with the rendered Digest, recover once if the wake mounted nothing, then mount the tutor's
+// prose as a markdown card. The model's tool calls reach the daemon through the session emit
+// (wired to the connection in createPiAgent); the prose mount rides the wake loop's own `emit`.
+// The clock is the wake's `nowMs`, passed in by the shared loop — every move and side-channel a
+// wake emits shares it (ADR-0011 cadence). Respawn warm-resumes by construction (the pi session
+// file under the data dir plus Registrar state carry the session). Deleting AgentPort breaks
+// this loop, not just the scripted fixture — production runs the pi port through the shared path.
+export class PiAgent implements AgentPort {
+  constructor(
+    private readonly session: CreateAgentSessionResult["session"],
+    private readonly conversation: ConversationEntry[],
+    private readonly deps: PiSessionDeps,
+    private readonly wake: PiWakeState,
+    readonly disposeTrace: (() => void) | undefined,
+  ) {}
+
+  async turn(digest: Digest, emit: EmitTurnMove, nowMs: number): Promise<void> {
+    this.wake.now = nowMs;
+    this.wake.mounted = false;
+    this.conversation.push({ kind: "digest", digest });
+    ensureContextFits(this.deps, this.conversation);
+    await this.session.prompt(renderDigest(digest));
+    // Propose-failure recovery (audit P0-6): if the wake mounted nothing (a malformed/refused propose the
+    // model never repaired, and no prose to mount below either), the turn would end on a blank screen. The
+    // tool failure already reached the model as a tool result inside session.prompt(); here we re-prompt
+    // ONCE with an explicit recovery nudge so it fixes the call and mounts. One retry only: if it still
+    // mounts nothing, the wake ends (the next learner action wakes it again) rather than looping forever.
+    const tutorText = this.session.getLastAssistantText();
+    if (!this.wake.mounted && !(tutorText && tutorText.length > 0)) {
+      await this.session.prompt(RECOVERY_NUDGE);
+    }
+    const finalText = this.session.getLastAssistantText();
+    accumulateTutorTurn(this.conversation, finalText);
+    // Show the tutor's prose to the learner. The agent teaches by mounting widgets, but it also
+    // talks (greetings, transitions, the explanation around a widget) — and that text has no other
+    // path to the renderer (only mounts ride the canvas channel). So a turn that produced prose
+    // mounts it as a markdown card in the transcript; a tool-only turn (pi returns undefined) mounts
+    // nothing. Reuses the markdown prefab + the canvas-push channel via the wake loop's own emit.
+    if (finalText && finalText.length > 0) {
+      await emit(
+        {
+          kind: "dispatch",
+          call: {
+            method: "mount",
+            params: {
+              handle: `tutor:${nowMs}`,
+              artifact: { kind: "prefab", name: "markdown", props: { text: finalText } },
+              placement: "flow",
+            },
+          },
+        },
+        nowMs,
+      );
+    }
+  }
+
+  dispose(): void {
+    this.disposeTrace?.();
+    this.session.dispose();
+  }
+}
+
+// Build the pi port (ADR-0002, ADR-0017): wire the connection emitters through the shared per-wake
+// state into PiSessionDeps, create the pi session, and hand back a PiAgent the shared wake loop
+// drives. The session's tool-call emit flips `wake.mounted` on a successful mount (the one place
+// every tutoring move flows through) and stamps each move + side channel with `wake.now` (set by
+// `turn`), so the pi port keeps the per-wake clock cadence without owning its own counter. The
+// profile snapshot is fetched ONCE by the caller before this (ADR-0011: frozen for the session).
+export async function createPiAgent(deps: PiAgentDeps): Promise<PiAgent> {
+  const conversation: ConversationEntry[] = [];
+  const wake: PiWakeState = { now: 0, mounted: false };
+  const { emitters } = deps;
+  const sessionDeps: PiSessionDeps = {
+    config: deps.config,
+    dataDir: deps.dataDir,
+    model: deps.model,
+    frozen: buildFrozenContext(deps.profileSnapshot),
+    conversation,
+    traceNow: deps.traceNow,
+    traceTimer: deps.traceTimer,
+    emit: async (move) => {
+      const response = await emitters.move(move.call, wake.now);
+      if (move.call.method === "mount" && response.result.outcome === "ok") wake.mounted = true;
+      return response;
+    },
+    ...(emitters.usage ? { onUsage: (usage) => emitters.usage?.(usage, wake.now) } : {}),
+    ...(emitters.trace ? { emitTrace: (text) => emitters.trace?.(text, wake.now) } : {}),
+    ...(emitters.text ? { emitText: (text) => emitters.text?.(text, wake.now) } : {}),
+    ...(emitters.toolActivity
+      ? { emitToolActivity: (op) => emitters.toolActivity?.(op, wake.now) }
+      : {}),
+  };
+  const { session, disposeTrace } = await createPiSession(sessionDeps);
+  return new PiAgent(session, conversation, sessionDeps, wake, disposeTrace);
+}
+
+// The loud budget guard with the compact() fold (ADR-0011; pi swallows in-hook throws, see
+// assertContextFits). assertContextFits throws ContextBudgetError naming compact(); on the first
+// such throw we fold the conversation (rewind-and-summarize) and retry the check ONCE. If the
+// folded context STILL overflows, the loud failure stands — the fold could not help, and ADR-0011
+// forbids silently truncating. The fold is spliced into the SAME conversation array the pi context
+// hook closes over (a reassign would leave the hook pointing at the pre-fold array), so the next
+// assemble() — both the guard's and pi's hook — sees the folded layout, prefix still byte-identical.
+export function ensureContextFits(deps: PiSessionDeps, conversation: ConversationEntry[]): void {
+  try {
+    assertContextFits(deps);
+  } catch (e) {
+    if (!(e instanceof ContextBudgetError)) throw e;
+    conversation.splice(0, conversation.length, ...compact(conversation));
+    assertContextFits(deps);
+  }
+}
+
+// Append the tutor's assistant turn to the append-only conversation so the fold and the next
+// turn's context carry the real back-and-forth (without this the conversation held only Digests,
+// never what the tutor said). An empty turn, or a tool-only turn with no prose (pi returns
+// undefined), appends nothing.
+export function accumulateTutorTurn(
+  conversation: ConversationEntry[],
+  tutorText: string | undefined,
+): void {
+  if (tutorText && tutorText.length > 0) conversation.push({ kind: "tutor", text: tutorText });
 }

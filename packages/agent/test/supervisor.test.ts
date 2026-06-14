@@ -8,8 +8,9 @@ import { type BackoffPolicy, supervise, superviseAgent } from "../src/index";
 // (bounded exponential) and, after a ceiling of consecutive rapid crashes, give up loudly —
 // never busy-loop the CPU or spawn processes unboundedly. Timing rides injected seams (a fake
 // clock + a recording delay fn) so the test drives backoff with zero ambient sleeps. The child
-// is made to crash deterministically by omitting TUITOR_AGENT_SCRIPT (the scripted adapter's
-// buildPort throws at startup), so proc.exited resolves near-instantly on every spawn.
+// is made to crash deterministically by pointing at a nonexistent socket, so connectAgent fails
+// at startup (the shared run path connects before building the port), and proc.exited resolves
+// near-instantly on every spawn.
 
 function tempDir(): { dir: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "tuitor-sup-"));

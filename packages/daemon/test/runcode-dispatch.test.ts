@@ -75,15 +75,15 @@ test("the run is journaled (replay-visible)", () => {
 
 test("provenance reflects a tainted session", () => {
   const { d } = mk();
-  // The taint bit lives on the sessions row, so the session must exist first.
+  // The restriction bit lives on the sessions row, so the session must exist first.
   d.handle(req("openTrack", { id: "t", topic: "JS", session: "s" }, 1, "0", "s"));
   d.handle(req("openSession", { id: "s", track: "t" }, 2, "1", "s"));
-  // Taint the session via the paste guard route.
+  // Restrict the session via the paste guard route.
   d.handle({
     protocolVersion: 1,
     callId: "t",
     caller: "renderer",
-    method: "taintSession",
+    method: "restrictSession",
     params: { session: "s", cause: { origin: "paste", detail: "test" } },
     context: { nowMs: 1, session: "s" },
   });

@@ -95,10 +95,6 @@
             "item": "scr-i1"
           }
         }
-      },
-      {
-        "kind": "branch",
-        "label": "explore-hint"
       }
     ]
   },

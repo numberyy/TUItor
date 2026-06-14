@@ -6,7 +6,7 @@ import { Scene } from "./scene";
 // Canvas mount vocabulary (doc 6 §2, ADR-0007). The Canvas is the single door for putting
 // anything on screen: one `mount` over the tagged Artifact union, then `patch`/`unmount`/
 // `snapshot`. The daemon owns the policy and state (which artifacts are mounted, where, in
-// what version); the renderer executes the render. The taint check runs at Dispatch before
+// what version); the renderer executes the render. The restriction check runs at Dispatch before
 // any mount — in v0.1 only Prefabs and Scenes exist so it always passes, but the door must
 // know about the third kind so v0.3 turns a key instead of retrofitting a policy.
 
@@ -14,8 +14,8 @@ export const CANVAS_VERSION = 1;
 
 // The mountable Artifact union (CONTEXT: Artifact). A Prefab invocation (name + props) or a
 // Scene spec render today; a Generated Component is schema-complete but its mount is gated by
-// the trust ladder (tainted sessions run no unreviewed code, ADR-0019). v0.1 ships no T3, so
-// `generated_component` exists in the schema purely so the Dispatch taint check has a real
+// the trust ladder (Restricted sessions run no unreviewed code, ADR-0019). v0.1 ships no T3, so
+// `generated_component` exists in the schema purely so the Dispatch restriction check has a real
 // kind to refuse — appended to the union, never overloading the two real kinds.
 export const MountArtifact = z.discriminatedUnion("kind", [
   z.object({
@@ -26,7 +26,7 @@ export const MountArtifact = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("scene"), scene: Scene }),
   z.object({
     kind: z.literal("generated_component"),
-    // Identity the trust check names when it refuses in a tainted session.
+    // Identity the trust check names when it refuses in a Restricted session.
     name: z.string(),
     version: z.string(),
     // The component's module text — what PluginHost dynamic-imports after the daemon clears the

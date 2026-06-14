@@ -2,6 +2,7 @@ export { AnthropicJudge } from "./anthropic-judge";
 export {
   type AgentConn,
   applyMoves,
+  bindEmit,
   connectAgent,
   disconnectAgent,
   emitMove,
@@ -63,8 +64,6 @@ export {
 } from "./judge";
 export { buildJudgePrompt, type JudgePort, parseVerdict } from "./judge-port";
 export {
-  accumulateTutorTurn,
-  ensureContextFits,
   fetchProfileSnapshot,
   loadScript,
   readConfig,
@@ -72,12 +71,18 @@ export {
   type SnapshotReader,
 } from "./main";
 export {
+  accumulateTutorTurn,
   assertContextFits,
   buildFrozenContext,
   buildTutoringToolDefs,
+  createPiAgent,
   createPiSession,
   type EmitMove,
+  ensureContextFits,
   inTurnToolTail,
+  PiAgent,
+  type PiAgentDeps,
+  type PiConnEmitters,
   type PiSessionDeps,
   TraceThrottle,
   type TraceTimer,
@@ -87,14 +92,7 @@ export {
   tutorContextExtension,
   usageReportExtension,
 } from "./pi";
-export type {
-  AgentMove,
-  AgentPort,
-  BranchMove,
-  DispatchCall,
-  DispatchMove,
-  RewindMove,
-} from "./port";
+export type { AgentMove, AgentPort, DispatchCall, DispatchMove, EmitTurnMove } from "./port";
 export { PEDAGOGY_PROMPT } from "./prompt";
 export {
   type DigestPattern,

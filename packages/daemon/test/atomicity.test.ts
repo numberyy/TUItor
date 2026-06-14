@@ -91,8 +91,8 @@ describe("Journal append is atomic with the state change it records (finding)", 
   });
 });
 
-describe("Taint flag and its journaled cause are written atomically (finding)", () => {
-  test("a failure journaling the taint cause leaves the session UN-tainted (no orphan flag)", () => {
+describe("Restriction flag and its journaled cause are written atomically (finding)", () => {
+  test("a failure journaling the restriction cause leaves the session UN-restricted (no orphan flag)", () => {
     const { db, d } = mk();
     const reg = new Registrar(db, () => 1000);
     reg.openTrack("t", "Rust", "s", false);
@@ -100,16 +100,22 @@ describe("Taint flag and its journaled cause are written atomically (finding)", 
     d.journal.append = () => {
       throw new Error("disk full");
     };
-    // The explicit paste-taint path: applyTaint sets the flag then journals the cause; if the
-    // journal fails, the flag write must roll back too — applyTaint is idempotent, so a flag
-    // set without a cause could never be backfilled (ADR-0020: taint is journaled with cause).
-    let threw = false;
-    try {
-      d.taintSession("s", { origin: "paste", detail: "big paste" }, { nowMs: 5, session: "s" });
-    } catch {
-      threw = true;
-    }
-    expect(threw).toBe(true); // the failure is loud, not swallowed
-    expect(d.sessionTainted("s")).toBe(false); // and the flag did NOT survive the cause failure
+    // The over-the-wire paste-restriction route: applyRestriction sets the flag then journals the
+    // cause inside handle()'s transaction; if the journal fails, the flag write must roll back too —
+    // applyRestriction is idempotent, so a flag set without a cause could never be backfilled
+    // (ADR-0027: restriction is journaled with cause). handle() never throws into the socket: the
+    // journal failure surfaces as a loud internal-error response, not a Refusal, not a throw.
+    const res = d.handle(
+      req(
+        "restrictSession",
+        { session: "s", cause: { origin: "paste", detail: "big paste" } },
+        5,
+        "r0",
+        "s",
+        "renderer",
+      ),
+    );
+    expect(res.result.outcome).toBe("error"); // the failure is loud, not swallowed, never a Refusal
+    expect(d.sessionRestricted("s")).toBe(false); // and the flag did NOT survive the cause failure
   });
 });

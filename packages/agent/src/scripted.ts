@@ -1,11 +1,13 @@
 import type { Digest, WakeReason } from "@tuitor/schemas";
-import type { AgentMove, AgentPort } from "./port";
+import type { AgentMove, AgentPort, EmitTurnMove } from "./port";
 
 // The deterministic scripted adapter (ADR-0002, ADR-0017): the second AgentPort from day one,
 // and the token-free driver for the whole integration suite. A script is fixture data — an
 // ordered list of steps, each an (expected-Digest pattern -> moves to emit). On each wake the
-// adapter takes the next step in order, asserts the Digest matches its pattern, and returns the
-// step's moves. The scripted adapter is a *test fixture*, not a tutor: a mismatch or an
+// adapter takes the next step in order, asserts the Digest matches its pattern, and emits the
+// step's moves through the shared wake loop's emit, exactly as the pi adapter emits the model's
+// tool calls — so the deterministic adapter exercises the SAME loop production runs (ADR-0017),
+// not a parallel one. The scripted adapter is a *test fixture*, not a tutor: a mismatch or an
 // exhausted script is a loud failure (a thrown ScriptError), never a silent skip or an empty
 // turn — a silent skip would let a broken flow pass CI green, which is exactly what this driver
 // exists to prevent.
@@ -56,10 +58,23 @@ export class ScriptedAgent implements AgentPort {
 
   constructor(private readonly script: Script) {}
 
+  // The AgentPort seam: wake on a Digest, take the next step's moves (receive asserts the match
+  // and advances the cursor, failing loud on divergence), and emit each through the shared wake
+  // loop's emit with the wake's `nowMs` — the SAME path the pi adapter's tool calls travel. The
+  // turn resolves once the step's moves are emitted; the wake loop awaits it before the next
+  // Digest. A ScriptError from receive propagates out of the turn (the loud failure must surface).
+  async turn(digest: Digest, emit: EmitTurnMove, nowMs: number): Promise<void> {
+    for (const move of this.receive(digest)) {
+      await emit(move, nowMs);
+    }
+  }
+
   // Wake on a Digest, consume the next step, assert it matches, return its moves. A Digest
   // arriving after the script is exhausted, or one that fails the next step's pattern, throws
   // ScriptError — the driver fails loudly rather than skipping. The cursor only advances on a
-  // matched step, so the error names exactly which step diverged.
+  // matched step, so the error names exactly which step diverged. Kept as a synchronous read
+  // alongside `turn` so the byte-stable fixture recorders (helpers.ts) and the adapter's own
+  // unit tests drive the moves directly through one Dispatch, without a socket or wake loop.
   receive(digest: Digest): AgentMove[] {
     if (this.cursor >= this.script.length) {
       throw new ScriptError(

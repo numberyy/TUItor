@@ -243,9 +243,10 @@ export function recordGatedSession(d: Dispatch, session = "gate-fix"): void {
 // Drive the v0.3 rung-aware component-trust path end-to-end through Dispatch (v0.3 prereqs §4/§6;
 // ADR-0019/0020): a tainted session is REFUSED a fresh Generated Component, the renderer's
 // review-to-unlock (approveComponent) records the session-scoped in-memory approval, and the same
-// component then mounts; the renderer records the mount. The session is tainted by an explicit paste
-// (the taintSession row is re-driven on replay so the fresh run reconstructs the taint — ADR-0010 +
-// ADR-0020). Every record the session reads it itself wrote, so verification replay over a fresh DB
+// component then mounts; the renderer records the mount. The session is Restricted by an explicit paste
+// (the restrictSession row is re-driven on replay so the fresh run reconstructs the restriction —
+// ADR-0010 + ADR-0027). Every record the session reads it itself wrote, so verification replay over a
+// fresh DB
 // is byte-stable. The approval is in-memory, rebuilt on re-drive, so the refused→approved→mounted
 // sequence replays identically. This is the trust-ladder analogue of recordCanvasSession.
 export function recordComponentTrustSession(d: Dispatch, session = "trust-fix"): void {
@@ -265,8 +266,12 @@ export function recordComponentTrustSession(d: Dispatch, session = "trust-fix"):
 
   call("openTrack", { id: "trust-trk", topic: "Rust", session });
   call("openSession", { id: session, track: "trust-trk" });
-  // The session reads outside material — tainted from here on (tainted sessions run no unreviewed code).
-  call("taintSession", { session, cause: { origin: "paste", detail: "pasted a doc" } }, "renderer");
+  // The session reads outside material — Restricted from here on (a Restricted session runs no unreviewed code).
+  call(
+    "restrictSession",
+    { session, cause: { origin: "paste", detail: "pasted a doc" } },
+    "renderer",
+  );
   // A fresh Generated Component is Refused in the tainted session (the load-bearing property).
   call("mount", { handle: "h", artifact: gc });
   // The renderer's review-to-unlock, after the user reviewed the source — session-scoped, in-memory.
@@ -332,12 +337,12 @@ export function recordGenerateT3Session(
   call("mount", { handle: "h", artifact: gc }, clean);
   call("snapshot", {}, clean);
 
-  // A SECOND session over the same Track, born tainted (it read outside material). The SAME fresh
-  // component is Refused (tainted + not blessed/approved); the renderer's review-to-unlock approves it
-  // for THIS session; it then mounts. Fresh T3 still demands review, every time (ADR-0019/0020).
+  // A SECOND session over the same Track, born Restricted (it read outside material). The SAME fresh
+  // component is Refused (Restricted + not blessed/approved); the renderer's review-to-unlock approves
+  // it for THIS session; it then mounts. Fresh T3 still demands review, every time (ADR-0019/0027).
   call("openSession", { id: tainted, track: "gen-trk" }, tainted);
   call(
-    "taintSession",
+    "restrictSession",
     { session: tainted, cause: { origin: "paste", detail: "pasted a doc" } },
     tainted,
     "renderer",
