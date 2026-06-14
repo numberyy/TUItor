@@ -9,7 +9,7 @@ import {
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
-import { masteryBar, theme } from "./theme";
+import { listWindow, masteryBar, theme } from "./theme";
 
 // The open learner model screen (D-9; v0.4): `tuitor model [track]` paints every Concept in a Track
 // with a mastery bar, its retention + stability + days-until-decay, its prerequisite labels, and the
@@ -50,6 +50,9 @@ export class ConceptMapRenderable extends BoxRenderable {
   private readonly concepts: ConceptView[];
   private readonly misconceptions: { label: string; description: string }[];
   private readonly body: TextRenderable;
+  // How many Concepts fit below the chrome. Each Concept spans up to 3 lines (label, decay, prereqs),
+  // so the height budget is divided by 3 to size the window in Concepts, not lines.
+  private readonly visibleRows: number;
 
   constructor(
     ctx: CliRenderer,
@@ -73,6 +76,11 @@ export class ConceptMapRenderable extends BoxRenderable {
     });
     this.concepts = view.concepts;
     this.misconceptions = view.misconceptions;
+    // Reserve chrome: border (2), title, footer, both overflow indicators, and the trailing "Watch for"
+    // block (its heading + one line per misconception). The rest holds Concepts at up to 3 lines each.
+    const watchFor = this.misconceptions.length > 0 ? this.misconceptions.length + 2 : 0;
+    const chrome = 4 + 2 + watchFor;
+    this.visibleRows = Math.max(1, Math.floor((ctx.height - chrome) / 3));
     this.body = new TextRenderable(ctx, { content: this.composeBody() });
     this.add(this.body);
     this.add(
@@ -99,7 +107,10 @@ export class ConceptMapRenderable extends BoxRenderable {
       );
       return { chunks } as StyledText;
     }
-    this.concepts.forEach((c, i) => {
+    const { start, end } = listWindow(this.concepts.length, this.selected, this.visibleRows);
+    if (start > 0) chunks.push(dim(`  ↑ ${start} more\n`));
+    this.concepts.slice(start, end).forEach((c, j) => {
+      const i = start + j;
       const sel = i === this.selected;
       const style = sel ? fg(theme.accent) : fg(theme.text);
       chunks.push(style(`${sel ? "▸ " : "  "}${c.label.padEnd(28)} ${masteryBar(c.mastery)}\n`));
@@ -109,6 +120,7 @@ export class ConceptMapRenderable extends BoxRenderable {
         chunks.push(fg(theme.muted)(`    needs: ${c.prereqs.join(", ")}\n`));
       }
     });
+    if (end < this.concepts.length) chunks.push(dim(`  ↓ ${this.concepts.length - end} more\n`));
     if (this.misconceptions.length > 0) {
       chunks.push(bold(fg(theme.title)("\nWatch for\n")));
       for (const m of this.misconceptions) {

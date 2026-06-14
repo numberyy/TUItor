@@ -69,6 +69,40 @@ describe("the open learner model screen renders Concepts and focuses one on ente
     expect(quit).toBe(false);
   });
 
+  test("a long Track windows the Concept list: paging past the fold keeps the selected Concept on screen, the 'Watch for' block still trails", async () => {
+    // Many Concepts (each up to 3 lines) so the list overflows; the misconceptions block must still
+    // render after the windowed list, and the selected Concept must stay painted past the fold.
+    const longView: ConceptGraphView = {
+      track: "track:big",
+      concepts: Array.from({ length: 14 }, (_, n) => ({
+        id: `cc${n}`,
+        label: `Concept number ${n}`,
+        mastery: 0.5,
+        stability: undefined,
+        dropInDays: undefined,
+        prereqs: [],
+      })),
+      misconceptions: [{ label: "watch-tag", description: "a trailing misconception" }],
+    };
+    const { renderer, renderOnce, captureCharFrame } = await setupRenderer(90, 24);
+    const map = new ConceptMapRenderable(
+      renderer,
+      longView,
+      () => {},
+      () => {},
+    );
+    renderer.root.add(map);
+    await renderOnce();
+
+    for (let n = 0; n < 12; n++) map.onKeyDown?.(key("down"));
+    await renderOnce();
+    const frame = captureCharFrame();
+    expect(frame).toContain("Concept number 12"); // the selected Concept, far below the first page
+    expect(frame).toContain("more"); // an overflow indicator shows hidden Concepts
+    expect(frame).toContain("watch-tag"); // the "Watch for" block still trails the windowed list
+    expect(frame).not.toContain("Concept number 0"); // the top Concepts scrolled out
+  });
+
   test("q quits without selecting", async () => {
     const { renderer } = await setupRenderer(80, 14);
     let selected: string | undefined;

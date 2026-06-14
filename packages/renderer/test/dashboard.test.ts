@@ -59,6 +59,79 @@ describe("the home dashboard renders Subjects → Tracks and selects on enter", 
     expect(quit).toBe(false);
   });
 
+  test("a long overview windows the list: paging past the fold keeps the selected Track on screen with a 'more' indicator", async () => {
+    // One Subject with many Tracks so the list overflows a short terminal (80×14). The window scrolls
+    // only as the cursor reaches an edge, so the selected row stays painted instead of clipping below.
+    const longOverview: DashOverview = {
+      subjects: [
+        {
+          id: "subject:big",
+          label: "Big subject",
+          tracks: Array.from({ length: 14 }, (_, n) => ({
+            id: `track:t${n}`,
+            topic: `Track number ${n}`,
+            concepts: 1,
+            mastery: 0.5,
+            due: 0,
+          })),
+        },
+      ],
+      ungrouped: [],
+    };
+    const { renderer, renderOnce, captureCharFrame } = await setupRenderer(80, 14);
+    const dash = new DashboardRenderable(
+      renderer,
+      longOverview,
+      () => {},
+      () => {},
+    );
+    renderer.root.add(dash);
+    await renderOnce();
+
+    // Page well past the fold; the windowed row near the end must be on the captured frame.
+    for (let n = 0; n < 12; n++) dash.onKeyDown?.(key("down"));
+    await renderOnce();
+    const frame = captureCharFrame();
+    expect(frame).toContain("Track number 12"); // the selected row, far below the first page
+    expect(frame).toContain("more"); // an overflow indicator shows rows are hidden
+    expect(frame).not.toContain("Track number 0"); // the top rows scrolled out of the window
+  });
+
+  test("a window spanning several groups keeps the footer intact (group headings are two lines each)", async () => {
+    // Two Subjects whose Tracks overflow the window so the window spans BOTH group headings. Each
+    // heading renders as two lines (`\n<label>\n`); the chrome must reserve for that or the trailing
+    // overflow indicator collides with the footer.
+    const overview: DashOverview = {
+      subjects: [0, 1].map((s) => ({
+        id: `subject:s${s}`,
+        label: `Subject ${s}`,
+        tracks: Array.from({ length: 9 }, (_, n) => ({
+          id: `track:s${s}-t${n}`,
+          topic: `Group ${s} track ${n}`,
+          concepts: 1,
+          mastery: 0.5,
+          due: 0,
+        })),
+      })),
+      ungrouped: [],
+    };
+    const { renderer, renderOnce, captureCharFrame } = await setupRenderer(80, 24);
+    const dash = new DashboardRenderable(
+      renderer,
+      overview,
+      () => {},
+      () => {},
+    );
+    renderer.root.add(dash);
+    await renderOnce();
+    // Select a row near the end so the window spans both groups AND both overflow indicators show.
+    for (let n = 0; n < 16; n++) dash.onKeyDown?.(key("down"));
+    await renderOnce();
+    const frame = captureCharFrame();
+    expect(frame).toContain("Group 1 track 7"); // selected row stays painted
+    expect(frame).toContain("[↑↓] move   [enter] continue   [q] quit"); // footer not overwritten
+  });
+
   test("q quits without selecting", async () => {
     const { renderer } = await setupRenderer(80, 12);
     let selected: string | undefined;

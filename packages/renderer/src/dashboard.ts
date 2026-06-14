@@ -9,7 +9,7 @@ import {
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
-import { masteryBar, theme } from "./theme";
+import { listWindow, masteryBar, theme } from "./theme";
 
 // The home dashboard (v0.4; ADR-0022): bare `tuitor` paints the learner's Subjects → Tracks with a
 // mastery bar + due-review count, and they arrow to a Track and press enter to continue it. The shape
@@ -49,6 +49,9 @@ export class DashboardRenderable extends BoxRenderable {
   private readonly groups: Group[];
   private readonly rows: Row[];
   private readonly body: TextRenderable;
+  // How many Track rows fit below the chrome (border, title, footer, group headings, overflow lines).
+  // Sized from the terminal height so a long overview windows around the cursor instead of clipping it.
+  private readonly visibleRows: number;
 
   constructor(
     ctx: CliRenderer,
@@ -71,6 +74,11 @@ export class DashboardRenderable extends BoxRenderable {
     const l = layout(overview);
     this.groups = l.groups;
     this.rows = l.rows;
+    // Reserve chrome: border (2), title, footer, every group heading (TWO lines each — the heading
+    // chunk is `\n${label}\n`), and both overflow indicators. The window can span every group, so we
+    // reserve all of them. Floor at 1 so a tiny terminal still shows the selected row.
+    const chrome = 4 + this.groups.length * 2 + 2;
+    this.visibleRows = Math.max(1, ctx.height - chrome);
     this.body = new TextRenderable(ctx, { content: this.composeBody() });
     this.add(this.body);
     this.add(
@@ -95,19 +103,31 @@ export class DashboardRenderable extends BoxRenderable {
       chunks.push(fg(theme.muted)('\nNothing yet — run  tuitor learn "<topic>"  to start.\n'));
       return { chunks } as StyledText;
     }
+    const { start, end } = listWindow(this.rows.length, this.selected, this.visibleRows);
+    if (start > 0) chunks.push(dim(`  ↑ ${start} more\n`));
     let i = 0;
+    let gi = 0;
+    let headingGroup = -1; // a group's heading prints when its first WINDOWED row appears — keyed by
+    // group INDEX, not label, so two groups that happen to share a label each get their own heading.
     for (const g of this.groups) {
-      chunks.push(bold(fg(theme.title)(`\n${g.label}\n`)));
       for (const t of g.tracks) {
-        const sel = i === this.selected;
-        const style = sel ? fg(theme.accent) : fg(theme.text);
-        const due = t.due > 0 ? `  ${t.due} due` : "";
-        chunks.push(
-          style(`${sel ? "▸ " : "  "}${t.topic.padEnd(30)} ${masteryBar(t.mastery)}${due}\n`),
-        );
+        if (i >= start && i < end) {
+          if (headingGroup !== gi) {
+            chunks.push(bold(fg(theme.title)(`\n${g.label}\n`)));
+            headingGroup = gi;
+          }
+          const sel = i === this.selected;
+          const style = sel ? fg(theme.accent) : fg(theme.text);
+          const due = t.due > 0 ? `  ${t.due} due` : "";
+          chunks.push(
+            style(`${sel ? "▸ " : "  "}${t.topic.padEnd(30)} ${masteryBar(t.mastery)}${due}\n`),
+          );
+        }
         i += 1;
       }
+      gi += 1;
     }
+    if (end < this.rows.length) chunks.push(dim(`  ↓ ${this.rows.length - end} more\n`));
     return { chunks } as StyledText;
   }
 
