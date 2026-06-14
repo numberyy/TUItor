@@ -5,7 +5,55 @@ All notable changes to TUItor are recorded here. The format is loosely
 (see `docs/roadmap/`). This file is born with v0.2 — the first version to expose a
 public protocol surface worth tracking.
 
-## [0.2.0-dev] — unreleased
+## [0.5.0-dev] — It ships (in progress)
+
+### Added
+
+- **A first run that doesn't hang.** Provider auto-detect (a `tuitor login` Codex credential selects the
+  Codex loop; else an Anthropic key; else an actionable error), a loud CLI pre-flight before the
+  alt-screen, and **`tuitor doctor`** — terminal capabilities + provider/auth status (never the secret)
+  plus the exact next step. A misconfigured tutor fails loud instead of an eternal "thinking…".
+- **Own your data.** `tuitor forget <track>` deletes a Track and everything under it (a `--yes` gate and
+  a dry-run preview that counts exactly what will be removed); `tuitor export json [track]` backs up the
+  durable learner state as kind-tagged JSONL; `tuitor export anki [track]` writes an Anki-importable
+  `.txt`. All local files, zero egress.
+- **Legible agent state.** While the tutor authors the first lesson the frame shows `⋯ tutor is
+  thinking… (Ns)` counting up, with the model's live reasoning streaming dim beneath it; a supervisor
+  give-up surfaces an actionable error in-frame instead of a frozen wait. Reasoning traces are
+  transient — never journaled, cached, or stored.
+- **Packaging.** `install.sh` (bun install + link) and `tuitor --version`. The home and learner-model
+  screens window a long list, keeping the selection on screen. (A single `bun --compile` binary is
+  deferred — opentui's native FFI renderer doesn't survive it.)
+
+## [0.4.0] — It knows you
+
+### Added
+
+- **Topics link over time.** A Subject tier groups related Tracks (Rust ownership today, Rust testing
+  next month, under one "Rust"); the tutor plans against what it already taught in the Subject.
+- **It remembers your misses.** Episodic recall — a returning Track opens knowing what you recently
+  graded *again*/*hard*, so it revisits rather than re-teaches. Decay-aware openers cite real FSRS
+  retention and days-until-it-drops, not vibes.
+- **The open learner model.** `tuitor model` paints every Concept's mastery, decay forecast,
+  prerequisite edges, and misconception vocabulary; select a node to start a session focused on it.
+- **Teach from your material.** `tuitor learn <file>` grounds the lesson in a local file — and that
+  session is tainted (capped at reusable scenes, no unreviewed generated code), with the taint
+  propagating through learner memory.
+- **Teach me what you just did.** An experimental MCP `create_review_item` tool turns an external
+  agent's work (e.g. in your editor) into a real scheduled flashcard that surfaces in native review.
+
+## [0.3.0] — It builds its own widgets
+
+### Added
+
+- **Tier-3 generation + the trust ladder.** When no prefab or scene fits, the agent generates a fresh
+  component; fresh generated code is reviewed before it mounts, a tainted session runs none of it, and
+  everything degrades T3 → T2 → T1 → markdown. A blessed component library lets reviewed components be
+  reused, with reuse metrics; library search matches over component descriptions today — the sqlite-vec
+  extension is wired with a graceful fallback when absent, but embedding-backed retrieval is deferred
+  (it would be a new egress, against local-first).
+
+## [0.2.0]
 
 ### Added
 

@@ -1,67 +1,110 @@
 # TUItor
 
-An agent-driven terminal learning environment. An AI tutor teaches you by authoring live UI —
-quizzes, flashcards, annotated code — and the harness renders it at native speed; your learner
-memory (FSRS + SQLite) brings things back right before you'd forget them.
+**An agent-driven terminal learning environment.** An AI tutor teaches you by *authoring live UI* —
+quizzes, flashcards, annotated code, walkthrough scenes — and the harness renders it at native
+terminal speed. Your learner memory (FSRS scheduling on local SQLite) brings each thing back right
+before you'd forget it. Everything stays on your machine except the model call itself.
 
-**Status: v0.2.** The loop teaches by *drawing* — the agent authors live UI and the harness
-renders it on the real architecture (a `tuitord` daemon that owns all state; the renderer and the
-agent loop as clients over one typed Dispatch seam; pedagogy enforced in the Registrar, not
-prompts). Review runs offline with zero tokens. v0.2 adds:
+> **Status: v0.5 — pre-release.** The full loop works (teach → record → review resurfaces), runs on
+> ChatGPT/Codex or an Anthropic key, and review runs **offline with zero tokens**. The MCP surface is
+> marked experimental. Versions are phases, not dates — see [`docs/roadmap/`](docs/roadmap/).
 
-- **Scenes with steps and gates.** The agent draws (`box`/`text`/`graph`/`table`/`chart`) and
-  steps through a lesson; a *gate step* refuses to advance until the learner attempts the linked
-  Item — predict-then-reveal enforced by protocol, not prompt.
-- **Editor pane + `run_code`.** Read/fix/predict-output/fill-in-the-blank shapes over a QuickJS
-  sandbox; predict-output exercises are graded by actual execution, never a model guess.
-- **Daemon-side judge.** A supervised `tuitor-judge` grades explain-backs against a fixed rubric;
-  below-confidence it defers to a learner self-grade with the judge's notes. Review never waits on
-  a model.
-- **Struggle-aware memory + offloading metrics.** `tuitor stats` surfaces immediate-reveal rate,
-  hint-depth, and unassisted-success ratio; struggle seeds curriculum metadata (never FSRS).
-- **MCP-lite.** `tuitor mcp` exposes the learner model (`get_due_reviews`, `get_learner_profile`,
-  `record_outcome`) over stdio MCP — the first public protocol surface (experimental).
+## Why
 
-By design, not yet here: T3 component generation and the blessed library (v0.3), source ingestion
-and the open-learner-model screen (v0.4). The user-facing README is a later (v0.5) deliverable;
-this file is the orientation and the checks.
+Most "AI tutors" are a chat box. TUItor's wedge is that the rich *teaching surface* **and** the
+*memory* both live in the terminal, local-first, over **your** material:
 
-## Try it
+- **It teaches by drawing, not chatting.** The agent authors interactive widgets — an MCQ you answer,
+  a flashcard with an escalating hint ladder, code you fix and the harness *runs* to grade, a stepped
+  walkthrough with gates that won't advance until you attempt the question. Pedagogy is enforced in
+  the daemon (a *protocol*), not asked for in a prompt: reveal requires a prior attempt; nothing
+  unratified ever schedules.
+- **It remembers you.** [FSRS](https://github.com/open-spaced-repetition/ts-fsrs) on local SQLite
+  schedules reviews; the tutor opens a returning Track knowing what you recently got wrong and what's
+  predicted to decay this week — with the actual numbers, not vibes. Topics link over time (Rust
+  ownership today, Rust testing next month, under one Subject).
+- **It's local-first.** Learner data never leaves your machine — the only egress is the LLM API call.
+  `tuitor export` (Anki / JSONL) and `tuitor forget` mean the data is yours and portable.
+- **It measures whether it's making you weaker.** `tuitor stats` reports offloading-health numbers —
+  immediate-reveal rate, hint depth, unassisted success — so you can see whether you're actually
+  learning or just leaning on the tutor.
+
+## Install
+
+Requires [Bun](https://bun.sh). Clone the repo, then from its root:
 
 ```sh
-tuitor learn "rust ownership"   # create or reopen a Track and begin a lesson
-tuitor                          # resume: warm within ~4h, else a cold recap quiz
-tuitor stats                    # offloading-health numbers from your own use
-tuitor mcp                      # serve the learner model over stdio MCP (experimental)
-tuitor ping                     # check the daemon is up
+./install.sh        # bun install + bun link → puts `tuitor` on your PATH
+tuitor login        # sign in to ChatGPT/Codex (browser approval), or set ANTHROPIC_API_KEY
+tuitor doctor       # check your terminal + tutor setup
+tuitor learn "Unix file permissions"
+```
+
+A single self-contained binary is **not** offered yet — opentui's native renderer is loaded over FFI
+and doesn't survive `bun build --compile`. Install from source with Bun for now.
+
+## Quickstart
+
+```sh
+tuitor learn "<topic>"     # create/reopen a Track and start a lesson
+tuitor learn ./notes.md    # teach FROM a local file (that session is then sandboxed — see Trust)
+tuitor                     # home: your Subjects → Tracks (mastery + due), pick one to continue
+tuitor resume              # jump back into your most recent Track
+tuitor model               # your learner model: per-Concept mastery, decay, prereqs, misconceptions
+tuitor stats               # your offloading-health numbers
+tuitor export anki [track] # export scheduled cards to an Anki-importable .txt (local file, no upload)
+tuitor export json [track] # back up your durable learner state to JSONL (local file, no upload)
+tuitor forget <track>      # delete a Track and everything under it (dry-run preview without --yes)
+tuitor doctor              # terminal + provider/auth checks, and what to fix
 tuitor --help
 ```
 
-The daemon auto-spawns on first connect; all durable state lives in SQLite under the XDG data dir
-(`TUITOR_DATA_DIR` relocates it). Nothing leaves the machine except the LLM API call itself.
+## How it works
 
-## Layout
+- A **`tuitord` daemon** owns all state (learner memory, the lesson canvas). The renderer and the
+  agent loop are **clients** over one typed dispatch seam (a Unix socket in a 0700 dir, the node
+  itself 0600 — so only your uid can reach it).
+- The **agent never sits in the render loop.** It authors artifacts — preferring tier-1 prefab
+  widgets, then tier-2 declarative scenes, generating fresh tier-3 components only when nothing
+  reusable fits. The harness executes them; degradation always lands somewhere useful
+  (T3 → T2 → T1 → markdown).
+- **Review is offline and zero-token.** Pre-authored hints and a deterministic/self-asserted grader
+  mean a review never waits on a model; an explain-back can be graded by a small judge against a fixed
+  rubric, and a low-confidence judge defers to your self-grade.
 
-- `packages/schemas` — the shared, versioned Zod contract every package imports.
-- `packages/daemon` — `tuitord`: the Registrar (the one writer of learner memory and the keeper of
-  the teaching rules), Dispatch, the Canvas, the Conductor (offline review), Journal + replay, and
-  the warm/cold resume coordinator.
-- `packages/agent` — `tuitor-agent` (the AI loop behind the AgentPort seam: a pi adapter and a
-  deterministic scripted adapter) and `tuitor-judge`, the supervised fixed-rubric explain-back judge.
-- `packages/renderer` — the opentui client that draws Artifacts and turns keystrokes into Dispatch
-  calls.
-- `packages/cli` — `tuitor`: the learn/resume command surface.
+## Trust & privacy
 
-See `docs/` for the design corpus (CONTEXT.md is the vocabulary; `docs/adr/` the decisions;
-`docs/roadmap/` the execution plan).
+- **Local-first.** Learner data leaves the machine only as the LLM API call. The OAuth token is read
+  from your data dir and never printed.
+- **Tainted sessions are sandboxed.** When you teach from outside material (a file you point it at),
+  that session is treated as untrusted: it caps at reusable scenes and runs **no** unreviewed
+  generated code. The taint propagates through memory — loading a record born in a tainted session
+  taints the session that reads it. The posture is honest about what is a real boundary (only your uid
+  can open the socket — a filesystem-permission boundary the kernel enforces, *not* a per-connection
+  credential check, which Bun can't do; and fresh generated code requires review before it mounts) and
+  what is only accident-containment (the static import scan).
 
-## Checks
+## Project layout
 
-This is an OSS-posture project from day one; CI runs all three on every push, with zero API calls
-(the scripted agent and recorded fixtures carry the integration load):
+A Bun + TypeScript monorepo:
 
-```sh
-bun run typecheck
-bun run lint
-bun test
-```
+| Package | What |
+|---|---|
+| `packages/schemas`  | Zod schemas for every tool, event, scene node, and manifest (schema-first, versioned) |
+| `packages/daemon`   | `tuitord` — the Registrar (learner memory + pedagogy rules), Dispatch, FSRS, the sandbox |
+| `packages/agent`    | the `tuitor-agent` loop (pi + Codex/Anthropic), the tutoring tools, the scripted adapter |
+| `packages/renderer` | opentui renderables — prefabs, the scene engine, the live driver, the home/learner-model screens |
+| `packages/cli`      | the `tuitor` command, the live session, the MCP server |
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) to build and test, and [`docs/roadmap/`](docs/roadmap/) for the
+version plan. (Design notes, ADRs, and learner data stay local and are not part of the published tree.)
+
+## What TUItor refuses to be
+
+- Not a chat box with a system prompt — the teaching surface is the point.
+- Not a cloud service — your learner model is a file on your machine.
+- Not a benchmark-maxxer — it measures whether it's making you *dependent*, and says so.
+
+## License
+
+[MIT](LICENSE). Learner data is always local and is never part of the source.

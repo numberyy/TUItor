@@ -1,4 +1,5 @@
 # private planning + agent instructions
+.claude/
 docs/plans/
 docs/scratchpad/
 docs/adr/
