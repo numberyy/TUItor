@@ -100,6 +100,14 @@ export class LiveDriver {
         // thinking line itself. Never round-trips, never stored — just shown.
         this.shell.showNotice(op.text, op.level);
         break;
+      case "trace":
+        // A TRANSIENT reasoning trace the daemon pushed straight to the live sink (not Canvas state):
+        // the model's live thinking, folded DIM under the "thinking…" line (THINKING-TRACES). The agent
+        // throttled it; the daemon never journaled or stored it. showThinkingTrace renders it bounded
+        // and shares the thinking line's lifecycle (cleared on the next mount). Never round-trips,
+        // never stored — just shown.
+        this.shell.showThinkingTrace(op.text);
+        break;
     }
   }
 

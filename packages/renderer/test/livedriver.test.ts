@@ -80,7 +80,12 @@ async function liveShell(withInput = false): Promise<{
     renderOnce: setup.renderOnce,
     frame: setup.captureCharFrame,
     mockInput: setup.mockInput,
-    dispose: () => setup.renderer.destroy(),
+    // Dispose the SHELL before the renderer: a setThinking(true) test starts the live thinking ticker,
+    // and shell.destroy() stops it — else the interval leaks and later fires against a destroyed renderer.
+    dispose: () => {
+      shell.destroy();
+      setup.renderer.destroy();
+    },
   };
 }
 
@@ -129,6 +134,47 @@ test("a notice op clears the thinking line and shows the error in-frame", async 
     const f = frame();
     expect(f).not.toContain("thinking"); // …the eternal-thinking line is gone…
     expect(f).toContain("tutor stopped unexpectedly"); // …replaced by the in-frame notice
+  } finally {
+    dispose();
+  }
+});
+
+// THINKING-TRACES: a `trace` CanvasOp — the daemon pushed the model's throttled reasoning straight to the
+// live sink — renders DIM under the "thinking…" line while the wait is on, and is CLEARED when the agent's
+// next mount lands (the lesson appears). It shares the thinking line's lifecycle: transient chrome, never
+// stored, never replayed. Mutation-check: drop the `trace` case in livedriver apply() and the reasoning
+// never appears under the thinking line → RED.
+test("a trace op shows the dim reasoning under the thinking line and clears on the next mount", async () => {
+  const { shell, driver, renderOnce, frame, dispose } = await liveShell();
+  try {
+    shell.setThinking(true);
+    await renderOnce();
+    expect(frame()).toContain("thinking"); // the wait is showing…
+    driver.apply({ type: "trace", text: "I should revisit ownership before moves" });
+    await renderOnce();
+    const withTrace = frame();
+    expect(withTrace).toContain("thinking"); // …the thinking line is still up…
+    expect(withTrace).toContain("revisit ownership"); // …with the live reasoning folded beneath it
+    driver.apply(MARKDOWN("# Lesson\n\nhere we go")); // the agent's first mount lands (the lesson appears)
+    await renderOnce();
+    const after = frame();
+    expect(after).not.toContain("thinking"); // the thinking line is gone…
+    expect(after).not.toContain("revisit ownership"); // …and so is the reasoning trace beneath it
+    expect(after).toContain("Lesson"); // …replaced by the lesson
+  } finally {
+    dispose();
+  }
+});
+
+// A trace arriving with NO thinking line up (the wait already ended) is dropped — never a leaked orphan
+// dim line in the transcript. Mutation-check: drop the `if (!this.thinkingLine) return` guard in
+// showThinkingTrace and the reasoning leaks into the transcript with no thinking line → RED.
+test("a trace op with no thinking line up is dropped (no leaked orphan reasoning line)", async () => {
+  const { driver, renderOnce, frame, dispose } = await liveShell();
+  try {
+    driver.apply({ type: "trace", text: "stray reasoning with no wait showing" });
+    await renderOnce();
+    expect(frame()).not.toContain("stray reasoning"); // nothing rendered — the wait is not on
   } finally {
     dispose();
   }

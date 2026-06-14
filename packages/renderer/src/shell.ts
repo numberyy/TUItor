@@ -86,6 +86,24 @@ const REAL_TICKER: ShellTicker = {
   stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
 };
 
+// How many trailing lines of the reasoning trace the thinking display keeps (THINKING-TRACES): the
+// last few, never the whole dump — the trace is a glimpse of the model thinking, not a transcript. The
+// daemon already pushed the full accumulated text; bounding it here keeps the dim block from growing
+// past a few lines under the thinking indicator.
+const TRACE_TAIL_LINES = 4;
+
+// Bound a reasoning trace to its last few non-empty lines (THINKING-TRACES). Splits on newlines, drops
+// blank lines, and keeps the tail — so the dim block under the thinking line stays a glimpse, never the
+// whole reasoning dump.
+function boundTrace(text: string): string {
+  return text
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.length > 0)
+    .slice(-TRACE_TAIL_LINES)
+    .join("\n");
+}
+
 export class Shell {
   readonly transcript: ScrollBoxRenderable;
   readonly footer: BoxRenderable;
@@ -109,6 +127,11 @@ export class Shell {
   private focusTakeover?: { id: string; layer: BoxRenderable; renderable: Renderable };
   // The transient "tutor is thinking…" line, while it is shown (setThinking).
   private thinkingLine?: TextRenderable;
+  // THINKING-TRACES: the dim, bounded reasoning trace rendered UNDER the thinking line, while it is
+  // shown. Shares the thinking line's lifecycle — cleared by setThinking(false) (and so by the agent's
+  // next mount, which calls it) — so the live reasoning never outlives the wait it narrates. Transient
+  // renderer chrome only: never stored, never journaled, never egressed (local-first).
+  private thinkingTrace?: TextRenderable;
   // PART A — the wall-clock reading when setThinking(true) was called, so the line can show elapsed
   // seconds, and the ~1s ticker that refreshes it. Both cleared by setThinking(false) AND destroy()
   // so the interval never leaks past the line it updates.
@@ -456,7 +479,44 @@ export class Shell {
         this.thinkingLine.destroyRecursively();
         this.thinkingLine = undefined;
       }
+      // THINKING-TRACES share the thinking line's lifecycle: when the wait ends (the next mount lands,
+      // or the line is cleared), the reasoning trace under it goes too — never a leaked dim block.
+      this.clearThinkingTrace();
     }
+  }
+
+  // THINKING-TRACES: render the model's live reasoning UNDER the "⋯ thinking… (Ns)" line, as a dim,
+  // BOUNDED block (the last few lines, never the whole reasoning dump). The daemon pushed the throttled,
+  // accumulated thinking text straight to the live sink (a transient `trace` CanvasOp — never Canvas
+  // state, never journaled); the livedriver routes it here. Shown only while the thinking line is up:
+  // before the first mount, the wait is now legible AND the model's reasoning scrolls dim beneath it.
+  // Cleared by setThinking(false) — and so by the agent's next mount, which calls it — so it never
+  // outlives the wait. A trace arriving with no thinking line (the wait already ended) is dropped, never
+  // a leaked orphan line. Local chrome only: never stored, never journaled, never egressed (local-first).
+  showThinkingTrace(text: string): void {
+    if (!this.thinkingLine) return;
+    const content = { chunks: [fg(theme.muted)(boundTrace(text))] } as StyledText;
+    if (this.thinkingTrace) {
+      this.thinkingTrace.content = content;
+    } else {
+      this.thinkingTrace = new TextRenderable(this.renderer, {
+        wrapMode: "word",
+        width: "100%",
+        flexShrink: 0,
+        content,
+      });
+      this.transcript.add(this.thinkingTrace);
+    }
+    this.renderer.requestRender();
+  }
+
+  // Tear down the reasoning-trace block if one is shown. Shared by setThinking(false); a no-op when no
+  // trace is up. Mirrors the thinking-line teardown so the dim block never leaks past the wait.
+  private clearThinkingTrace(): void {
+    if (!this.thinkingTrace) return;
+    this.transcript.remove(this.thinkingTrace.id);
+    this.thinkingTrace.destroyRecursively();
+    this.thinkingTrace = undefined;
   }
 
   // The "⋯ tutor is thinking… (Ns)" content at the current elapsed second. Floor of the wall-clock

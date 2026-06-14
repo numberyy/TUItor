@@ -194,6 +194,19 @@ export async function emitMove(
   return DispatchResponseSchema.parse(await reply);
 }
 
+// Forward one reasoning-trace update to the daemon (THINKING-TRACES): a lightweight `agentTrace`
+// Dispatch over the SAME connection — the agent caller, naming this session. It is NOT a tutoring move:
+// it never journals, never moves protocol state, and is not routed through the move path; the daemon
+// pushes the text straight to the live canvas sink and answers `{traced:true}`. Fire-and-forget by
+// construction (the throttle calls it synchronously from a timer), so it returns the in-flight promise
+// for the caller to ignore, but it still registers a response waiter via emitMove — the daemon answers
+// every frame, and skipping the waiter would mis-pair a real move's response. A send on a lost
+// connection rejects (handled by the caller's void), never a silent hang. The clock rides the context
+// for envelope shape only; a trace is never journaled, so its timestamp is inert.
+export function emitTrace(conn: AgentConn, text: string, nowMs: number): Promise<DispatchResponse> {
+  return emitMove(conn, { method: "agentTrace", params: { text } }, nowMs);
+}
+
 // Apply one turn's moves in order: emit each Dispatch move over the socket (awaiting its
 // response), and observe branch/rewind. Returns the Dispatch responses in order so a caller
 // (the integration suite) can assert what the daemon answered. branch/rewind are observed, not

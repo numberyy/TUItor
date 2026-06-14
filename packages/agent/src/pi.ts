@@ -129,6 +129,142 @@ export function usageReportExtension(
 // pi-ai stays out of this module's type surface, the same posture the model cast takes below.
 type PiUsage = { input: number; output: number; cost?: { total: number } };
 
+// THINKING-TRACES: how often (ms) the agent flushes the accumulated reasoning text to the daemon. pi
+// streams thinking_delta per chunk; flushing each one would put a socket message per token. Accumulating
+// and flushing at most once per window keeps the socket at a few updates/sec — the trace scrolls live
+// without flooding the wire. The trailing flush on thinking_end always lands the final text.
+const TRACE_FLUSH_MS = 300;
+// The accumulator is bounded to a trailing window so a long reasoning block never re-sends an
+// ever-growing prefix every window (the renderer only shows the last few lines anyway). Trimmed to a
+// line boundary so a flush carries whole lines. Reasoning is transient chrome, never the full record.
+const TRACE_MAX_CHARS = 1000;
+
+// The injectable timer seam for the trace throttle (THINKING-TRACES). `schedule(fn, ms)` runs `fn`
+// after `ms` and returns a handle; `clear(handle)` cancels it. The runtime default wraps
+// setTimeout/clearTimeout; a test stands a controllable one in (capture `fn`, fire it by hand, assert
+// `clear` was called → no leaked timer). Mirrors the Shell's ShellTicker seam.
+export type TraceTimer = {
+  schedule(fn: () => void, ms: number): unknown;
+  clear(handle: unknown): void;
+};
+
+const REAL_TRACE_TIMER: TraceTimer = {
+  schedule: (fn, ms) => setTimeout(fn, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+// The reasoning-trace throttle (THINKING-TRACES). Accumulates the model's streamed thinking text and
+// flushes the WHOLE accumulated string via `emit` at most once per TRACE_FLUSH_MS, plus once on
+// thinking_end — so the daemon (and the renderer beyond it) sees a few updates/sec, never one per token.
+// Reset on thinking_start (a fresh reasoning block starts clean). The clock + timer are injected so the
+// throttle is unit-testable with no real sleep (a test drives a fake clock and fires the timer by hand),
+// and a wall-clock throttle in the AGENT process is fine for determinism: traces are non-deterministic
+// model output that is NOT journaled, so the throttle never affects the journaled move sequence or
+// replay (the daemon adds no clock to the push). `dispose()` cancels any pending timer — no leak on
+// session end.
+export class TraceThrottle {
+  private accumulated = "";
+  private lastFlushMs = Number.NEGATIVE_INFINITY;
+  private pending: unknown;
+  constructor(
+    private readonly emit: (text: string) => void,
+    private readonly now: () => number = () => Date.now(),
+    private readonly timer: TraceTimer = REAL_TRACE_TIMER,
+  ) {}
+
+  // A fresh reasoning block: drop the prior accumulator and any pending flush so a new block never
+  // forwards the previous one's tail.
+  start(): void {
+    this.cancelPending();
+    this.accumulated = "";
+    this.lastFlushMs = Number.NEGATIVE_INFINITY;
+  }
+
+  // One streamed reasoning chunk. Append it, then flush immediately if the window has elapsed since the
+  // last flush; otherwise schedule a single trailing flush at the window boundary (coalescing every
+  // chunk that arrives before it into one update).
+  delta(text: string): void {
+    this.accumulated += text;
+    // Keep only the trailing window (whole lines) — bounds memory and the per-flush payload so a long
+    // block stays O(n), not O(n²), on the wire; the renderer shows only the last few lines regardless.
+    if (this.accumulated.length > TRACE_MAX_CHARS) {
+      const cut = this.accumulated.length - TRACE_MAX_CHARS;
+      const nl = this.accumulated.indexOf("\n", cut);
+      this.accumulated = this.accumulated.slice(nl === -1 ? cut : nl + 1);
+    }
+    if (this.now() - this.lastFlushMs >= TRACE_FLUSH_MS) {
+      // A stale trailing flush from an in-window delta would re-emit the same text — cancel it first.
+      this.cancelPending();
+      this.flush();
+    } else if (this.pending === undefined) {
+      this.pending = this.timer.schedule(() => {
+        this.pending = undefined;
+        this.flush();
+      }, TRACE_FLUSH_MS);
+    }
+  }
+
+  // The reasoning block ended: cancel any pending trailing flush and forward the final accumulated text
+  // once, so the last delta always lands even if it arrived inside the window.
+  end(): void {
+    this.cancelPending();
+    if (this.accumulated.length > 0) this.flush();
+  }
+
+  // Cancel a pending trailing flush on session teardown so the timer never outlives the session (no
+  // leaked timer). Idempotent.
+  dispose(): void {
+    this.cancelPending();
+  }
+
+  private flush(): void {
+    if (this.accumulated.length === 0) return;
+    this.lastFlushMs = this.now();
+    this.emit(this.accumulated);
+  }
+
+  private cancelPending(): void {
+    if (this.pending !== undefined) {
+      this.timer.clear(this.pending);
+      this.pending = undefined;
+    }
+  }
+}
+
+// One streamed assistant-message event as it arrives on pi's `message_update` hook (THINKING-TRACES).
+// pi surfaces the model's token-by-token reasoning through this event's `assistantMessageEvent`, whose
+// `type` discriminates thinking_start/thinking_delta/thinking_end; `delta` carries one reasoning chunk.
+// Kept local so pi-ai stays out of this module's type surface, the same posture PiUsage takes.
+type PiStreamEvent = {
+  assistantMessageEvent?: { type?: string; delta?: string };
+};
+
+// Bind a `message_update` hook that forwards the model's live reasoning to `emitTrace`, throttled by a
+// TraceThrottle (THINKING-TRACES). pi streams the reasoning as thinking_start/thinking_delta/thinking_end
+// on the streamed assistantMessageEvent; this accumulates the deltas and flushes the accumulated text at
+// most ~every TRACE_FLUSH_MS (plus once on thinking_end), resetting on thinking_start. A SEPARATE
+// extension factory from the context hook, so the cache-safe prefix is untouched (ADR-0011): a reasoning
+// trace is transient side-channel chrome, never a journaled move and never in the frozen context. The
+// throttle is returned alongside so the caller disposes it on session end (no leaked timer). Registered
+// only when an emitTrace sink is wired (production); omitted by tests that don't exercise it.
+export function traceForwardExtension(
+  emitTrace: (text: string) => void,
+  now?: () => number,
+  timer?: TraceTimer,
+): { factory: (pi: ExtensionAPI) => void; throttle: TraceThrottle } {
+  const throttle = new TraceThrottle(emitTrace, now, timer);
+  const factory = (pi: ExtensionAPI) => {
+    pi.on("message_update", (event) => {
+      const ev = (event as PiStreamEvent).assistantMessageEvent;
+      if (!ev) return;
+      if (ev.type === "thinking_start") throttle.start();
+      else if (ev.type === "thinking_delta") throttle.delta(ev.delta ?? "");
+      else if (ev.type === "thinking_end") throttle.end();
+    });
+  };
+  return { factory, throttle };
+}
+
 // The ContextAssembler bound as pi's `context` hook (doc 6 §6 "a one-line adapter over it"). On
 // every LLM call pi hands us its messages; we ignore them and return the assembler's exact array,
 // rebuilt from the frozen context + the conversation the adapter tracks. The frozen prefix stays
@@ -208,6 +344,14 @@ export type PiSessionDeps = {
   // The cost-meter sink (v0.2): called with each assistant turn's measured usage. The wake loop
   // forwards it to the daemon's reportUsage route. Omitted by tests that don't exercise the meter.
   onUsage?: (usage: TurnUsage) => void;
+  // The reasoning-trace sink (THINKING-TRACES): called with the model's throttled, accumulated thinking
+  // text. The wake loop forwards it to the daemon's agentTrace route (a transient side channel — never a
+  // journaled move, never in the frozen context). Omitted by tests/sessions that don't render traces.
+  emitTrace?: (text: string) => void;
+  // The injected clock + timer for the trace throttle (THINKING-TRACES), so the throttle is testable with
+  // no real sleep. Production omits both (real Date.now / setTimeout).
+  traceNow?: () => number;
+  traceTimer?: TraceTimer;
 };
 
 // The frozen context the assembler and pi both build from. The profile snapshot is captured once
@@ -229,7 +373,9 @@ export function buildFrozenContext(profileSnapshot: string): FrozenContext {
 // disabled (noTools:"all"); the model comes from env config (one model, ADR-0011); the session
 // JSONL lives under our data dir so a respawned agent warm-resumes from it. The API key is passed
 // in-memory via the provider call config and never written by us.
-export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentSessionResult> {
+export async function createPiSession(
+  deps: PiSessionDeps,
+): Promise<CreateAgentSessionResult & { disposeTrace?: () => void }> {
   // Two auth seams, branched on the config's discriminant (config.ts). An `apiKey` provider
   // (anthropic) rides an in-memory runtime override — never written to auth.json (local-first; the
   // key leaves the machine only as the provider call). An `oauth` provider (openai-codex) reads its
@@ -249,6 +395,13 @@ export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentS
         `Check TUITOR_AGENT_PROVIDER / TUITOR_AGENT_MODEL against the built-in model list.`,
     );
   }
+  // The reasoning-trace forwarder (THINKING-TRACES), wired only when a sink is given. A SEPARATE
+  // extension factory from the context hook, so the cache-safe prefix is untouched (ADR-0011): a trace
+  // is transient side-channel chrome, never in the frozen context. The throttle is held so the session's
+  // disposeTrace can cancel any pending flush on teardown (no leaked timer).
+  const trace = deps.emitTrace
+    ? traceForwardExtension(deps.emitTrace, deps.traceNow, deps.traceTimer)
+    : undefined;
   // The resource loader carries our two layout inputs into pi: the pedagogy prompt as pi's
   // system prompt (the frozen-prefix head — the rules live in the Registrar, not here), and the
   // ContextAssembler bound as the `context` hook (extensionFactories) so every LLM call uses our
@@ -265,6 +418,8 @@ export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentS
       // The cost-meter observer (v0.2), registered only when a sink is wired. A separate factory
       // from the context hook so the cache-safe prefix is untouched (ADR-0011).
       ...(deps.onUsage ? [usageReportExtension(deps.onUsage)] : []),
+      // The reasoning-trace observer (THINKING-TRACES), same separate-factory posture (ADR-0011).
+      ...(trace ? [trace.factory] : []),
     ],
     noExtensions: true,
     noSkills: true,
@@ -274,7 +429,7 @@ export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentS
   });
   await resourceLoader.reload();
   const sessionDir = `${deps.dataDir}/pi-sessions`;
-  return createAgentSession({
+  const result = await createAgentSession({
     // pi owns Model<any>; keeping pi-ai out of our type surface means casting here at the one
     // seam that talks to pi. The model is either pi's faux model (tests) or a ModelRegistry
     // result (production) — both are pi Models, validated by createAgentSession.
@@ -296,4 +451,7 @@ export async function createPiSession(deps: PiSessionDeps): Promise<CreateAgentS
     resourceLoader,
     sessionManager: SessionManager.create(deps.dataDir, sessionDir),
   });
+  // Carry the trace throttle's teardown out so the wake loop cancels any pending flush on shutdown (no
+  // leaked timer); undefined when no trace sink was wired.
+  return trace ? { ...result, disposeTrace: () => trace.throttle.dispose() } : result;
 }

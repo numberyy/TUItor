@@ -1,7 +1,14 @@
 import { readFileSync } from "node:fs";
 import { type DispatchResponse, type Item, Item as ItemSchema } from "@tuitor/schemas";
 import { z } from "zod";
-import { connectAgent, disconnectAgent, emitMove, nextDigest, runWakeLoop } from "./client";
+import {
+  connectAgent,
+  disconnectAgent,
+  emitMove,
+  emitTrace,
+  nextDigest,
+  runWakeLoop,
+} from "./client";
 import { type ProviderModelConfig, readProviderConfig } from "./config";
 import { ContextBudgetError, type ConversationEntry, compact, renderDigest } from "./context";
 import { assertContextFits, buildFrozenContext, createPiSession, type PiSessionDeps } from "./pi";
@@ -233,14 +240,29 @@ export async function runPiAgent(
     // Each assistant turn's measured usage rides the daemon's cost meter. Fire-and-forget: the meter
     // is observability, never pedagogy — a dropped report only lags the status bar, it gates nothing.
     onUsage: (usage) => {
-      void emitMove(conn, { method: "reportUsage", params: usage }, monotonic());
+      // Swallow a rejected fire-and-forget (a dropped socket): the report only lags the status bar; an
+      // unhandled rejection would otherwise take down the whole agent process.
+      void emitMove(conn, { method: "reportUsage", params: usage }, monotonic()).catch(() => {});
+    },
+    // The model's live reasoning, throttled by the pi adapter, forwarded to the daemon's agentTrace
+    // route (THINKING-TRACES). Fire-and-forget like the cost meter: a trace is transient renderer chrome,
+    // NEVER journaled, never a tutoring move, never in the frozen context — a dropped one only skips a
+    // frame of dim reasoning. The throttle owns the cadence (a few updates/sec); the timestamp is inert
+    // (a trace is not journaled). Reasoning is rendered, never stored or egressed (local-first).
+    emitTrace: (text) => {
+      // Swallow a rejected fire-and-forget (a dropped socket): a missed trace only skips a frame of dim
+      // reasoning; an unhandled rejection would otherwise crash the agent process.
+      void emitTrace(conn, text, monotonic()).catch(() => {});
     },
   };
-  const { session } = await createPiSession(deps);
+  const { session, disposeTrace } = await createPiSession(deps);
 
   const stop = { stopped: false };
   const shutdown = () => {
     stop.stopped = true;
+    // Cancel any pending trace flush BEFORE the process exits so the throttle's timer never leaks
+    // (THINKING-TRACES). A no-op when no trace sink was wired.
+    disposeTrace?.();
     session.dispose();
     disconnectAgent(conn);
     process.exit(0);

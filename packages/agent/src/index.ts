@@ -5,6 +5,7 @@ export {
   connectAgent,
   disconnectAgent,
   emitMove,
+  emitTrace,
   nextDigest,
   runWakeLoop,
 } from "./client";
@@ -76,7 +77,10 @@ export {
   type EmitMove,
   inTurnToolTail,
   type PiSessionDeps,
+  TraceThrottle,
+  type TraceTimer,
   type TurnUsage,
+  traceForwardExtension,
   tutorContextExtension,
   usageReportExtension,
 } from "./pi";

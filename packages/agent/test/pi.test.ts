@@ -6,6 +6,7 @@ import {
   type FauxResponseFactory,
   fauxAssistantMessage,
   fauxText,
+  fauxThinking,
   fauxToolCall,
   registerFauxProvider,
 } from "@earendil-works/pi-ai";
@@ -15,6 +16,7 @@ import type {
   EmitMove,
   PiSessionDeps,
   ProviderModelConfig,
+  TraceTimer,
 } from "../src/index";
 import {
   accumulateTutorTurn,
@@ -455,6 +457,107 @@ describe("wake-loop — tutor turns accumulate into the conversation", () => {
     accumulateTutorTurn(conversation, session.getLastAssistantText());
     expect(conversation.at(-1)).toEqual({ kind: "tutor", text: "here is the lesson" });
     session.dispose();
+  });
+});
+
+describe("pi adapter — reasoning traces (THINKING-TRACES) ride the side channel, never a move", () => {
+  // A reasoning model whose faux turns can carry a thinking block. The streamed thinking surfaces on
+  // pi's message_update hook as thinking_start/thinking_delta/thinking_end; the trace extension forwards
+  // the throttled accumulated text to emitTrace.
+  const REASONING_MODEL = "faux-reasoning";
+
+  // A timer whose flush fires immediately, so the end-to-end test forwards every accumulated update
+  // deterministically with no real sleep (the throttle logic itself is unit-tested in trace.test.ts).
+  function immediateTimer(): TraceTimer {
+    return {
+      schedule: (fn) => {
+        fn();
+        return undefined;
+      },
+      clear: () => {},
+    };
+  }
+
+  test("a thinking block forwards reasoning text via emitTrace, and emits NO tutoring move", async () => {
+    const r = registerFauxProvider({
+      provider: "faux-r",
+      api: "anthropic-messages",
+      models: [{ id: REASONING_MODEL, contextWindow: 200_000, maxTokens: 4096, reasoning: true }],
+    });
+    try {
+      r.setResponses([
+        fauxAssistantMessage([
+          fauxThinking("I should revisit ownership before moves"),
+          fauxText("ok"),
+        ]),
+      ]);
+      const traces: string[] = [];
+      const emitted: DispatchMove[] = [];
+      const emit: EmitMove = async (move) => {
+        emitted.push(move);
+        return {
+          protocolVersion: 1,
+          callId: "c",
+          elapsedMs: 0,
+          result: { outcome: "ok", value: null },
+        } as Awaited<ReturnType<EmitMove>>;
+      };
+      const { session } = await createPiSession({
+        config: { ...CONFIG, provider: "faux-r", model: REASONING_MODEL },
+        dataDir: dir,
+        emit,
+        frozen: buildFrozenContext("learner: fresh"),
+        conversation: [],
+        model: r.getModel(REASONING_MODEL),
+        emitTrace: (text) => traces.push(text),
+        traceNow: () => 0,
+        traceTimer: immediateTimer(),
+      });
+      await session.prompt("teach me");
+      session.dispose();
+      // The model's reasoning reached emitTrace…
+      expect(traces.length).toBeGreaterThan(0);
+      expect(traces.at(-1)).toContain("ownership");
+      // …and it did so WITHOUT any tutoring move: a trace is a side channel, never an emitted Dispatch
+      // move (the agent never journaled it as a move; the daemon-side test proves it is never journaled).
+      expect(emitted).toHaveLength(0);
+    } finally {
+      r.unregister();
+    }
+  });
+
+  test("a session WITHOUT an emitTrace sink runs unchanged (the trace observer is opt-in)", async () => {
+    // Registering no trace sink must not alter the adapter — the model's text still lands, the cache-safe
+    // prefix is untouched (the trace factory is separate, like the cost-meter factory).
+    const r = registerFauxProvider({
+      provider: "faux-r2",
+      api: "anthropic-messages",
+      models: [{ id: REASONING_MODEL, contextWindow: 200_000, maxTokens: 4096, reasoning: true }],
+    });
+    try {
+      r.setResponses([
+        fauxAssistantMessage([fauxThinking("private reasoning"), fauxText("the lesson")]),
+      ]);
+      const { session } = await createPiSession({
+        config: { ...CONFIG, provider: "faux-r2", model: REASONING_MODEL },
+        dataDir: dir,
+        emit: (async () => ({
+          protocolVersion: 1,
+          callId: "c",
+          elapsedMs: 0,
+          result: { outcome: "ok", value: null },
+        })) as never,
+        frozen: buildFrozenContext("learner: fresh"),
+        conversation: [],
+        model: r.getModel(REASONING_MODEL),
+        // no emitTrace
+      });
+      await session.prompt("teach me");
+      expect(session.getLastAssistantText()).toContain("the lesson");
+      session.dispose();
+    } finally {
+      r.unregister();
+    }
   });
 });
 

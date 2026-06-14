@@ -206,6 +206,13 @@ const EmitEventParams = z.object({ event: Event });
 // Dispatch like emitEvent, not a Registrar route.
 const StartAgentParams = z.object({ adapter: z.enum(["pi", "scripted"]).default("pi") });
 
+// agentTrace params (THINKING-TRACES): the agent process forwards the model's throttled, accumulated
+// reasoning text. The daemon pushes it STRAIGHT to the session's live canvas sink as a transient `trace`
+// CanvasOp — never journaled, never stored in the Canvas, never in the EventDigest. A reasoning trace is
+// non-deterministic model output rendered as transient chrome only (local-first: rendered, never stored
+// or egressed beyond the LLM call that produced it). Agent-caller only.
+const AgentTraceParams = z.object({ text: z.string() });
+
 // gradeCodeAttempt params (v0.2 execution-checked grading; roadmap 02 exit criterion 2). The
 // learner's `response` is their predicted output (predict_output) or their edited source
 // (fix_this / fill_in_blank). The daemon runs the code in the sandbox and decides `correct` by
@@ -1370,6 +1377,17 @@ export class Dispatch {
     this.now = req.context.nowMs;
     this.seed = req.context.seed ?? req.context.nowMs;
 
+    // agentTrace (THINKING-TRACES) is intercepted HERE, before the transaction and the journal: a
+    // reasoning trace is non-deterministic model output that is NEVER journaled, never stored in the
+    // Canvas, never in the EventDigest, and never in the frozen context — it is transient renderer chrome
+    // pushed STRAIGHT to the session's live canvas sink (mirroring the give-up notice, but as the agent's
+    // own forward, not a route result). Returning before the transaction guarantees it leaves no durable
+    // trace (local-first: rendered, never stored or egressed beyond the LLM call that produced it). A
+    // session with no canvas subscriber drops it, like every push.
+    if (req.method === "agentTrace") {
+      return this.agentTrace(req);
+    }
+
     // Sandbox runs happen BEFORE the DB transaction opens and are passed in (the freeze: sandbox
     // runs are not transactional). A run can block for up to the cycle budget on a runaway, and it
     // does no DB I/O, so holding the write lock across it would be pure contention for nothing. The
@@ -1929,6 +1947,35 @@ export class Dispatch {
     const handles = [...this.agents.values()];
     this.agents.clear();
     await Promise.all(handles.map((h) => h.stop()));
+  }
+
+  // agentTrace (THINKING-TRACES): the agent process forwards the model's throttled, accumulated
+  // reasoning text; the daemon pushes it STRAIGHT to the session's live canvas sink as a transient
+  // `trace` CanvasOp — mirroring the give-up notice. Like that notice it is NOT Canvas state: never
+  // stored in this.canvas (so a late-attach snapshot replays no trace), never routed through
+  // canvasOpFor, and — because handle() returns before the transaction — never journaled and never in
+  // the EventDigest. A reasoning trace is non-deterministic model output rendered as transient chrome
+  // only (local-first: rendered, never stored or egressed beyond the LLM call that produced it).
+  // Agent-caller only — no other client forwards model reasoning. A session-less request, or one with no
+  // canvas subscriber, drops the trace (correct, like every push). The daemon adds no clock to the push:
+  // the agent owns the throttle (a wall clock in the agent process does not touch the journaled move
+  // sequence, so replay is unaffected).
+  private agentTrace(req: DispatchRequest): DispatchResponse {
+    if (req.caller !== "agent") {
+      return refusalResponse(
+        req,
+        "agentTrace",
+        `caller ${req.caller} may not forward reasoning traces; this is an agent-only side channel`,
+      );
+    }
+    const tp = AgentTraceParams.safeParse(req.params);
+    if (!tp.success)
+      return refusalResponse(req, "agentTrace", `malformed params: ${tp.error.message}`);
+    const session = sessionOf(req);
+    if (session === null)
+      return refusalResponse(req, "agentTrace", "a reasoning trace must name its session");
+    this.canvasSinks.get(session)?.({ type: "trace", text: tp.data.text });
+    return okResponse(req, { traced: true });
   }
 
   // Feed one event into the session's EventDigest and push every produced Digest to the

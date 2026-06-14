@@ -115,6 +115,14 @@ export const CanvasOp = z.discriminatedUnion("type", [
     level: z.enum(["error", "info"]),
     text: z.string(),
   }),
+  // A TRANSIENT reasoning trace — the model's live thinking, folded under the same "thinking…" line as
+  // dim, bounded chrome (THINKING-TRACES). Like `notice` it carries no `handle`, is never stored in the
+  // mounts, and is never replayed into a late-attach snapshot: the agent process forwards the model's
+  // throttled thinking text and the daemon pushes it STRAIGHT to the live canvas sink (never via
+  // canvasOpFor, never journaled). Reasoning traces are non-deterministic model output — rendered, never
+  // stored or egressed beyond the LLM call that produced them (local-first). Cleared on the next mount /
+  // setThinking(false), so it shares the thinking line's lifecycle and never leaks.
+  z.object({ type: z.literal("trace"), text: z.string() }),
 ]);
 export type CanvasOp = z.infer<typeof CanvasOp>;
 

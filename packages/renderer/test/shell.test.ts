@@ -189,7 +189,12 @@ test("Shell.destroy() clears the thinking ticker (no leaked interval on teardown
 test("showNotice clears the thinking line and shows an error system line", async () => {
   const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 14);
   try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    // Inject a fake ticker so setThinking(true) starts no REAL interval (this test can't dispose the
+    // block-scoped shell in finally; a leaked interval would later fire against a destroyed renderer).
+    const shell = new Shell(renderer, new ScriptedClient(), {
+      mode: "alternate-screen",
+      ticker: fakeTicker().ticker,
+    });
     shell.setThinking(true);
     await renderOnce();
     expect(captureCharFrame()).toContain("thinking");
@@ -198,6 +203,72 @@ test("showNotice clears the thinking line and shows an error system line", async
     const frame = captureCharFrame();
     expect(frame).not.toContain("thinking"); // the eternal-thinking line is gone…
     expect(frame).toContain("tutor stopped unexpectedly"); // …replaced by the actionable notice
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// --- THINKING-TRACES: the dim, bounded reasoning trace under the thinking line --------------
+
+// showThinkingTrace renders the model's live reasoning DIM (theme.muted) UNDER the "thinking…" line, and
+// only while the thinking line is up. It shares the thinking lifecycle: setThinking(false) clears both the
+// line AND the trace, so the dim block never outlives the wait.
+test("showThinkingTrace renders the reasoning under the thinking line and is cleared with it", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 14);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), {
+      mode: "alternate-screen",
+      ticker: fakeTicker().ticker, // no real interval to leak past this test (see showNotice above)
+    });
+    shell.setThinking(true);
+    shell.showThinkingTrace("weighing the borrow checker example");
+    await renderOnce();
+    const frame = captureCharFrame();
+    expect(frame).toContain("thinking"); // the thinking line is up…
+    expect(frame).toContain("borrow checker"); // …with the reasoning folded beneath it
+    shell.setThinking(false); // the wait ends (the agent's mount lands)
+    await renderOnce();
+    const after = captureCharFrame();
+    expect(after).not.toContain("thinking"); // the line is gone…
+    expect(after).not.toContain("borrow checker"); // …and the dim reasoning beneath it is cleared too
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// A trace with no thinking line up is dropped — never a leaked orphan dim line in the transcript.
+test("showThinkingTrace with no thinking line up renders nothing (no leaked orphan line)", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 14);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    shell.showThinkingTrace("reasoning with no wait showing"); // the thinking line is not up
+    await renderOnce();
+    expect(captureCharFrame()).not.toContain("reasoning with no wait");
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// The trace is BOUNDED — only the last few lines, never the whole reasoning dump. A long multi-line trace
+// shows its tail; the earliest lines are dropped so the dim block stays a glimpse under the thinking line.
+test("showThinkingTrace bounds the reasoning to its last few lines (a glimpse, not the whole dump)", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 20);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), {
+      mode: "alternate-screen",
+      ticker: fakeTicker().ticker, // no real interval to leak past this test (see showNotice above)
+    });
+    shell.setThinking(true);
+    shell.showThinkingTrace(
+      ["LINE-ALPHA", "LINE-BRAVO", "LINE-CHARLIE", "LINE-DELTA", "LINE-ECHO", "LINE-FOXTROT"].join(
+        "\n",
+      ),
+    );
+    await renderOnce();
+    const frame = captureCharFrame();
+    expect(frame).toContain("LINE-FOXTROT"); // the tail is shown…
+    expect(frame).toContain("LINE-ECHO");
+    expect(frame).not.toContain("LINE-ALPHA"); // …the earliest lines are dropped (bounded)
   } finally {
     renderer.destroy();
   }
