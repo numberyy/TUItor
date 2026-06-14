@@ -1,10 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   CODEX_PROVIDER,
   DEFAULT_CODEX_MODEL,
   DEFAULT_CONTEXT_BUDGET,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER,
+  importFromCodexHome,
   judgeConfigured,
   readProviderConfig,
 } from "../src/index";
@@ -36,19 +40,29 @@ describe("readProviderConfig — defaults and explicit config", () => {
 });
 
 describe("readProviderConfig — loud failures at startup", () => {
-  test("a missing API key fails loud, naming the exact env var", () => {
-    // No ANTHROPIC_API_KEY in the env — must throw at config read, not be deferred.
+  test("nothing configured fails loud with the actionable setup message", () => {
+    // No explicit provider, no Codex credential, no key — auto-detect must throw a clear,
+    // actionable error at config read (never a broken anthropic default that hangs mid-turn).
+    expect(() => readProviderConfig({})).toThrow(/no tutor provider configured/);
+    expect(() => readProviderConfig({})).toThrow(/tuitor login/);
     expect(() => readProviderConfig({})).toThrow(/ANTHROPIC_API_KEY/);
   });
 
-  test("an empty API key is treated as missing", () => {
-    expect(() => readProviderConfig({ ANTHROPIC_API_KEY: "" })).toThrow(/ANTHROPIC_API_KEY/);
+  test("an EXPLICIT anthropic provider with a missing key fails loud, naming the exact env var", () => {
+    // An explicit provider wins, so the loud resolveKey path still fires (key never stored).
+    expect(() => readProviderConfig({ TUITOR_AGENT_PROVIDER: DEFAULT_PROVIDER })).toThrow(
+      /ANTHROPIC_API_KEY/,
+    );
   });
 
-  test("the failure message says the key is never stored (local-first honesty)", () => {
+  test("an empty API key is treated as missing", () => {
+    expect(() => readProviderConfig({ ANTHROPIC_API_KEY: "" })).toThrow(/no tutor provider/);
+  });
+
+  test("the explicit-provider key failure says the key is never stored (local-first honesty)", () => {
     let msg = "";
     try {
-      readProviderConfig({});
+      readProviderConfig({ TUITOR_AGENT_PROVIDER: DEFAULT_PROVIDER });
     } catch (e) {
       msg = (e as Error).message;
     }
@@ -123,5 +137,88 @@ describe("readProviderConfig — Codex OAuth provider needs no API key", () => {
     expect(judgeConfigured({ TUITOR_AGENT_PROVIDER: CODEX_PROVIDER })).toBe(false);
     // Anthropic with a key still reports configured.
     expect(judgeConfigured({ ANTHROPIC_API_KEY: "sk-test" })).toBe(true);
+  });
+});
+
+// Provider auto-detect (v0.5 first-run robustness): with no explicit TUITOR_AGENT_PROVIDER, the child
+// resolves the provider from the SHARED data dir instead of blindly defaulting to anthropic — the fix
+// for the dogfood hang (a logged-in Codex learner who never exported the provider used to crash-loop
+// the agent child). A real Codex credential is planted in a temp dir via importFromCodexHome (no
+// network, no stub), so authStatus reads a genuine `configured:true`.
+describe("readProviderConfig — provider auto-detect from the shared data dir", () => {
+  let dir: string;
+
+  const FAKE_CODEX_HOME = {
+    auth_mode: "chatgpt",
+    OPENAI_API_KEY: null,
+    tokens: {
+      id_token: "fake.id.token",
+      access_token: "fake-access-token",
+      refresh_token: "fake-refresh-token",
+      account_id: "acct_fake_123",
+    },
+    last_refresh: "2026-06-13T00:00:00Z",
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tuitor-config-autodetect-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function plantCodexCredential(): Promise<void> {
+    const source = join(dir, "fake-codex-auth.json");
+    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
+    await importFromCodexHome(dir, source);
+  }
+
+  test("a stored Codex credential auto-selects openai-codex (no explicit provider, no key)", async () => {
+    await plantCodexCredential();
+    const cfg = readProviderConfig({ TUITOR_DATA_DIR: dir });
+    expect(cfg.provider).toBe(CODEX_PROVIDER);
+    expect(cfg.auth).toBe("oauth");
+    expect("apiKey" in cfg).toBe(false);
+  });
+
+  test("an explicit provider WINS over a stored Codex credential (override)", async () => {
+    await plantCodexCredential();
+    // Even with a Codex credential present, an explicit anthropic provider takes the key path (and
+    // here fails loud on the missing key — the explicit choice is honored, not silently overridden).
+    expect(() =>
+      readProviderConfig({ TUITOR_DATA_DIR: dir, TUITOR_AGENT_PROVIDER: DEFAULT_PROVIDER }),
+    ).toThrow(/ANTHROPIC_API_KEY/);
+    const cfg = readProviderConfig({
+      TUITOR_DATA_DIR: dir,
+      TUITOR_AGENT_PROVIDER: DEFAULT_PROVIDER,
+      ANTHROPIC_API_KEY: "sk-test",
+    });
+    expect(cfg.provider).toBe(DEFAULT_PROVIDER);
+  });
+
+  test("no Codex credential but an ANTHROPIC_API_KEY auto-selects anthropic", () => {
+    const cfg = readProviderConfig({ TUITOR_DATA_DIR: dir, ANTHROPIC_API_KEY: "sk-test" });
+    expect(cfg.provider).toBe(DEFAULT_PROVIDER);
+    expect(cfg.auth).toBe("apiKey");
+  });
+
+  test("neither a Codex credential nor a key throws the actionable setup error", () => {
+    expect(() => readProviderConfig({ TUITOR_DATA_DIR: dir })).toThrow(
+      /no tutor provider configured/,
+    );
+    expect(() => readProviderConfig({ TUITOR_DATA_DIR: dir })).toThrow(/tuitor login/);
+  });
+
+  test("a missing data dir never throws on the auth read — falls through to the key/error path", () => {
+    // authStatus on a non-existent dir returns configured:false (never throws), so detection is safe:
+    // with a key it lands on anthropic, without one it lands on the actionable error.
+    expect(
+      readProviderConfig({ TUITOR_DATA_DIR: join(dir, "nope"), ANTHROPIC_API_KEY: "sk-test" })
+        .provider,
+    ).toBe(DEFAULT_PROVIDER);
+    expect(() => readProviderConfig({ TUITOR_DATA_DIR: join(dir, "nope") })).toThrow(
+      /no tutor provider configured/,
+    );
   });
 });

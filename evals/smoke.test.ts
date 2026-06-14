@@ -74,10 +74,11 @@ describe("eval metrics extractor — edges", () => {
   });
 
   test("live eval refuses LOUDLY without the opt-in + key (never spends in CI)", () => {
-    // TUITOR_EVAL_LIVE=1 but no key → loud throw from the gate (readProviderConfig), never a silent
-    // spend or no-op. The scripted layer (no opt-in) writes its report instead. The env is built
-    // fresh here so the test never depends on the ambient ANTHROPIC_API_KEY.
-    expect(() => runEval({ TUITOR_EVAL_LIVE: "1" })).toThrow(/API key|key is not set/);
+    // TUITOR_EVAL_LIVE=1 but no provider configured → loud throw from the gate (readProviderConfig),
+    // never a silent spend or no-op. The scripted layer (no opt-in) writes its report instead. The env
+    // is built fresh here so the test never depends on the ambient ANTHROPIC_API_KEY or a stored login;
+    // with neither a key nor a Codex credential, provider auto-detect throws the actionable setup error.
+    expect(() => runEval({ TUITOR_EVAL_LIVE: "1" })).toThrow(/no tutor provider configured/);
   });
 
   test("a refused record Signal does not count toward attempts/hints (only accepted ones move state)", () => {

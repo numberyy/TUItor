@@ -17,9 +17,10 @@ import {
   OffloadingMetrics as OffloadingMetricsSchema,
   PROTOCOL_VERSION,
 } from "@tuitor/schemas";
-import { runLogin, runLoginFromCodex, runLogout, runWhoami } from "./auth";
+import { runLogin, runLoginFromCodex, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
 import { runBless } from "./bless";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
+import { runDoctor } from "./doctor";
 import { buildAnkiRows, toAnkiTsv } from "./export";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
 import { buildLearnPlan } from "./ingestion";
@@ -112,8 +113,17 @@ async function runLiveSession(
   conn: Conn,
   session: string,
   seed: string | undefined,
+  env: Record<string, string | undefined>,
   deps: LiveDeps = {},
 ): Promise<void> {
+  // Pre-flight before spawning the agent and opening the alt-screen (v0.5 first-run robustness): if
+  // the tutor provider does not resolve, fail loud with the actionable setup message and exit — a
+  // never-configured learner gets clear guidance here instead of a daemon child that crash-loops and
+  // a frame frozen at "tutor is thinking". The check reads the SAME data dir the daemon's child will.
+  if (!tutorConfiguredOrReport(env)) {
+    disconnect(conn);
+    process.exit(1);
+  }
   await call(conn, {
     protocolVersion: PROTOCOL_VERSION,
     callId: `${session}-agent`,
@@ -141,6 +151,10 @@ export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
+  // Pre-flight BEFORE opening the daemon or writing anything: a never-configured learner gets the
+  // actionable setup message and exits here, so a failed first run leaves no orphaned, never-started
+  // Track behind (runLiveSession re-checks, but only after `learn` has written the Track).
+  if (!tutorConfiguredOrReport(env)) process.exit(1);
   // Source ingestion (ADR-0023): if `topic` resolves to a readable local file, teach FROM it — the
   // Track opens on the file's human label (not the path), and ingesting taints the session, capping
   // the trust ladder at T2. A bare topic is unchanged (ingested:false → byte-identical old path).
@@ -163,7 +177,7 @@ export async function runLearn(
   // Seed the agent so a fresh lesson opens on the topic (or the inlined material) — the simpler
   // honest path of design §4: an initial learner_message, immediate-wake. The material rides the
   // conversation, not the frozen prefix, so the cache prefix is untouched.
-  await runLiveSession(conn, session, plan.seed, { mode: screenModeFromEnv(env) });
+  await runLiveSession(conn, session, plan.seed, env, { mode: screenModeFromEnv(env) });
   disconnect(conn);
 }
 
@@ -182,7 +196,7 @@ async function resumeTrackLive(
   process.stdout.write(`${describeResume(plan)}\n`);
   // Warm's canvas comes back via the late-attach snapshot; cold's recap is seeded daemon-side, so
   // resume seeds no message either way.
-  await runLiveSession(conn, plan.session, undefined, { mode: screenModeFromEnv(env) });
+  await runLiveSession(conn, plan.session, undefined, env, { mode: screenModeFromEnv(env) });
 }
 
 // Re-enter a Track FOCUSED on one Concept (the open learner-model screen's enter-action, D-9): same
@@ -201,7 +215,7 @@ async function resumeConceptLive(
   const caller = socketCaller(conn, newSession);
   const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
   process.stdout.write(`${describeResume(plan)}\n`);
-  await runLiveSession(conn, plan.session, `Let us focus on: ${conceptLabel}`, {
+  await runLiveSession(conn, plan.session, `Let us focus on: ${conceptLabel}`, env, {
     mode: screenModeFromEnv(env),
   });
 }
@@ -521,6 +535,7 @@ usage:
   tuitor login --from-codex import the Codex CLI's own login (~/.codex/auth.json)
   tuitor logout            remove the stored Codex credential
   tuitor whoami            show whether a Codex credential is present (never the token)
+  tuitor doctor            check your terminal + tutor setup, and what to fix if anything's off
   tuitor mcp               run the experimental learner-model MCP server (stdio)
   tuitor ping              check that the daemon is up
   tuitor --help            show this message
@@ -558,6 +573,8 @@ if (import.meta.main) {
     runLogout();
   } else if (cmd === "whoami") {
     runWhoami();
+  } else if (cmd === "doctor") {
+    runDoctor();
   } else if (cmd === "mcp") {
     await runMcp();
   } else if (cmd === "learn") {

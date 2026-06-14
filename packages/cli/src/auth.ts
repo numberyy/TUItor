@@ -1,4 +1,5 @@
 import {
+  assertTutorConfigured,
   CODEX_PROVIDER,
   type CodexAuthStatus,
   codexAuthPath,
@@ -99,4 +100,25 @@ export function runWhoami(
 ): void {
   const { dataDir } = resolvePaths(env);
   io.out(`${formatWhoami(codexAuthStatus(dataDir))}\n`);
+}
+
+// The live-session pre-flight (v0.5 first-run robustness): before a command spawns the agent and
+// opens the alt-screen, verify the tutor provider RESOLVES (the SAME readProviderConfig the daemon's
+// agent child runs). The data dir is threaded through env so auto-detect reads the same auth.json the
+// daemon's child will. On a misconfig it prints readProviderConfig's actionable message to stderr and
+// returns false; the caller exits(1) BEFORE the alt-screen — so a never-configured learner gets a
+// clear setup message instead of an infinite "tutor is thinking" frame. Returns true when the tutor
+// is configured (the session may proceed). The secret is never printed (only the resolution checked).
+export function tutorConfiguredOrReport(
+  env: Record<string, string | undefined> = process.env,
+  io: AuthIO = stdio,
+): boolean {
+  const { dataDir } = resolvePaths(env);
+  try {
+    assertTutorConfigured({ ...env, TUITOR_DATA_DIR: dataDir });
+    return true;
+  } catch (e) {
+    io.err(`${(e as Error).message}\n`);
+    return false;
+  }
 }

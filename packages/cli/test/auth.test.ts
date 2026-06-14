@@ -10,6 +10,7 @@ import {
   runLoginFromCodex,
   runLogout,
   runWhoami,
+  tutorConfiguredOrReport,
 } from "../src/auth";
 
 // The CLI Codex-auth command tests: the persistence + output logic, driven with an injected device
@@ -124,6 +125,34 @@ describe("tuitor whoami / logout — presence reflected, tokens never printed", 
     out.length = 0;
     runLogout(env, io);
     expect(out.join("")).toContain("No Codex credential was stored");
+  });
+});
+
+describe("tutorConfiguredOrReport — live-session pre-flight (no silent hang)", () => {
+  test("a never-configured learner reports the actionable message and returns false", () => {
+    // No Codex credential, no key — the pre-flight must FAIL LOUD before the alt-screen, returning
+    // false (the caller exits 1) with the setup message on stderr, never an infinite "thinking" frame.
+    const ok = tutorConfiguredOrReport(env, io);
+    expect(ok).toBe(false);
+    const text = err.join("");
+    expect(text).toContain("no tutor provider configured");
+    expect(text).toContain("tuitor login");
+    expect(out.join("")).toBe("");
+  });
+
+  test("a logged-in Codex learner resolves (the data dir auto-detect fires) — returns true", async () => {
+    await runLoginFromCodex(env, io, writeFakeCodexHome());
+    out.length = 0;
+    err.length = 0;
+    const ok = tutorConfiguredOrReport(env, io);
+    expect(ok).toBe(true);
+    expect(err.join("")).toBe("");
+  });
+
+  test("an ANTHROPIC_API_KEY resolves the tutor and returns true", () => {
+    const ok = tutorConfiguredOrReport({ ...env, ANTHROPIC_API_KEY: "sk-test" }, io);
+    expect(ok).toBe(true);
+    expect(err.join("")).toBe("");
   });
 });
 

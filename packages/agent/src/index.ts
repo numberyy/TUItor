@@ -23,6 +23,7 @@ export {
 } from "./codex-auth";
 export {
   type ApiKeyConfig,
+  assertTutorConfigured,
   CODEX_PROVIDER,
   DEFAULT_CODEX_MODEL,
   DEFAULT_CONTEXT_BUDGET,
