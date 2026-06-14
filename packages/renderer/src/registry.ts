@@ -6,6 +6,7 @@ import {
   type MountArtifact,
   type Placement,
   RunResult,
+  WorkedExampleProps as WorkedExampleBody,
 } from "@tuitor/schemas";
 import { z } from "zod";
 import type { PrefabDef } from "./prefab";
@@ -18,6 +19,7 @@ import { outputPrefab } from "./prefabs/output";
 import { quizPrefab } from "./prefabs/quiz";
 import { ratifyPrefab } from "./prefabs/ratify";
 import { statusBarPrefab } from "./prefabs/statusbar";
+import { workedExamplePrefab } from "./prefabs/worked-example";
 import type { Shell } from "./shell";
 
 // The prefab registry (live-session loop design §3). A Canvas `mount` op carries a MountArtifact
@@ -95,6 +97,14 @@ const ExplainBackProps = z.object({
   notes: z.string(),
   misconceptions: z.array(z.string()),
 });
+// The worked-example wire shape = the shared body (version/prompt/steps/restore, owned by the schema
+// package so the validation and the prefab's TS types cannot drift) composed with the standard attempt
+// fields, exactly as the other interactive prefabs compose AttemptFields. `version` is the wire
+// round-trip guard, not a render prop, so the transform validates it then strips it — the prefab's prop
+// type carries no `version`.
+const WorkedExampleProps = z
+  .object({ ...AttemptFields, ...WorkedExampleBody.shape })
+  .transform(({ version: _version, ...rest }) => rest);
 
 // One registry entry: the prefab def plus the props schema the wire record is validated against.
 // Bundled as `unknown` props because the union of prefab prop types is heterogeneous; `resolve`
@@ -122,6 +132,10 @@ const REGISTRY: Record<string, Entry<unknown>> = {
   output: entry(outputPrefab, OutputProps) as Entry<unknown>,
   hint: entry(markdownPrefab, MarkdownProps) as Entry<unknown>,
   "explain-back": entry(explainBackPrefab, ExplainBackProps, true) as Entry<unknown>,
+  // INTERACTIVE but an ENCODING event, not an assessment (audit P0-2): the learner walks/predicts; the
+  // daemon records the mount as encoding so a later quiz on the same Concept clears the encode-before-test
+  // gate (audit P0-1). It is the Tab target like any interactive prefab so a keyboard learner can drive it.
+  "worked-example": entry(workedExamplePrefab, WorkedExampleProps, true) as Entry<unknown>,
 };
 
 export const PREFAB_NAMES = Object.keys(REGISTRY);

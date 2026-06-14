@@ -14,4 +14,6 @@ export * from "./review";
 export * from "./runcode";
 export * from "./scene";
 export * from "./signal";
+export * from "./syllabus";
 export * from "./transport";
+export * from "./worked-example";

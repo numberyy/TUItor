@@ -49,11 +49,14 @@ describe("readSource", () => {
 });
 
 describe("buildLearnPlan", () => {
-  test("a topic -> ingested:false, the unchanged 'Teach me <topic>' seed", () => {
+  test("a topic -> ingested:false, a 'Teach me <topic>' seed that solicits the plan first", () => {
     const plan = buildLearnPlan("Rust ownership");
     expect(plan.ingested).toBe(false);
     expect(plan.label).toBe("Rust ownership");
-    expect(plan.seed).toBe("Teach me Rust ownership");
+    // The cold open SOLICITS the lesson plan before the first activity (audit P0-3): the seed opens
+    // on the topic, then asks the agent to propose+ratify the arc first.
+    expect(plan.seed).toContain("Teach me Rust ownership");
+    expect(plan.seed).toContain("propose a short lesson plan");
     expect(plan.filename).toBeUndefined();
   });
 

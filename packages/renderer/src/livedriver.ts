@@ -108,6 +108,24 @@ export class LiveDriver {
         // never stored — just shown.
         this.shell.showThinkingTrace(op.text);
         break;
+      case "tool":
+        // A TRANSIENT tool-activity ping (progress-UX design §4): one dim row in the progress tree,
+        // mutated in place start→end (✔/✖ on end). Pushed straight to the live sink, never journaled or
+        // stored — a re-attaching renderer never re-sees a past tree.
+        this.shell.showToolActivity(op);
+        break;
+      case "text":
+        // A TRANSIENT streaming-prose ping: the tutor's final answer streaming as the one full-contrast
+        // tail in the tree, destroyed/replaced by the journaled markdown card on the turn's mount. Pushed
+        // straight to the live sink, never journaled or stored.
+        this.shell.streamProse(op.text);
+        break;
+      case "usage":
+        // A TRANSIENT live-usage ping: restamps the tree header's right-aligned usage cell (a MIRROR of
+        // the in-flight usage; the durable cumulative number stays in the footer status bar). Pushed
+        // straight to the live sink, never journaled or stored.
+        this.shell.setLiveUsage(op.totalTokens, op.costUsd);
+        break;
     }
   }
 

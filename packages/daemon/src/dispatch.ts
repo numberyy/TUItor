@@ -25,7 +25,10 @@ import {
   type MountState,
   Placement,
   PROTOCOL_VERSION,
+  ProgressSyllabusParams,
+  ProposeSyllabusParams,
   type Provenance,
+  RatifySyllabusParams,
   RECAP_WANT,
   type Refusal,
   RequestCellsParams,
@@ -213,6 +216,22 @@ const StartAgentParams = z.object({ adapter: z.enum(["pi", "scripted"]).default(
 // or egressed beyond the LLM call that produced it). Agent-caller only.
 const AgentTraceParams = z.object({ text: z.string() });
 
+// agentTool / agentText params (progress-UX design §4/§6): the agent process forwards transient progress
+// chrome — a tool-call row (mutating in place start→end by `id`) and the streaming tutor prose tail. Each
+// rides the EXACT same not-journaled bypass as agentTrace: intercepted in handle() before any transaction,
+// pushed STRAIGHT to the live canvas sink as a transient `tool`/`text` CanvasOp, never via canvasOpFor,
+// never stored in the Canvas, never in a late-attach snapshot. The params are the CanvasOp payload minus
+// its `type` tag (the daemon stamps that). Agent-caller only — no other client forwards model progress.
+const AgentToolParams = z.object({
+  phase: z.enum(["start", "end"]),
+  id: z.string(),
+  name: z.string(),
+  summary: z.string().optional(),
+  ok: z.boolean().optional(),
+  ms: z.number().optional(),
+});
+const AgentTextParams = z.object({ text: z.string() });
+
 // gradeCodeAttempt params (v0.2 execution-checked grading; roadmap 02 exit criterion 2). The
 // learner's `response` is their predicted output (predict_output) or their edited source
 // (fix_this / fill_in_blank). The daemon runs the code in the sandbox and decides `correct` by
@@ -284,6 +303,38 @@ function scanImports(source: string): { ok: true } | { ok: false; reason: string
 // smuggled past one door is still stopped at the other. Returns the first offending capability to name.
 function disallowedCapability(manifest: Manifest): Capability | undefined {
   return manifest.capabilities.find((c) => c !== "none");
+}
+
+// Encode-before-test prefab classification (audit P0-1; pre-v1 audit §2c). The daemon owns the
+// pedagogy precondition, so it keeps its own small classification of prefab NAMES — it cannot reach
+// the renderer's registry (the renderer is a client). Two sets, both narrow on purpose:
+//  - ENCODING_PREFABS author an encoding event (a flashcard front shown, a worked-example presented).
+//    A `scene` artifact (any scene) is the third encoding shape; it is matched by kind, not name.
+//    Mounting one records an `encoding` Episode moment, so a later quiz on that Concept is retrieval
+//    practice, not premature retrieval. They are never gated.
+//  - GATED_INTERACTIVE_PREFABS are pure-assessment widgets (today just `quiz`). The first one mounted
+//    against a never-encoded Concept this session is Refused (mayMountInteractive), unless the agent
+//    declared it a coupled-pretest. A flashcard is an encoding event (front shown), so it is NOT here.
+const ENCODING_PREFABS: ReadonlySet<string> = new Set(["flashcard", "worked-example"]);
+const GATED_INTERACTIVE_PREFABS: ReadonlySet<string> = new Set(["quiz"]);
+
+// The Concept(s) a mount is "against" for the encode-before-test gate (audit §2c): the agent's
+// declared `concept` (authoritative — it names what it is teaching), plus the Concepts the artifact's
+// own `props.item` links (resolved server-side, so the agent cannot dodge the gate by omitting
+// `concept` on a real quiz that carries a proposed Item). A prefab whose `props.item` was never
+// proposed links no Concept, so a Concept-less Canvas-mechanics mount resolves to [] and is ungated.
+function mountConcepts(
+  reg: Registrar,
+  declared: string | undefined,
+  artifact: MountArtifact,
+): string[] {
+  const concepts = new Set<string>();
+  if (declared) concepts.add(declared);
+  if (artifact.kind === "prefab") {
+    const item = (artifact.props as { item?: unknown }).item;
+    if (typeof item === "string") for (const c of reg.conceptsOfItem(item)) concepts.add(c);
+  }
+  return [...concepts];
 }
 
 const provenanceOfItems = (value: unknown): Provenance[] =>
@@ -517,16 +568,22 @@ const ROUTES = {
     params: z.object({ item: z.string() }),
     handle: ({ reg }, p) => reg.nextHintLevel(p.item),
   }),
+  // Syllabus routes (audit P0-3; plans/11 §1). No `callers` restriction — these are agent-callable
+  // (the agent authors the lesson arc), and the renderer's syllabus flow drives them too. The params
+  // now bind the SHARED schemas (ProposeSyllabusParams/RatifySyllabusParams/ProgressSyllabusParams) the
+  // agent tool layer also binds, so the route and the tool reference one source and cannot drift —
+  // adopting ProgressSyllabusParams also TIGHTENS `status` from a free-form string to the
+  // untouched|in_progress|done enum the SyllabusProgressed signal already names.
   proposeSyllabus: route({
-    params: z.object({ track: z.string(), concepts: z.array(z.string()), session: z.string() }),
+    params: ProposeSyllabusParams,
     handle: ({ reg }, p) => ok(reg.proposeSyllabus(p.track, p.concepts, p.session, false)),
   }),
   ratifySyllabus: route({
-    params: z.object({ track: z.string(), approved: z.array(z.string()) }),
+    params: RatifySyllabusParams,
     handle: ({ reg }, p) => ok(reg.ratifySyllabus(p.track, p.approved)),
   }),
   progressSyllabus: route({
-    params: z.object({ track: z.string(), concept: z.string(), status: z.string() }),
+    params: ProgressSyllabusParams,
     handle: ({ reg }, p) => ok(reg.progressSyllabus(p.track, p.concept, p.status)),
   }),
   mintMisconception: route({
@@ -745,9 +802,34 @@ const ROUTES = {
       handle: z.string(),
       artifact: MountArtifact,
       placement: Placement.default("flow"),
+      // The Concept this mount teaches/tests (audit P0-1; pre-v1 audit §2c). Optional and additive:
+      // the agent declares it so the encode-before-test gate is Concept-scoped (an encoding moment on
+      // Concept A must not unlock a cold quiz on Concept B). Absent → the gate falls back to the
+      // Concept(s) the artifact's own `props.item` links (resolved server-side), so a real quiz still
+      // cannot dodge the gate by omitting it; a Concept-less mechanics mount is simply ungated.
+      concept: z.string().optional(),
+      // The agent's declaration that this interactive mount is a legitimate COUPLED-PRETEST — a
+      // prequestion authored together with its answer-bearing instruction + corrective feedback as one
+      // unit (audit §2c), the only cold-question shape the science admits. It bypasses the encode-
+      // before-test gate (a standalone cold quiz does not). Defaults false: the safe shape is gated.
+      coupledPretest: z.boolean().default(false),
     }),
     handle: ({ reg, canvas, library, approvals }, p, session) => {
       let artifact = p.artifact;
+      // Encode-before-test gate (audit P0-1; pre-v1 audit §2c): a pure-assessment prefab (today `quiz`)
+      // mounted against a Concept with NO prior encoding moment this session is premature retrieval, not
+      // retrieval practice — Refused with the encode-first / coupled-pretest alternatives, the way
+      // mayReveal Refuses a reveal with no prior attempt. A coupled-pretest the agent authored as one
+      // unit passes (it carries its own answer-bearing instruction). The gate runs BEFORE the Canvas
+      // ever sees the artifact, like the taint check — pedagogy is a precondition of mount (ADR-0005).
+      if (
+        artifact.kind === "prefab" &&
+        GATED_INTERACTIVE_PREFABS.has(artifact.name) &&
+        !p.coupledPretest
+      ) {
+        const gate = reg.mayMountInteractive(session, mountConcepts(reg, p.concept, artifact));
+        if (!gate.ok) return gate;
+      }
       // Capability-vs-rung gate at mount too (M3): a generated_component artifact carrying a manifest
       // that requests a capability beyond "none" is Refused — `installed` is OUT in v0.3, so no rung
       // grants a capability. Guards the path where a manifest is supplied straight on the mount artifact
@@ -814,7 +896,22 @@ const ROUTES = {
           artifact = { ...artifact, source: approvedSource };
         }
       }
-      return canvas.mount(session, p.handle, artifact, p.placement);
+      const mounted = canvas.mount(session, p.handle, artifact, p.placement);
+      // Record the encoding event AFTER a successful mount of an encoding artifact — a Scene (any kind),
+      // a worked-example, or a flashcard (front shown). This is what a later quiz on the same Concept
+      // reads to clear the encode-before-test gate (audit P0-1). Only on success: a Refused/clobbered
+      // mount never encoded anything. The Concept(s) come from the agent's declaration plus the
+      // artifact's own Item links (mountConcepts), so encoding is scoped to what was actually shown.
+      if (
+        mounted.ok &&
+        (artifact.kind === "scene" ||
+          (artifact.kind === "prefab" && ENCODING_PREFABS.has(artifact.name)))
+      ) {
+        const concepts = mountConcepts(reg, p.concept, artifact);
+        if (concepts.length === 0) reg.recordEncoding(session, null);
+        else for (const c of concepts) reg.recordEncoding(session, c);
+      }
+      return mounted;
     },
   }),
   // search_components (v0.3 prereqs §6): the agent's reuse-before-generate precondition (ADR-0005
@@ -1400,6 +1497,18 @@ export class Dispatch {
     // session with no canvas subscriber drops it, like every push.
     if (req.method === "agentTrace") {
       return this.agentTrace(req);
+    }
+
+    // agentTool / agentText (progress-UX design §4) are intercepted HERE for the SAME reason as
+    // agentTrace: transient progress chrome (a tool-call row, the streaming prose tail) that must NEVER
+    // be journaled, stored in the Canvas, or replayed into a late-attach snapshot. They return before the
+    // transaction opens, so they leave no durable trace — a re-attaching renderer never re-sees a past
+    // progress tree (the transport invariant the test locks).
+    if (req.method === "agentTool") {
+      return this.agentTool(req);
+    }
+    if (req.method === "agentText") {
+      return this.agentText(req);
     }
 
     // Sandbox runs happen BEFORE the DB transaction opens and are passed in (the freeze: sandbox
@@ -1992,6 +2101,51 @@ export class Dispatch {
     return okResponse(req, { traced: true });
   }
 
+  // agentTool (progress-UX design §4): the agent forwards a tool-call row — `phase` start adds/locates
+  // the row, `phase` end stamps the result. Pushed STRAIGHT to the live canvas sink as a transient `tool`
+  // CanvasOp, exactly like agentTrace: not Canvas state, never stored in this.canvas, never via
+  // canvasOpFor, never journaled (handle() returns before the transaction), never in a late-attach
+  // snapshot. Agent-caller only. A session-less request, or one with no subscriber, drops the row.
+  private agentTool(req: DispatchRequest): DispatchResponse {
+    if (req.caller !== "agent") {
+      return refusalResponse(
+        req,
+        "agentTool",
+        `caller ${req.caller} may not forward tool activity; this is an agent-only side channel`,
+      );
+    }
+    const tp = AgentToolParams.safeParse(req.params);
+    if (!tp.success)
+      return refusalResponse(req, "agentTool", `malformed params: ${tp.error.message}`);
+    const session = sessionOf(req);
+    if (session === null)
+      return refusalResponse(req, "agentTool", "a tool-activity row must name its session");
+    this.canvasSinks.get(session)?.({ type: "tool", ...tp.data });
+    return okResponse(req, { traced: true });
+  }
+
+  // agentText (progress-UX design §4): the agent forwards the streaming tutor-prose tail. Same transient
+  // bypass as agentTool/agentTrace — pushed straight to the sink as a `text` CanvasOp, never journaled or
+  // replayed. The journaled prose record is the post-turn markdown mount, which destroys/replaces this
+  // tail; the two never coexist. Agent-caller only.
+  private agentText(req: DispatchRequest): DispatchResponse {
+    if (req.caller !== "agent") {
+      return refusalResponse(
+        req,
+        "agentText",
+        `caller ${req.caller} may not forward tutor prose; this is an agent-only side channel`,
+      );
+    }
+    const tp = AgentTextParams.safeParse(req.params);
+    if (!tp.success)
+      return refusalResponse(req, "agentText", `malformed params: ${tp.error.message}`);
+    const session = sessionOf(req);
+    if (session === null)
+      return refusalResponse(req, "agentText", "a prose tail must name its session");
+    this.canvasSinks.get(session)?.({ type: "text", text: tp.data.text });
+    return okResponse(req, { traced: true });
+  }
+
   // Feed one event into the session's EventDigest and push every produced Digest to the
   // session's sink (if any). The EventDigest is created lazily on first use. The wake economy
   // is deterministic under the injected clock: each event carries its own `atMs`, so a
@@ -2066,6 +2220,17 @@ export class Dispatch {
       costUsd,
     };
     this.usage.set(session, next);
+    // Mirror the running total to the live progress header as a TRANSIENT `usage` CanvasOp (progress-UX
+    // design §4). This is chrome only — the journaled reportUsage fold above stays the durable source of
+    // truth feeding the footer status bar; this push lets the header tick per-turn instead of lagging an
+    // agent re-mount. Pushed STRAIGHT to the canvas sink (never via canvasOpFor, never journaled, never in
+    // a late-attach snapshot), exactly like the give-up notice — NO new agent method for usage. Cost is
+    // carried only when an adapter priced the turn (undefined cumulative → tokens-only header).
+    this.canvasSinks.get(session)?.({
+      type: "usage",
+      totalTokens: next.totalTokens,
+      ...(next.costUsd !== undefined ? { costUsd: next.costUsd } : {}),
+    });
     return next;
   }
 

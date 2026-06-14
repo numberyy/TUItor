@@ -67,6 +67,18 @@ const VALID: Record<string, Record<string, unknown>> = {
     notes: "close, but mention the environment",
     misconceptions: ["scope_vs_closure"],
   },
+  "worked-example": {
+    item: "i1",
+    activity: "a1",
+    context: "lesson",
+    hints: HINTS,
+    version: 1,
+    prompt: "factor x^2 - 5x + 6",
+    steps: [
+      { content: "find two numbers that multiply to 6 and add to -5" },
+      { content: "they are -2 and -3", predict: { predictPrompt: "what two numbers?" } },
+    ],
+  },
 };
 
 async function freshShell(): Promise<{ shell: Shell; dispose: () => void }> {

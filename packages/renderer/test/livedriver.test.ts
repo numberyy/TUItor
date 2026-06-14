@@ -166,9 +166,9 @@ test("a trace op shows the dim reasoning under the thinking line and clears on t
   }
 });
 
-// A trace arriving with NO thinking line up (the wait already ended) is dropped — never a leaked orphan
-// dim line in the transcript. Mutation-check: drop the `if (!this.thinkingLine) return` guard in
-// showThinkingTrace and the reasoning leaks into the transcript with no thinking line → RED.
+// A trace arriving with NO progress tree up (the wait already ended) is dropped — never a leaked orphan
+// dim line in the transcript. Mutation-check: drop the `if (!this.progressTree) return` guard in
+// showThinkingTrace and the reasoning leaks into the transcript with no tree → RED.
 test("a trace op with no thinking line up is dropped (no leaked orphan reasoning line)", async () => {
   const { driver, renderOnce, frame, dispose } = await liveShell();
   try {

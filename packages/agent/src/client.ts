@@ -207,6 +207,37 @@ export function emitTrace(conn: AgentConn, text: string, nowMs: number): Promise
   return emitMove(conn, { method: "agentTrace", params: { text } }, nowMs);
 }
 
+// Forward one tool-activity row to the daemon (progress-UX §4/§6): an `agentTool` Dispatch over the SAME
+// connection, the agent caller, naming this session. Same transient side channel as emitTrace — never a
+// tutoring move, never journaled, never protocol state: the daemon pushes a `tool` CanvasOp straight to the
+// live canvas sink (the row mutates in place by `id`, phase start→end) and answers `{traced:true}`. The
+// params are the CanvasOp payload minus its `type` tag (the daemon stamps it). Fire-and-forget by
+// construction (called from a pi hook), but it still registers a response waiter via emitMove — the daemon
+// answers every frame and skipping the waiter would mis-pair a real move's response. A send on a lost
+// connection rejects (the caller's void), never a silent hang. The timestamp is inert (not journaled).
+export function emitToolActivity(
+  conn: AgentConn,
+  op: {
+    phase: "start" | "end";
+    id: string;
+    name: string;
+    summary?: string;
+    ok?: boolean;
+    ms?: number;
+  },
+  nowMs: number,
+): Promise<DispatchResponse> {
+  return emitMove(conn, { method: "agentTool", params: { ...op } }, nowMs);
+}
+
+// Forward one streaming tutor-prose tail update to the daemon (progress-UX §4/§6): an `agentText` Dispatch,
+// same transient bypass as emitToolActivity/emitTrace — the daemon pushes a `text` CanvasOp straight to the
+// sink (the full-contrast streaming tail), never journaled. The journaled prose record stays the post-turn
+// markdown mount, which destroys/replaces this tail; the two never coexist.
+export function emitText(conn: AgentConn, text: string, nowMs: number): Promise<DispatchResponse> {
+  return emitMove(conn, { method: "agentText", params: { text } }, nowMs);
+}
+
 // Apply one turn's moves in order: emit each Dispatch move over the socket (awaiting its
 // response), and observe branch/rewind. Returns the Dispatch responses in order so a caller
 // (the integration suite) can assert what the daemon answered. branch/rewind are observed, not

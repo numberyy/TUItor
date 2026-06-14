@@ -17,9 +17,13 @@ import { type Conn, call, nextCanvasOp, subscribeCanvas } from "./client";
 // THIS process and subscribe to the daemon's Canvas push topic. The daemon stays authoritative —
 // every pushed CanvasOp is the DELIVERY of an already-journaled mount/patch/unmount/advanceStep, so
 // the renderer never moves protocol state; a learner gate advance still round-trips advanceStep
-// (the SceneGate the live driver wires), a delivered step op only folds. This module wires the
-// three reused pieces together: a Dispatch client + CanvasSource over the one socket (client.ts),
-// the renderer live driver + Shell (STEP B), and the real terminal renderer (createCliRenderer).
+// (the SceneGate the live driver wires), a delivered step op only folds. The same op stream also
+// carries the TRANSIENT progress pings (notice/trace + the tool/text/usage variants of the progress
+// tree — progress-UX design §4): never journaled, never stored, pushed straight to the live sink, so
+// the live driver folds them into the Shell's progress tree (showToolActivity/streamProse/setLiveUsage)
+// in this real session. This module wires the three reused pieces together: a Dispatch client +
+// CanvasSource over the one socket (client.ts), the renderer live driver + Shell (STEP B), and the
+// real terminal renderer (createCliRenderer).
 //
 // One connection carries both directions: the live driver pulls CanvasOps off it (the daemon's
 // pushes), and the Shell/SceneGate push Dispatch calls back down it (prefab attempts, gate advances,

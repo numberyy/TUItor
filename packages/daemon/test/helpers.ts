@@ -391,13 +391,20 @@ export function recordCanvasSession(d: Dispatch, session = "canvas-fix"): void {
     },
     session,
   });
-  // A prefab mount → push a mount op.
+  // A gated Scene mount → push a mount op; a patch → push a patch op. Mounted FIRST so it ENCODES
+  // canvas-c1 (audit P0-1): the scene declares its Concept, recording an encoding moment that clears
+  // the encode-before-test gate for the quiz below — a correct anchor→check arc, not a cold quiz.
+  call("mount", {
+    handle: "sc",
+    artifact: { kind: "scene", scene: GATED_SCENE },
+    concept: "canvas-c1",
+  });
+  // A prefab mount → push a mount op. The quiz tests gate-i1 (linked to canvas-c1), which the scene
+  // above just encoded, so the encode-before-test gate passes.
   call("mount", {
     handle: "q",
     artifact: { kind: "prefab", name: "quiz", props: { item: "gate-i1" } },
   });
-  // A gated Scene mount → push a mount op; a patch → push a patch op.
-  call("mount", { handle: "sc", artifact: { kind: "scene", scene: GATED_SCENE } });
   call("patch", {
     handle: "sc",
     patch: [{ op: "replace", path: "/root/spans/0/text", value: "moved" }],

@@ -1,0 +1,53 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`State (a): the progress tree shows header+usage, active/done/failed tool rows, dim trace, and BRIGHT prose 1`] = `
+"⠙ tutor is thinking… (0s)                                        ↑ 2.1k tok · $0.03█
+⏺ search_memory(binary-search)  ✔ 0.4s                                             █
+⏺ run_probe(midpoint)  ✖                                                           █
+⏺ mount_scene(steps: 4)  ⠙                                                         █
+picking a 7-element array so the midpoint is unambiguous                           █
+Binary search doesn't scan — it checks the middle▌                                 █
+                                                                                   █
+                                                                                   █
+                                                                                   █
+                                                                                   █
+                                                                                   ▀
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+"
+`;
+
+exports[`State (b): the first mount destroys the WHOLE tree — zero residue beside the lesson 1`] = `
+"Narrow the range                                                                    
+Binary search throws away half the range each comparison.                           
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+"
+`;

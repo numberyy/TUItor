@@ -220,6 +220,35 @@ describe("callTool — the runtime checkpoint rejects what it must not pass thro
   });
 });
 
+describe("mount tool — the encode-before-test fields survive the runtime checkpoint", () => {
+  const mount = TUTORING_TOOLS.find((t) => t.method === "mount");
+  if (!mount) throw new Error("mount tool missing");
+  const artifact = { kind: "prefab" as const, name: "quiz", props: { item: "i1" } };
+
+  test("concept and coupledPretest ride through callTool into the emitted move params", () => {
+    const move = callTool(mount, {
+      handle: "q",
+      artifact,
+      placement: "flow",
+      concept: "c1",
+      coupledPretest: true,
+    });
+    expect(move.kind).toBe("dispatch");
+    if (move.kind !== "dispatch") throw new Error("expected dispatch move");
+    expect(move.call.method).toBe("mount");
+    expect(move.call.params).toMatchObject({ concept: "c1", coupledPretest: true });
+  });
+
+  test("they are optional — a mount without them still produces a move", () => {
+    const move = callTool(mount, { handle: "q", artifact, placement: "flow" });
+    expect(move.kind).toBe("dispatch");
+    if (move.kind !== "dispatch") throw new Error("expected dispatch move");
+    const params = move.call.params as Record<string, unknown>;
+    expect(params.concept).toBeUndefined();
+    expect(params.coupledPretest).toBeUndefined();
+  });
+});
+
 describe("setWakePolicy tool (v0.2; prerequisites §2)", () => {
   const tool = TUTORING_TOOLS.find((t) => t.method === "setWakePolicy");
   if (!tool) throw new Error("setWakePolicy tool missing from TUTORING_TOOLS");

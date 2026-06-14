@@ -199,6 +199,58 @@ describe("CanvasOp — one Canvas mutation, discriminated on type", () => {
   });
 });
 
+describe("CanvasOp — transient progress-chrome ops (progress-UX §4)", () => {
+  test("a tool start/end op round-trips and mutates a row by id", () => {
+    const start = {
+      type: "tool" as const,
+      phase: "start" as const,
+      id: "t1",
+      name: "search_memory",
+    };
+    expect(CanvasOp.parse(start)).toEqual(start);
+    const end = {
+      type: "tool" as const,
+      phase: "end" as const,
+      id: "t1",
+      name: "search_memory",
+      summary: "binary-search",
+      ok: true,
+      ms: 0.4,
+    };
+    expect(CanvasOp.parse(end)).toEqual(end);
+  });
+
+  test("a tool op with an unknown phase is refused (closed enum)", () => {
+    expect(CanvasOp.safeParse({ type: "tool", phase: "middle", id: "t1", name: "x" }).success).toBe(
+      false,
+    );
+  });
+
+  test("a streaming prose tail op round-trips", () => {
+    expect(CanvasOp.parse({ type: "text", text: "Binary search doesn't scan…" })).toEqual({
+      type: "text",
+      text: "Binary search doesn't scan…",
+    });
+  });
+
+  test("a live usage op round-trips with and without a priced cost", () => {
+    expect(CanvasOp.parse({ type: "usage", totalTokens: 2100 })).toEqual({
+      type: "usage",
+      totalTokens: 2100,
+    });
+    expect(CanvasOp.parse({ type: "usage", totalTokens: 3400, costUsd: 0.05 })).toEqual({
+      type: "usage",
+      totalTokens: 3400,
+      costUsd: 0.05,
+    });
+  });
+
+  // The transient ops are additive; the closed union still rejects an unknown type.
+  test("an unknown type beside the transient ops is still refused", () => {
+    expect(CanvasOp.safeParse({ type: "spinner", text: "…" }).success).toBe(false);
+  });
+});
+
 describe("CanvasUpdate — one Canvas mutation pushed to a subscriber", () => {
   test("a canvas_update wraps a CanvasOp and demultiplexes by kind", () => {
     const frame = {

@@ -28,6 +28,8 @@ import {
   createPiSession,
   ensureContextFits,
   inTurnToolTail,
+  toolActivityExtension,
+  traceForwardExtension,
 } from "../src/index";
 
 // The pi adapter tests, driven by pi 0.79.1's *faux provider* — a fake model that returns scripted
@@ -71,6 +73,15 @@ function makeSession(opts?: {
   conversation?: unknown[];
   respond?: (m: DispatchMove) => unknown;
   onUsage?: (u: { inputTokens: number; outputTokens: number; costUsd?: number }) => void;
+  emitText?: (text: string) => void;
+  emitToolActivity?: (op: {
+    phase: "start" | "end";
+    id: string;
+    name: string;
+    summary?: string;
+    ok?: boolean;
+    ms?: number;
+  }) => void;
 }) {
   const emitted: DispatchMove[] = [];
   const emit: EmitMove = async (move) => {
@@ -99,6 +110,8 @@ function makeSession(opts?: {
         conversation: (opts?.conversation ?? []) as never,
         model: reg.getModel(MODEL),
         onUsage: opts?.onUsage,
+        emitText: opts?.emitText,
+        emitToolActivity: opts?.emitToolActivity,
       }),
   };
 }
@@ -587,5 +600,260 @@ describe("inTurnToolTail — the current wake's tool calls/results ride along so
   test("is empty on the first LLM call of a wake (no tool calls yet)", () => {
     const msgs = [m("user")] as Parameters<typeof inTurnToolTail>[0];
     expect(inTurnToolTail(msgs)).toEqual([]);
+  });
+});
+
+describe("pi adapter — progress forwarding (PUX §6) rides the side channel, never the prefix", () => {
+  // A timer whose flush fires immediately, so the streamed prose forwards deterministically with no real
+  // sleep (the throttle window logic itself is unit-tested in trace.test.ts).
+  function immediateTimer(): TraceTimer {
+    return {
+      schedule: (fn) => {
+        fn();
+        return undefined;
+      },
+      clear: () => {},
+    };
+  }
+
+  test("streaming final prose is forwarded via emitText (text_* routed into the second throttle)", async () => {
+    // pi streams the model's FINAL prose as text_start/text_delta/text_end on message_update; the extended
+    // traceForwardExtension routes those into a SECOND throttle → emitText. The first throttle (thinking)
+    // is untouched. No reasoning block here, so emitText carries the prose and nothing leaks to emitTrace.
+    reg.setResponses([
+      fauxAssistantMessage([fauxText("binary search throws away half the range")]),
+    ]);
+    const proses: string[] = [];
+    const traces: string[] = [];
+    const { session } = await createPiSession({
+      config: CONFIG,
+      dataDir: dir,
+      emit: (async () => ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      })) as never,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [],
+      model: reg.getModel(MODEL),
+      emitTrace: (t) => traces.push(t),
+      emitText: (t) => proses.push(t),
+      traceNow: () => 0,
+      traceTimer: immediateTimer(),
+    });
+    await session.prompt("teach me");
+    session.dispose();
+    expect(proses.length).toBeGreaterThan(0);
+    expect(proses.at(-1)).toContain("half the range");
+    // The prose went to emitText, not emitTrace — the two throttles are independent.
+    expect(traces).toHaveLength(0);
+  });
+
+  test("a tool call forwards a start row then an end row with ok + duration, keyed by id", async () => {
+    // The tool-activity factory observes pi's tool_execution_start/end and emits one CanvasOp payload per
+    // phase, keyed by the tool-call id so the renderer mutates one row in place. The duration is clocked off
+    // the injected traceNow (start→end), so it is deterministic here. The model calls mayReveal then stops.
+    reg.setResponses([
+      fauxAssistantMessage([fauxToolCall("mayReveal", { item: "i1" })]),
+      fauxAssistantMessage([fauxText("ok")]),
+    ]);
+    const rows: { phase: string; id: string; name: string; ok?: boolean; ms?: number }[] = [];
+    let clock = 0;
+    const { session } = await createPiSession({
+      config: CONFIG,
+      dataDir: dir,
+      emit: (async () => ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      })) as never,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [],
+      model: reg.getModel(MODEL),
+      // Advance the clock on each read so end - start is a positive, deterministic duration.
+      traceNow: () => (clock += 5),
+      emitToolActivity: (op) => rows.push(op),
+    });
+    await session.prompt("just tell me");
+    session.dispose();
+    const start = rows.find((r) => r.phase === "start");
+    const end = rows.find((r) => r.phase === "end");
+    expect(start?.name).toBe("mayReveal");
+    expect(end?.name).toBe("mayReveal");
+    // The two rows share the tool-call id (the renderer mutates ONE row, never stacks a second).
+    expect(start?.id).toBe(end?.id);
+    expect(end?.ok).toBe(true);
+    expect(end?.ms).toBeGreaterThan(0);
+  });
+
+  test("the FROZEN CONTEXT PREFIX is byte-identical with and without the forwarding factories (ADR-0011)", async () => {
+    // The cache-safe guarantee: the progress forwarders are observers (separate extension factories), so the
+    // exact message layout the provider sees must not move a byte whether or not they are wired. Capture the
+    // assembled rows the context hook hands the provider in two otherwise-identical sessions.
+    function capture(_opts: {
+      emitText?: (t: string) => void;
+      emitToolActivity?: (op: never) => void;
+    }) {
+      let seen: { role: string; content: string }[] | null = null;
+      const factory: FauxResponseFactory = (ctx) => {
+        seen = ctx.messages.map((m) => ({
+          role: m.role,
+          content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+        }));
+        return fauxText("ok") as never;
+      };
+      reg.setResponses([factory]);
+      return { factory, get: () => seen };
+    }
+
+    const a = capture({});
+    const withoutSession = await createPiSession({
+      config: CONFIG,
+      dataDir: dir,
+      emit: (async () => ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      })) as never,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [],
+      model: reg.getModel(MODEL),
+    });
+    await withoutSession.session.prompt("hi");
+    const without = a.get();
+    withoutSession.session.dispose();
+
+    const b = capture({});
+    const withSession = await createPiSession({
+      config: CONFIG,
+      dataDir: dir,
+      emit: (async () => ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      })) as never,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [],
+      model: reg.getModel(MODEL),
+      // The new forwarding sinks wired — these must NOT change the prefix the provider sees.
+      emitTrace: () => {},
+      emitText: () => {},
+      emitToolActivity: () => {},
+    });
+    await withSession.session.prompt("hi");
+    const withFactories = b.get();
+    withSession.session.dispose();
+
+    expect(withFactories).not.toBeNull();
+    expect(JSON.stringify(withFactories)).toBe(JSON.stringify(without));
+  });
+
+  test("the factory wiring stays byte-identical at the source level (no prefix-touching args)", () => {
+    // A belt-and-suspenders pin: the trace factory's signature widened with an optional emitText sink and a
+    // second throttle, and the tool-activity factory is wholly new — but neither touches the frozen context.
+    // Building them with/without the prose sink yields the same shape (factory present; throttle present;
+    // textThrottle only when emitText is wired), so registration is purely additive and observer-only.
+    const noText = traceForwardExtension(() => {});
+    const withText = traceForwardExtension(
+      () => {},
+      undefined,
+      undefined,
+      () => {},
+    );
+    expect(typeof noText.factory).toBe("function");
+    expect(noText.textThrottle).toBeUndefined();
+    expect(withText.textThrottle).toBeDefined();
+    expect(typeof toolActivityExtension(() => {})).toBe("function");
+  });
+});
+
+describe("pi adapter — propose-failure recovery (audit P0-6): a refused mount recovers within the wake", () => {
+  // The wedge the live CAP session hit: a malformed/refused propose/mount leaves a blank screen if the model
+  // gives up. The fix (runPiAgent): the tool failure reaches the model as a tool result inside one prompt;
+  // if the wake still mounted nothing, the loop re-prompts ONCE so the model repairs and ends with a mount.
+  // Here we drive the REAL pi agentic loop + the same wakeMount tracking + recovery re-prompt the loop uses.
+  test("a refused mount, then a recovery re-prompt, ends the wake with a successful mount", async () => {
+    // Turn 1: the model mounts a cold quiz → the daemon REFUSES it (the encode-before-test gate). Turn 2:
+    // after the refusal lands as a tool result, the model stops with NO prose and NO further mount — the
+    // blank-screen wedge the audit describes. The recovery re-prompt then runs turn 3: it mounts a
+    // worked-example the daemon accepts. The wake ends with something on screen — never a wedge.
+    reg.setResponses([
+      fauxAssistantMessage([
+        fauxToolCall("mount", {
+          handle: "h1",
+          artifact: { kind: "prefab", name: "quiz", props: {} },
+          placement: "flow",
+        }),
+      ]),
+      // The model gives up after the refusal: an empty assistant turn (no prose, no mount). This is the
+      // blank wake the recovery must rescue.
+      fauxAssistantMessage([fauxText("")]),
+      // The recovery re-prompt's turn: the model repairs and mounts a worked-example (an encoding event the
+      // daemon accepts), then stops.
+      fauxAssistantMessage([
+        fauxToolCall("mount", {
+          handle: "h2",
+          artifact: { kind: "prefab", name: "worked-example", props: {} },
+          placement: "flow",
+        }),
+      ]),
+      fauxAssistantMessage([fauxText("")]),
+    ]);
+
+    const mounts: string[] = [];
+    const wakeMount = { mounted: false };
+    // Mirror runPiAgent's emit wrapper: refuse the cold quiz, accept the worked-example; flip mounted on ok.
+    const emit: EmitMove = async (move) => {
+      let result: unknown;
+      if (move.call.method === "mount") {
+        const name = (move.call.params as { artifact?: { name?: string } }).artifact?.name;
+        mounts.push(String(name));
+        result =
+          name === "quiz"
+            ? {
+                outcome: "refusal",
+                refusal: {
+                  refused: "mount",
+                  reason: "no encoding this session",
+                  permitted: [{ method: "mount", description: "mount a worked-example first" }],
+                },
+              }
+            : { outcome: "ok", value: { mounted: true } };
+      } else {
+        result = { outcome: "ok", value: null };
+      }
+      const response = { protocolVersion: 1, callId: "c", elapsedMs: 0, result } as Awaited<
+        ReturnType<EmitMove>
+      >;
+      if (move.call.method === "mount" && response.result.outcome === "ok")
+        wakeMount.mounted = true;
+      return response;
+    };
+
+    const { session } = await createPiSession({
+      config: CONFIG,
+      dataDir: dir,
+      emit,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [],
+      model: reg.getModel(MODEL),
+    });
+
+    // The wake, exactly as runPiAgent runs it: prompt, and if nothing mounted (and no prose), re-prompt once.
+    wakeMount.mounted = false;
+    await session.prompt("teach me CAP theorem");
+    const firstText = session.getLastAssistantText();
+    if (!wakeMount.mounted && !(firstText && firstText.length > 0)) {
+      await session.prompt("recover");
+    }
+    session.dispose();
+
+    // The cold quiz was refused, then the recovery turn mounted a worked-example that succeeded.
+    expect(mounts).toEqual(["quiz", "worked-example"]);
+    expect(wakeMount.mounted).toBe(true);
   });
 });

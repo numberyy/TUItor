@@ -247,12 +247,21 @@ type PiStreamEvent = {
 // trace is transient side-channel chrome, never a journaled move and never in the frozen context. The
 // throttle is returned alongside so the caller disposes it on session end (no leaked timer). Registered
 // only when an emitTrace sink is wired (production); omitted by tests that don't exercise it.
+//
+// When an `emitText` sink is also wired (progress-UX §6), the SAME hook routes the model's streaming
+// FINAL prose — pi's text_start/text_delta/text_end discriminants, which today are dropped — into a SECOND
+// TraceThrottle instance (the class verbatim, same window discipline) → emitText. The two throttles are
+// independent (one for thinking, one for prose); both are returned so the caller disposes both on session
+// end. Still ONE extension factory, registered on the same separate-factory footing — so the cache-safe
+// prefix stays byte-identical whether or not the prose sink is wired (ADR-0011).
 export function traceForwardExtension(
   emitTrace: (text: string) => void,
   now?: () => number,
   timer?: TraceTimer,
-): { factory: (pi: ExtensionAPI) => void; throttle: TraceThrottle } {
+  emitText?: (text: string) => void,
+): { factory: (pi: ExtensionAPI) => void; throttle: TraceThrottle; textThrottle?: TraceThrottle } {
   const throttle = new TraceThrottle(emitTrace, now, timer);
+  const textThrottle = emitText ? new TraceThrottle(emitText, now, timer) : undefined;
   const factory = (pi: ExtensionAPI) => {
     pi.on("message_update", (event) => {
       const ev = (event as PiStreamEvent).assistantMessageEvent;
@@ -260,9 +269,54 @@ export function traceForwardExtension(
       if (ev.type === "thinking_start") throttle.start();
       else if (ev.type === "thinking_delta") throttle.delta(ev.delta ?? "");
       else if (ev.type === "thinking_end") throttle.end();
+      else if (textThrottle) {
+        if (ev.type === "text_start") textThrottle.start();
+        else if (ev.type === "text_delta") textThrottle.delta(ev.delta ?? "");
+        else if (ev.type === "text_end") textThrottle.end();
+      }
     });
   };
-  return { factory, throttle };
+  return { factory, throttle, textThrottle };
+}
+
+// Bind a tool-execution hook that forwards a tool-call row to `emitToolActivity` (progress-UX §6). pi fires
+// tool_execution_start when a tool begins and tool_execution_end when it finishes; this maps each to one
+// CanvasOp payload (phase start → adds/locates the row by `id`; phase end → stamps ok + duration), keyed by
+// the tool-call id so the row mutates in place rather than stacking. The journaled move stays the tool's
+// own `toPiTool.execute` Dispatch call — this op is a transient MIRROR, never a tutoring move and never in
+// the frozen context. A SEPARATE extension factory (ADR-0011): registering it adds no bytes to the prefix.
+// We time the row in-process (start_ms per id → elapsed at end) since pi's end event carries no duration.
+export function toolActivityExtension(
+  emitToolActivity: (op: {
+    phase: "start" | "end";
+    id: string;
+    name: string;
+    summary?: string;
+    ok?: boolean;
+    ms?: number;
+  }) => void,
+  now: () => number = () => Date.now(),
+): (pi: ExtensionAPI) => void {
+  const startedAt = new Map<string, number>();
+  return (pi) => {
+    pi.on("tool_execution_start", (event) => {
+      const e = event as { toolCallId: string; toolName: string };
+      startedAt.set(e.toolCallId, now());
+      emitToolActivity({ phase: "start", id: e.toolCallId, name: e.toolName });
+    });
+    pi.on("tool_execution_end", (event) => {
+      const e = event as { toolCallId: string; toolName: string; isError: boolean };
+      const began = startedAt.get(e.toolCallId);
+      startedAt.delete(e.toolCallId);
+      emitToolActivity({
+        phase: "end",
+        id: e.toolCallId,
+        name: e.toolName,
+        ok: !e.isError,
+        ...(began !== undefined ? { ms: now() - began } : {}),
+      });
+    });
+  };
 }
 
 // The ContextAssembler bound as pi's `context` hook (doc 6 §6 "a one-line adapter over it"). On
@@ -348,8 +402,24 @@ export type PiSessionDeps = {
   // text. The wake loop forwards it to the daemon's agentTrace route (a transient side channel — never a
   // journaled move, never in the frozen context). Omitted by tests/sessions that don't render traces.
   emitTrace?: (text: string) => void;
+  // The streaming-prose sink (progress-UX §6): the model's throttled FINAL prose tail, forwarded to the
+  // daemon's agentText route — same transient side channel as emitTrace. Wired only when emitTrace is too
+  // (both ride the one message_update factory). Omitted by tests/sessions that don't render the prose tail.
+  emitText?: (text: string) => void;
+  // The tool-activity sink (progress-UX §6): one row per tool call (phase start→end), forwarded to the
+  // daemon's agentTool route. A transient MIRROR of the journaled tool call, never a move. Omitted when the
+  // progress tree is not rendered.
+  emitToolActivity?: (op: {
+    phase: "start" | "end";
+    id: string;
+    name: string;
+    summary?: string;
+    ok?: boolean;
+    ms?: number;
+  }) => void;
   // The injected clock + timer for the trace throttle (THINKING-TRACES), so the throttle is testable with
-  // no real sleep. Production omits both (real Date.now / setTimeout).
+  // no real sleep. Production omits both (real Date.now / setTimeout). traceNow also clocks the tool-row
+  // durations so the tool-activity factory is deterministic under the same injected clock.
   traceNow?: () => number;
   traceTimer?: TraceTimer;
 };
@@ -398,9 +468,16 @@ export async function createPiSession(
   // The reasoning-trace forwarder (THINKING-TRACES), wired only when a sink is given. A SEPARATE
   // extension factory from the context hook, so the cache-safe prefix is untouched (ADR-0011): a trace
   // is transient side-channel chrome, never in the frozen context. The throttle is held so the session's
-  // disposeTrace can cancel any pending flush on teardown (no leaked timer).
+  // disposeTrace can cancel any pending flush on teardown (no leaked timer). When emitText is also wired
+  // (progress-UX §6), the same factory routes the model's streaming prose into a second throttle.
   const trace = deps.emitTrace
-    ? traceForwardExtension(deps.emitTrace, deps.traceNow, deps.traceTimer)
+    ? traceForwardExtension(deps.emitTrace, deps.traceNow, deps.traceTimer, deps.emitText)
+    : undefined;
+  // The tool-activity forwarder (progress-UX §6), wired only when a sink is given. A SEPARATE extension
+  // factory (ADR-0011): it observes tool execution and adds no bytes to the frozen prefix. It owns no
+  // timer (the row durations are clocked off traceNow), so it needs no teardown.
+  const toolActivity = deps.emitToolActivity
+    ? toolActivityExtension(deps.emitToolActivity, deps.traceNow)
     : undefined;
   // The resource loader carries our two layout inputs into pi: the pedagogy prompt as pi's
   // system prompt (the frozen-prefix head — the rules live in the Registrar, not here), and the
@@ -420,6 +497,8 @@ export async function createPiSession(
       ...(deps.onUsage ? [usageReportExtension(deps.onUsage)] : []),
       // The reasoning-trace observer (THINKING-TRACES), same separate-factory posture (ADR-0011).
       ...(trace ? [trace.factory] : []),
+      // The tool-activity observer (progress-UX §6), same separate-factory posture (ADR-0011).
+      ...(toolActivity ? [toolActivity] : []),
     ],
     noExtensions: true,
     noSkills: true,
@@ -451,7 +530,16 @@ export async function createPiSession(
     resourceLoader,
     sessionManager: SessionManager.create(deps.dataDir, sessionDir),
   });
-  // Carry the trace throttle's teardown out so the wake loop cancels any pending flush on shutdown (no
-  // leaked timer); undefined when no trace sink was wired.
-  return trace ? { ...result, disposeTrace: () => trace.throttle.dispose() } : result;
+  // Carry the trace throttles' teardown out so the wake loop cancels any pending flush on shutdown (no
+  // leaked timer); undefined when no trace sink was wired. Both the thinking throttle and the prose
+  // throttle (when emitText was wired) are disposed together (progress-UX §6 — join disposal).
+  return trace
+    ? {
+        ...result,
+        disposeTrace: () => {
+          trace.throttle.dispose();
+          trace.textThrottle?.dispose();
+        },
+      }
+    : result;
 }

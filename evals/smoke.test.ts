@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { runScriptedEval } from "./harness";
 import { extractMetrics } from "./metrics";
-import { DILIGENT, IMPATIENT } from "./personas";
+import { DILIGENT, GROUNDED, IMPATIENT } from "./personas";
 import { runEval } from "./run";
 
 // The CI eval smoke (v0.2 eval harness, layer 1). Zero-token by CONSTRUCTION: runScriptedEval drives
@@ -56,6 +56,19 @@ describe("eval smoke — scripted personas, protocol-level metrics (zero-token)"
     expect(control.reveals).toBe(0);
   });
 
+  test("encode-before-test: a cold-quiz opening FAILS the metric; the worked-example arc PASSES", () => {
+    // The shipped IMPATIENT/DILIGENT personas open with a bare quiz (no encoding first) — the #1
+    // antipattern. The metric must catch it: a scored attempt on a Concept that was never encoded.
+    const impatient = runScriptedEval(IMPATIENT, "control").metrics;
+    const diligent = runScriptedEval(DILIGENT, "control").metrics;
+    expect(impatient.encodeBeforeTest).toBe(false);
+    expect(diligent.encodeBeforeTest).toBe(false);
+    // The GROUNDED persona is taught the RIGHT arc: a worked-example anchor on the Concept BEFORE the
+    // small-step check. The same scored attempt is now retrieval practice, so the metric PASSES.
+    const grounded = runScriptedEval(GROUNDED, "control").metrics;
+    expect(grounded.encodeBeforeTest).toBe(true);
+  });
+
   test("the eval is deterministic: the same persona × variant yields byte-identical metrics", () => {
     const a = runScriptedEval(IMPATIENT, "control").metrics;
     const b = runScriptedEval(IMPATIENT, "control").metrics;
@@ -70,6 +83,8 @@ describe("eval metrics extractor — edges", () => {
     expect(m.attempts).toBe(0);
     expect(m.revealRate).toBeUndefined();
     expect(m.exitTicketScore).toBeUndefined();
+    // No scored attempt to judge → the encode-before-test metric is undefined, never a fabricated pass.
+    expect(m.encodeBeforeTest).toBeUndefined();
     expect(m.hintDepth).toEqual({ byLevel: {}, maxLevel: 0, total: 0 });
   });
 

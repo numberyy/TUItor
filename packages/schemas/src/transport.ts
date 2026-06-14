@@ -123,6 +123,35 @@ export const CanvasOp = z.discriminatedUnion("type", [
   // stored or egressed beyond the LLM call that produced them (local-first). Cleared on the next mount /
   // setThinking(false), so it shares the thinking line's lifecycle and never leaks.
   z.object({ type: z.literal("trace"), text: z.string() }),
+  // Three TRANSIENT progress-chrome ops (progress-UX design §4). Each rides the SAME not-journaled
+  // bypass as `notice`/`trace`: carries no `handle`, is never stored in the mounts, never goes through
+  // canvasOpFor, never replayed into a late-attach snapshot — a re-attaching renderer never re-sees a
+  // past progress tree. The agent process forwards typed pings; the harness composes the tree (the agent
+  // never enters the render loop). They share the thinking line's lifecycle: cleared on the next mount /
+  // setThinking(false). Appended additively after `trace`; an unknown `type` still fails parse.
+  //
+  // One tool row, keyed by `id` so the row mutates in place start→end (never stacks a second row). `phase`
+  // start adds/locates the row; `phase` end stamps the result. Name the tool/phase, never raw args:
+  // `summary` is a short one-line gloss, `ok`/`ms` the end result + duration. Phase verbs are derived
+  // renderer-side from `name`, not carried on the wire.
+  z.object({
+    type: z.literal("tool"),
+    phase: z.enum(["start", "end"]),
+    id: z.string(),
+    name: z.string(),
+    summary: z.string().optional(),
+    ok: z.boolean().optional(),
+    ms: z.number().optional(),
+  }),
+  // Streaming tutor prose tail — the model's final answer streaming token-by-token as the one full-contrast
+  // region (accumulated + throttled, a trailing window like `trace`). Destroyed/replaced by the journaled
+  // markdown card on the turn's mount, so the two never coexist on screen.
+  z.object({ type: z.literal("text"), text: z.string() }),
+  // LIVE in-flight usage for the header cell only — a transient MIRROR, NOT the journaled `reportUsage`
+  // (which stays the durable source of truth feeding the footer status bar). Restamped per usage op so the
+  // header ticks per-turn instead of lagging an agent re-mount; cost shown only when an adapter priced the
+  // turn.
+  z.object({ type: z.literal("usage"), totalTokens: z.number(), costUsd: z.number().optional() }),
 ]);
 export type CanvasOp = z.infer<typeof CanvasOp>;
 

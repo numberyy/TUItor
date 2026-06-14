@@ -42,6 +42,30 @@ export const PermittedAlternative = z.object({
 });
 export type PermittedAlternative = z.infer<typeof PermittedAlternative>;
 
+// The encode-before-test gate's permitted alternatives (audit P0-1; pre-v1 audit §2c). The Registrar
+// refuses a first interactive quiz mounted against a Concept with no prior encoding event this session
+// (no scene/worked-example mount, no flashcard front shown, no presentation moment on that Concept's
+// Episode) — premature retrieval, not retrieval practice — and steers the agent to encode first, OR to
+// author the question as one coupled-pretest unit (question + answer-bearing instruction + corrective
+// feedback as one authored artifact), the only cold-question shape the science admits. Shared here so the
+// gate, the agent, and the gate's tests reference one source, not a hand-built object per call site (the
+// posture `mayReveal`'s hint alternatives already take). The methods name the move the agent should make
+// next; the gate composes these into the `mount` Refusal's `permitted` array.
+export const ENCODE_FIRST_ALTERNATIVE: PermittedAlternative = {
+  method: "mount",
+  description:
+    "Mount a scene or worked example first so the learner encodes the concept before being tested on it.",
+};
+export const COUPLED_PRETEST_ALTERNATIVE: PermittedAlternative = {
+  method: "mount",
+  description:
+    "Mount the question as one coupled-pretest unit — a prequestion immediately followed by answer-bearing instruction and corrective feedback, authored together — never a standalone cold quiz.",
+};
+export const ENCODE_BEFORE_TEST_ALTERNATIVES: PermittedAlternative[] = [
+  ENCODE_FIRST_ALTERNATIVE,
+  COUPLED_PRETEST_ALTERNATIVE,
+];
+
 // The Registrar saying no, helpfully (CONTEXT: Refusal). A Refusal is correct behavior,
 // not an error — a structured return value carrying what was refused, why, and the
 // permitted alternatives that steer the caller.

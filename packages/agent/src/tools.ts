@@ -7,6 +7,9 @@ import {
   Manifest,
   MountArtifact,
   Placement,
+  ProgressSyllabusParams,
+  ProposeSyllabusParams,
+  RatifySyllabusParams,
   SetWakePolicyParams,
   Signal,
 } from "@tuitor/schemas";
@@ -118,14 +121,50 @@ export const TUTORING_TOOLS: TutoringTool[] = [
     params: z.object({ proposal: ItemProposal }),
     toMove: (a) => move("propose", { ...a }),
   }),
+  // --- Syllabus tools (audit P0-3; pre-v1 audit §2b/§5; plans/11 §1). The lesson-ARC layer: the agent
+  // commits to a planned sequence of Concepts (worked example → faded completion → independent retrieval)
+  // and executes exactly ONE step per turn. This is orthogonal to the one-mounted-thing-per-turn cadence
+  // — holding a plan ACROSS turns is correct; mounting several widgets in one turn is the mistake. On a
+  // cold open, author the Syllabus FIRST (the learner's consent point) before the first activity, then
+  // mark progress as you walk it. `session` is filled by the agent client from the connection (the
+  // proposeSyllabus route's params carry it for taint provenance); the tool never names it, exactly as
+  // no tool names the session.
+  tool({
+    method: "proposeSyllabus",
+    description:
+      "Author the planned lesson arc for this Track: an ORDERED list of Concept ids the learner will walk (anchor/worked-example → faded practice → independent retrieval). Do this FIRST on a cold open, before the first activity — it is the learner's consent point. A re-propose is a revision (per-Concept upsert: prior consent/progress survive, only the order moves). You still mount exactly ONE step per turn.",
+    params: ProposeSyllabusParams.omit({ session: true }),
+    toMove: (a) => move("proposeSyllabus", { ...a }),
+  }),
+  tool({
+    method: "ratifySyllabus",
+    description:
+      "Record the learner's consent to the plan: the Concept ids they approved, in the order they kept. Only ratified entries count as the committed arc.",
+    params: RatifySyllabusParams,
+    toMove: (a) => move("ratifySyllabus", { ...a }),
+  }),
+  tool({
+    method: "progressSyllabus",
+    description:
+      "Mark one Concept's position in the arc as you move through it (untouched → in_progress → done). Where the learner is in the Track is the first entry that is not done.",
+    params: ProgressSyllabusParams,
+    toMove: (a) => move("progressSyllabus", { ...a }),
+  }),
   tool({
     method: "mount",
     description:
       "Mount an Artifact on the Canvas — what the learner sees. Two kinds matter. A `scene` is a PASSIVE display (boxes, styled text, annotated code, tables — read-only; nothing to answer). A `prefab` is an INTERACTIVE widget the learner acts on. To make the learner ANSWER, you MUST mount a prefab — a scene that says 'choose an answer' shows no options, so nothing is selectable. Interactive prefabs and their props: " +
+      'worked-example → {kind:"prefab",name:"worked-example",props:{item,activity,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}],version:1,prompt:"…",steps:[{content:"the orient/anchor, shown first"},{content:"the next step\'s reasoning",predict:{predictPrompt:"what do you think happens next?"}},…]}} — a guided study-then-predict walkthrough; each step\'s `predict` gates its reveal behind the learner\'s prediction. Mount THIS first on cold/new material (it is the anchor + worked model the science wants before any test), and it satisfies the encode-before-test gate so a quiz on the same Concept is then allowed. ' +
       'quiz → {kind:"prefab",name:"quiz",props:{item,activity,prompt,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}],mode:{format:"mcq",options:["…","…"],answerIndex:0}}} (use mode:{format:"short"} for a typed answer); ' +
       'flashcard → {kind:"prefab",name:"flashcard",props:{item,activity,front,back,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}]}}. ' +
-      "hints MUST be the full 3-level ladder (levels 1,2,3) — reuse the exact id, activity, prompt, options AND hints you gave the Item in propose. Once the learner has something to attempt, your turn is done: stop.",
-    params: z.object({ handle: z.string(), artifact: MountArtifact, placement: Placement }),
+      "Pass `concept` (the Concept id this mount teaches/tests) so the encode-before-test gate is scoped right; set `coupledPretest:true` ONLY when the question is authored together with its answer-bearing instruction and corrective feedback as one unit (the only cold-question shape allowed without prior encoding). hints MUST be the full 3-level ladder (levels 1,2,3) — reuse the exact id, activity, prompt, options AND hints you gave the Item in propose. Once the learner has something to attempt, your turn is done: stop.",
+    params: z.object({
+      handle: z.string(),
+      artifact: MountArtifact,
+      placement: Placement,
+      concept: z.string().optional(),
+      coupledPretest: z.boolean().optional(),
+    }),
     toMove: (a) => move("mount", { ...a }),
   }),
   // --- T3 component tools (v0.3 prereqs §3/§6). The reuse-before-generate ladder, expressed as tool

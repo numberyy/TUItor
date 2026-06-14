@@ -104,6 +104,11 @@ function boundTrace(text: string): string {
     .join("\n");
 }
 
+// The braille spinner cycled on the active tool row + the header glyph (progress-UX design §3/§5). Advanced
+// one frame per ~1s ticker tick (the same injected ticker that re-stamps the elapsed clock), so the whole
+// tree animates off ONE tick — no side timer (the tick-driven-repaint, anti-tearing rule, ADR-0010 intact).
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
 export class Shell {
   readonly transcript: ScrollBoxRenderable;
   readonly footer: BoxRenderable;
@@ -125,16 +130,37 @@ export class Shell {
   // conversation chrome. One at a time — `focus` is a takeover, not a stack. Cleared on unmount, which
   // restores the conversation column. Holds the focus renderable's id so unmount(id) finds and restores it.
   private focusTakeover?: { id: string; layer: BoxRenderable; renderable: Renderable };
-  // The transient "tutor is thinking…" line, while it is shown (setThinking).
-  private thinkingLine?: TextRenderable;
-  // THINKING-TRACES: the dim, bounded reasoning trace rendered UNDER the thinking line, while it is
-  // shown. Shares the thinking line's lifecycle — cleared by setThinking(false) (and so by the agent's
-  // next mount, which calls it) — so the live reasoning never outlives the wait it narrates. Transient
-  // renderer chrome only: never stored, never journaled, never egressed (local-first).
+  // The progress tree (progress-UX design §5): ONE BoxRenderable in the transcript floor that owns the
+  // whole "tutor is thinking…" surface — header (clock + live usage), tool rows, the reasoning trace, and
+  // the streaming prose tail. Built lazily by setThinking(true); setThinking(false) destroyRecursively-s
+  // the entire tree (so the first applyMount, which calls setThinking(false), wipes it in the same frame —
+  // ZERO residue beside the mounted lesson). The three contrast tiers (dim rows, dim trace, BRIGHT prose)
+  // are the anti-distraction engine while it is up; destruction-on-mount is the engine once it is not.
+  private progressTree?: BoxRenderable;
+  // The header's two cells: the elapsed clock + spinner (left, dim) and the live in-flight usage (right).
+  private headerClock?: TextRenderable;
+  private headerUsage?: TextRenderable;
+  // THINKING-TRACES: the dim, bounded reasoning trace, reparented under the active tool row inside the
+  // tree. Shares the tree's lifecycle — gone when the tree is destroyed.
   private thinkingTrace?: TextRenderable;
-  // PART A — the wall-clock reading when setThinking(true) was called, so the line can show elapsed
+  // The streaming prose tail — the tutor's final answer streaming token-by-token as the ONE full-contrast
+  // region, with a caret. Replaced by the journaled markdown card on the turn's mount (the tree is
+  // destroyed first, so the two never coexist).
+  private proseTail?: TextRenderable;
+  // One tool row per correlation `id`: `tool` start adds/locates a row, `tool` end mutates it in place
+  // (never stacks a second row); a finished row stays visible (failures included).
+  private readonly toolRows = new Map<string, TextRenderable>();
+  // The start op of each currently ACTIVE (not-yet-ended) tool, keyed by id. Drives the spinner: only
+  // active rows animate, and re-stamping uses the stored name/summary so a tick repaint stays faithful.
+  private readonly activeTools = new Map<string, { id: string; name: string; summary?: string }>();
+  // The latest live usage, restamped per `usage` op (never a per-token counter) and re-applied on each
+  // tick so the header cell stays put through the clock refresh. Undefined until the first usage op.
+  private liveUsage?: { totalTokens: number; costUsd?: number };
+  // The spinner frame index, advanced one step per ~1s tick (the same tick that re-stamps the clock).
+  private spinnerFrame = 0;
+  // PART A — the wall-clock reading when setThinking(true) was called, so the header can show elapsed
   // seconds, and the ~1s ticker that refreshes it. Both cleared by setThinking(false) AND destroy()
-  // so the interval never leaks past the line it updates.
+  // so the interval never leaks past the tree it updates.
   private thinkingSince = 0;
   private thinkingTimer?: unknown;
   // The injected wall clock for the elapsed-thinking indicator (ADR-0010: a client may read a wall
@@ -448,53 +474,153 @@ export class Shell {
     this.transcript.add(line);
   }
 
-  // A transient "tutor is thinking…" line so the learner isn't staring at a blank screen during the
-  // agent's slow turn (the model can take a while before its first mount — the first teaching turn is
-  // ~120-150s, so a static line reads as a hang). PART A: the line counts elapsed seconds up from when
-  // setThinking(true) was called, so the wait is LEGIBLE; a ~1s ticker refreshes it (requestRender so a
-  // passive frame repaints). Shown when a message is sent (the seed / the footer submit) and cleared by
-  // the live driver the instant the agent's next mount lands. Idempotent: setThinking(true) twice keeps
-  // the one line and its running clock; (false) with none is a no-op and clears the ticker (no leak).
-  // Local chrome, never a daemon mount.
+  // Build / tear down the progress tree (progress-UX design §5). setThinking(true) builds the tree in the
+  // transcript floor so the learner isn't staring at a blank screen during the agent's slow first turn
+  // (~120-150s reads as a hang); the header counts elapsed seconds up from setThinking(true) so the wait is
+  // LEGIBLE, and one ~1s ticker advances the clock AND the braille spinner together. setThinking(false)
+  // destroyRecursively-s the WHOLE tree (header, tool rows, trace, prose tail) and clears the row maps —
+  // and since the first applyMount calls setThinking(false), the first mount wipes the entire surface in
+  // the same frame (ZERO residue beside the lesson). Idempotent: (true) twice keeps the one tree and its
+  // running clock; (false) with none is a no-op and clears the ticker (no leak). Local chrome, never a
+  // daemon mount.
   setThinking(on: boolean): void {
     if (on) {
-      if (this.thinkingLine) return;
+      if (this.progressTree) return;
       this.thinkingSince = this.clock();
-      const line = new TextRenderable(this.renderer, {
+      this.spinnerFrame = 0;
+      const tree = new BoxRenderable(this.renderer, {
+        id: "progress-tree",
+        flexDirection: "column",
+        width: "100%",
         flexShrink: 0,
-        content: this.thinkingContent(),
       });
-      this.thinkingLine = line;
-      this.transcript.add(line);
-      // Refresh the elapsed count ~once a second. requestRender so a frame with no other change still
-      // repaints the growing count. Cleared on setThinking(false) and destroy() — never leaked.
+      this.progressTree = tree;
+      // The header row: clock + spinner on the left (dim), the live usage cell on the right. A row box
+      // with space-between so the volatile usage number sits right-aligned (the eye learns to ignore it).
+      const header = new BoxRenderable(this.renderer, {
+        id: "progress-header",
+        flexDirection: "row",
+        width: "100%",
+        justifyContent: "space-between",
+        flexShrink: 0,
+      });
+      this.headerClock = new TextRenderable(this.renderer, {
+        flexShrink: 0,
+        content: this.headerClockContent(),
+      });
+      this.headerUsage = new TextRenderable(this.renderer, {
+        flexShrink: 0,
+        content: this.headerUsageContent(),
+      });
+      header.add(this.headerClock);
+      header.add(this.headerUsage);
+      tree.add(header);
+      this.transcript.add(tree);
+      // One ~1s ticker advances clock + spinner + usage together. requestRender so a frame with no other
+      // change still repaints the growing count. Cleared on setThinking(false) and destroy() — never leaked.
       this.thinkingTimer = this.ticker.start(() => this.refreshThinking(), 1000);
     } else {
       if (this.thinkingTimer !== undefined) {
         this.ticker.stop(this.thinkingTimer);
         this.thinkingTimer = undefined;
       }
-      if (this.thinkingLine) {
-        this.transcript.remove(this.thinkingLine.id);
-        this.thinkingLine.destroyRecursively();
-        this.thinkingLine = undefined;
+      // Destroy the WHOLE tree — this is the redundancy principle realized in one teardown: header, tool
+      // rows, trace, and prose tail all vanish in the same frame the first mount lands. Clear every child
+      // handle so a later op rebuilds from scratch, never references a destroyed renderable.
+      if (this.progressTree) {
+        this.transcript.remove(this.progressTree.id);
+        this.progressTree.destroyRecursively();
+        this.progressTree = undefined;
       }
-      // THINKING-TRACES share the thinking line's lifecycle: when the wait ends (the next mount lands,
-      // or the line is cleared), the reasoning trace under it goes too — never a leaked dim block.
-      this.clearThinkingTrace();
+      this.headerClock = undefined;
+      this.headerUsage = undefined;
+      this.thinkingTrace = undefined;
+      this.proseTail = undefined;
+      this.toolRows.clear();
+      this.activeTools.clear();
+      this.liveUsage = undefined;
     }
   }
 
-  // THINKING-TRACES: render the model's live reasoning UNDER the "⋯ thinking… (Ns)" line, as a dim,
-  // BOUNDED block (the last few lines, never the whole reasoning dump). The daemon pushed the throttled,
-  // accumulated thinking text straight to the live sink (a transient `trace` CanvasOp — never Canvas
-  // state, never journaled); the livedriver routes it here. Shown only while the thinking line is up:
-  // before the first mount, the wait is now legible AND the model's reasoning scrolls dim beneath it.
-  // Cleared by setThinking(false) — and so by the agent's next mount, which calls it — so it never
-  // outlives the wait. A trace arriving with no thinking line (the wait already ended) is dropped, never
-  // a leaked orphan line. Local chrome only: never stored, never journaled, never egressed (local-first).
+  // One tool row inside the tree (progress-UX design §3): `⏺ name(summary)` then a right-side glyph. A
+  // `start` adds (or re-locates) the row and marks the id active (⠹ spinner, advanced by the ticker); an
+  // `end` mutates the SAME row in place — never a second row — stamping ✔ {ms}s (theme.correct) or ✖
+  // (theme.wrong). A finished row stays visible (failures included). Dropped if the tree is not up (the
+  // wait already ended): a tool ping never resurrects a torn-down tree. Dim (theme.muted) — tier one of
+  // the contrast ladder.
+  showToolActivity(op: {
+    phase: "start" | "end";
+    id: string;
+    name: string;
+    summary?: string;
+    ok?: boolean;
+    ms?: number;
+  }): void {
+    if (!this.progressTree) return;
+    if (op.phase === "start") {
+      this.activeTools.set(op.id, { id: op.id, name: op.name, summary: op.summary });
+      let row = this.toolRows.get(op.id);
+      if (!row) {
+        row = new TextRenderable(this.renderer, {
+          flexShrink: 0,
+          content: this.toolRowContent(op),
+        });
+        this.toolRows.set(op.id, row);
+        this.progressTree.add(row);
+      } else {
+        row.content = this.toolRowContent(op);
+      }
+    } else {
+      this.activeTools.delete(op.id);
+      const row = this.toolRows.get(op.id);
+      // An end for an id we never saw start (out-of-order delivery) still shows its result row, never
+      // dropped — a finished tool the learner should see.
+      if (row) {
+        row.content = this.toolRowContent(op);
+      } else {
+        const fresh = new TextRenderable(this.renderer, {
+          flexShrink: 0,
+          content: this.toolRowContent(op),
+        });
+        this.toolRows.set(op.id, fresh);
+        this.progressTree.add(fresh);
+      }
+    }
+    this.renderer.requestRender();
+  }
+
+  // The dim `⏺ name(summary)  <glyph>` line for one tool op. Active rows show the spinner (cycled by the
+  // ticker); ended rows show ✔ {ms}s or ✖. Names the tool/phase + a one-line gloss, never raw args.
+  private toolRowContent(op: {
+    phase: "start" | "end";
+    id: string;
+    name: string;
+    summary?: string;
+    ok?: boolean;
+    ms?: number;
+  }): StyledText {
+    const label = op.summary ? `${op.name}(${op.summary})` : op.name;
+    if (op.phase === "start") {
+      return {
+        chunks: [fg(theme.muted)(`⏺ ${label}  ${SPINNER_FRAMES[this.spinnerFrame]}`)],
+      } as StyledText;
+    }
+    const result =
+      op.ok === false
+        ? fg(theme.wrong)("✖")
+        : fg(theme.correct)(`✔${op.ms !== undefined ? ` ${(op.ms / 1000).toFixed(1)}s` : ""}`);
+    return { chunks: [fg(theme.muted)(`⏺ ${label}  `), result] } as StyledText;
+  }
+
+  // THINKING-TRACES: render the model's live reasoning inside the tree, DIM (theme.muted) and BOUNDED (the
+  // last few lines, never the whole reasoning dump) — tier two of the contrast ladder. The daemon pushed the
+  // throttled, accumulated thinking text straight to the live sink (a transient `trace` CanvasOp — never
+  // Canvas state, never journaled); the livedriver routes it here. Shown only while the tree is up; cleared
+  // when the tree is destroyed (the next mount), so it never outlives the wait. A trace arriving with no
+  // tree (the wait already ended) is dropped, never a leaked orphan line. Local chrome only: never stored,
+  // never journaled, never egressed (local-first).
   showThinkingTrace(text: string): void {
-    if (!this.thinkingLine) return;
+    if (!this.progressTree) return;
     const content = { chunks: [fg(theme.muted)(boundTrace(text))] } as StyledText;
     if (this.thinkingTrace) {
       this.thinkingTrace.content = content;
@@ -505,32 +631,79 @@ export class Shell {
         flexShrink: 0,
         content,
       });
-      this.transcript.add(this.thinkingTrace);
+      this.progressTree.add(this.thinkingTrace);
     }
     this.renderer.requestRender();
   }
 
-  // Tear down the reasoning-trace block if one is shown. Shared by setThinking(false); a no-op when no
-  // trace is up. Mirrors the thinking-line teardown so the dim block never leaks past the wait.
-  private clearThinkingTrace(): void {
-    if (!this.thinkingTrace) return;
-    this.transcript.remove(this.thinkingTrace.id);
-    this.thinkingTrace.destroyRecursively();
-    this.thinkingTrace = undefined;
+  // The streaming prose tail (progress-UX design §3): the tutor's final answer streams token-by-token as
+  // the ONE full-contrast (theme.text) region with a ▌ caret — tier three, the only bright thing in the
+  // tree, so the eye lands on the answer. Accumulated + throttled upstream; this just restamps the tail.
+  // Lives inside the tree, so it is destroyed with it on the turn's mount and replaced by the journaled
+  // markdown card — the two never coexist. Dropped if the tree is not up. Local chrome only.
+  streamProse(text: string): void {
+    if (!this.progressTree) return;
+    const content = { chunks: [fg(theme.text)(`${text}▌`)] } as StyledText;
+    if (this.proseTail) {
+      this.proseTail.content = content;
+    } else {
+      this.proseTail = new TextRenderable(this.renderer, {
+        wrapMode: "word",
+        width: "100%",
+        flexShrink: 0,
+        content,
+      });
+      this.progressTree.add(this.proseTail);
+    }
+    this.renderer.requestRender();
   }
 
-  // The "⋯ tutor is thinking… (Ns)" content at the current elapsed second. Floor of the wall-clock
-  // delta since setThinking(true), so the count is the legible "how long have I waited" the learner sees.
-  private thinkingContent(): StyledText {
+  // Restamp the header's live usage cell (progress-UX design §3): a compact right-aligned `↑ Nk tok · $X`,
+  // cost shown only when the adapter priced the turn (honest, matching the status bar). A transient MIRROR
+  // of the in-flight usage — the durable cumulative number stays in the footer status bar. Dropped if the
+  // tree is not up. Restamped per usage op, never a per-token counter (that would bust scrollback).
+  setLiveUsage(totalTokens: number, costUsd?: number): void {
+    if (!this.progressTree || !this.headerUsage) return;
+    this.liveUsage = { totalTokens, costUsd };
+    this.headerUsage.content = this.headerUsageContent();
+    this.renderer.requestRender();
+  }
+
+  // The "⋯ tutor is thinking… (Ns)" header content at the current elapsed second, with the spinner. Floor
+  // of the wall-clock delta since setThinking(true), so the count is the legible "how long have I waited".
+  private headerClockContent(): StyledText {
     const seconds = Math.max(0, Math.floor((this.clock() - this.thinkingSince) / 1000));
-    return { chunks: [fg(theme.muted)(`⋯ tutor is thinking… (${seconds}s)`)] } as StyledText;
+    const spin = this.activeTools.size > 0 ? SPINNER_FRAMES[this.spinnerFrame] : "⋯";
+    return { chunks: [fg(theme.muted)(`${spin} tutor is thinking… (${seconds}s)`)] } as StyledText;
   }
 
-  // The ~1s ticker body (and the test's manual re-read after advancing the clock): re-stamp the line
-  // with the current elapsed count and ask for a repaint. A no-op if the line is already gone.
+  // The header's right-aligned usage cell content: `↑ Nk tok · $X` (cost only when priced), or empty until
+  // the first usage op. Tokens are shown compactly so the volatile number stays a glance, not a read.
+  private headerUsageContent(): StyledText {
+    if (!this.liveUsage) return { chunks: [fg(theme.muted)("")] } as StyledText;
+    const tok =
+      this.liveUsage.totalTokens >= 1000
+        ? `${(this.liveUsage.totalTokens / 1000).toFixed(1)}k`
+        : `${this.liveUsage.totalTokens}`;
+    const cost =
+      this.liveUsage.costUsd !== undefined ? ` · $${this.liveUsage.costUsd.toFixed(2)}` : "";
+    return { chunks: [fg(theme.muted)(`↑ ${tok} tok${cost}`)] } as StyledText;
+  }
+
+  // The ~1s ticker body (and the test's manual re-read after advancing the clock): advance the spinner one
+  // frame, re-stamp the header clock + usage from the current elapsed count, advance every active tool
+  // row's spinner, and ask for a repaint. A no-op if the tree is already gone (no leaked tick).
   private refreshThinking(): void {
-    if (!this.thinkingLine) return;
-    this.thinkingLine.content = this.thinkingContent();
+    if (!this.progressTree) return;
+    this.spinnerFrame = (this.spinnerFrame + 1) % SPINNER_FRAMES.length;
+    if (this.headerClock) this.headerClock.content = this.headerClockContent();
+    if (this.headerUsage) this.headerUsage.content = this.headerUsageContent();
+    // Active rows animate; finished rows stay put. Re-stamp only the active ones (from their stored start
+    // op, so the name/summary stay faithful) so a ✔/✖ never re-spins.
+    for (const start of this.activeTools.values()) {
+      const row = this.toolRows.get(start.id);
+      if (row) row.content = this.toolRowContent({ phase: "start", ...start });
+    }
     this.renderer.requestRender();
   }
 

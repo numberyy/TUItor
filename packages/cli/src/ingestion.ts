@@ -47,6 +47,15 @@ export function readSource(
   }
 }
 
+// A cold open SOLICITS the planned lesson arc before the first activity (audit P0-3; pre-v1 §2c):
+// the seed asks the agent to author its Syllabus (proposeSyllabus → ratifySyllabus, the learner's
+// consent point) FIRST, so a fresh `learn` populates the arc visible in `tuitor model` instead of
+// jumping cold into a quiz. The agent still mounts exactly one step per turn; this only orders the
+// plan before the activity. Resume/warm never re-solicits — the arc already exists.
+const PLAN_FIRST =
+  " First propose a short lesson plan (the Concepts we'll walk, anchor/worked-example → faded " +
+  "practice → retrieval) and ratify it, THEN open the first activity.";
+
 // The pure learn decision: given the raw CLI argument, decide the Track label, the opening seed,
 // and whether this is an ingestion. runLearn calls this and then does the I/O (taint + learn +
 // live session); keeping it pure lets the tests pin the behavior without a socket or renderer.
@@ -57,10 +66,10 @@ export function buildLearnPlan(arg: string): {
   filename?: string;
 } {
   const src = readSource(arg);
-  if (!src) return { label: arg, seed: `Teach me ${arg}`, ingested: false };
+  if (!src) return { label: arg, seed: `Teach me ${arg}.${PLAN_FIRST}`, ingested: false };
   return {
     label: src.label,
-    seed: `Teach me from this material (${src.filename}):\n\n${src.content}`,
+    seed: `Teach me from this material (${src.filename}):\n\n${src.content}\n\n${PLAN_FIRST.trim()}`,
     ingested: true,
     filename: src.filename,
   };

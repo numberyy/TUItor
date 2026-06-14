@@ -68,7 +68,8 @@ export function runEval(env: Record<string, string | undefined>): ReportRow[] {
     const m = r.metrics;
     process.stdout.write(
       `${r.persona}/${r.variant}: refusals=${m.refusals} hintDepth.max=${m.hintDepth.maxLevel} ` +
-        `revealRate=${m.revealRate ?? "n/a"} exitTicket=${m.exitTicketScore ?? "n/a"}\n`,
+        `revealRate=${m.revealRate ?? "n/a"} exitTicket=${m.exitTicketScore ?? "n/a"} ` +
+        `encodeBeforeTest=${m.encodeBeforeTest ?? "n/a"}\n`,
     );
   }
   return rows;

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import {
   type ArtifactRef,
+  ENCODE_BEFORE_TEST_ALTERNATIVES,
   type FsrsState,
   type GraderType,
   type Item,
@@ -368,16 +369,21 @@ export class Registrar {
     kind: string,
     item: string | null,
     tainted: boolean,
+    concept: string | null = null,
   ): number | null {
     const episode = this.episodeOf(session);
     if (!episode) return null;
     return (
       this.db
-        .query<{ id: number }, [string, string, string, string | null, number, string, number]>(
-          `INSERT INTO episode_moments (episode_id, session_id, kind, item_id, recorded_ms, birth_session, tainted)
-           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        .query<
+          { id: number },
+          [string, string, string, string | null, number, string, number, string | null]
+        >(
+          `INSERT INTO episode_moments (episode_id, session_id, kind, item_id, recorded_ms, birth_session, tainted, concept_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         )
-        .get(episode, session, kind, item, this.clock(), session, tainted ? 1 : 0)?.id ?? null
+        .get(episode, session, kind, item, this.clock(), session, tainted ? 1 : 0, concept)?.id ??
+      null
     );
   }
 
@@ -1029,6 +1035,74 @@ export class Registrar {
       .query<{ max_level: number }, [string]>("SELECT max_level FROM hint_state WHERE item_id = ?")
       .get(item);
     return (row?.max_level ?? 0) + 1;
+  }
+
+  // The Concept ids an Item links (item_concepts). An Item links ≥1 Concept once proposed; an
+  // un-proposed Item (a mechanics-test mount whose `props.item` was never proposed) links none, so
+  // this returns []. The encode-before-test gate reads this to find the Concept(s) a quiz mount is
+  // "against" — a mount that names no resolvable Concept is, by construction, not "the first quiz
+  // against a Concept" (audit §2c) and is left ungated.
+  conceptsOfItem(item: string): string[] {
+    return this.db
+      .query<{ concept_id: string }, [string]>(
+        "SELECT concept_id FROM item_concepts WHERE item_id = ?",
+      )
+      .all(item)
+      .map((r) => r.concept_id);
+  }
+
+  // --- Encode-before-test gate (audit P0-1; pre-v1 audit §2c; ADR-0005) ----------------------------
+
+  // recordEncoding: log that the learner ENCODED a Concept this session — a scene mount, a worked-
+  // example presentation, or a flashcard front shown (the Dispatch mount route calls this after a
+  // successful encoding-artifact mount). Stored as an Episode `encoding` moment carrying the Concept,
+  // so mayMountInteractive can later read "has this Concept been encoded this Episode". Opens its own
+  // transaction (unlike the other appendMoment callers, which are already inside one). A session with
+  // no Episode is a no-op (appendMoment returns null). The moment inherits the session's taint, like
+  // every other text-bearing Episode write (ADR-0020). A concept-less encoding (the agent declared
+  // none and the artifact carried no resolvable Item) still logs a moment so an Episode-wide encoding
+  // is visible, but it cannot satisfy a Concept-scoped gate.
+  recordEncoding(session: string, concept: string | null): void {
+    this.db.transaction(() => {
+      this.appendMoment(session, "encoding", null, this.sessionTainted(session), concept);
+    })();
+  }
+
+  // mayMountInteractive: the first interactive quiz mounted against a Concept with NO prior encoding
+  // moment this session is premature retrieval, not retrieval practice (audit §2c) — refused, the way
+  // mayReveal refuses a reveal with no prior attempt (server-side state, immutable to a caller's
+  // claim). `concepts` are the Concept(s) the quiz is against (resolved from its Item's links). The
+  // gate passes when ANY of them already has an `encoding` moment in this session's Episode — encoding
+  // one Concept of a multi-Concept Item is enough to make a quiz on it retrieval practice. An empty
+  // `concepts` (a quiz naming no resolvable Concept) is NOT "a quiz against a Concept", so it is left
+  // ungated (ok) — the Concept-less Canvas-mechanics mounts are outside this gate by construction. The
+  // legitimate coupled-pretest (a prequestion authored with its answer-bearing instruction + feedback
+  // as one unit) is the agent's to declare at the mount; it never reaches this gate (handled upstream).
+  // The gate targets COLD never-seen Concepts only (audit §2c). A Concept the learner already has
+  // FSRS-derived mastery on was encoded in a PRIOR session — a retrieval-first quiz on it is the
+  // prompt-endorsed warm/decay path (strengthen what decays), not premature retrieval — so a Concept
+  // with defined `mastery()` is treated as already-encoded and clears the gate without a this-session
+  // encoding moment. The session-scoped encoding check remains the path for cold, never-seen Concepts.
+  mayMountInteractive(session: string, concepts: string[]): Result<true> {
+    if (concepts.length === 0) return ok(true);
+    if (concepts.some((c) => this.mastery(c).mastery !== undefined)) return ok(true);
+    const episode = this.episodeOf(session);
+    if (!episode) return ok(true);
+    const placeholders = concepts.map(() => "?").join(", ");
+    const encoded = this.db
+      .query<{ n: number }, string[]>(
+        `SELECT COUNT(*) AS n FROM episode_moments
+         WHERE episode_id = ? AND kind = 'encoding' AND concept_id IN (${placeholders})`,
+      )
+      .get(episode, ...concepts);
+    if (!encoded || encoded.n === 0) {
+      return refuse(
+        "mount",
+        `no encoding this session for ${concepts.join(", ")}; a first interactive quiz on a never-encoded Concept is premature retrieval — encode it first (scene/worked-example), or author it as one coupled-pretest unit`,
+        ENCODE_BEFORE_TEST_ALTERNATIVES,
+      );
+    }
+    return ok(true);
   }
 
   // --- Syllabus (plans/11 §1; CONTEXT) ----------------------------------------------

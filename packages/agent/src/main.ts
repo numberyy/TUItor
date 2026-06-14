@@ -5,6 +5,8 @@ import {
   connectAgent,
   disconnectAgent,
   emitMove,
+  emitText,
+  emitToolActivity,
   emitTrace,
   nextDigest,
   runWakeLoop,
@@ -231,10 +233,23 @@ export async function runPiAgent(
     (method, params, nowMs) => emitMove(conn, { method, params }, nowMs),
     monotonic(),
   );
+  // Per-wake mount tracking for propose-failure recovery (audit P0-6; pre-v1 audit §5 P0-6). The wake
+  // resets `mounted` to false; the shared emit wrapper flips it true the instant a `mount` move returns ok.
+  // A wake that ends with `mounted` still false (a malformed/refused propose that the model never repaired,
+  // and no prose markdown either) would otherwise leave a blank screen — so the loop re-prompts ONCE with a
+  // recovery nudge so the model fixes its call and ends the turn with something on screen, never a silent
+  // wedge. The flag is the single mount chokepoint (every tutoring move flows through this one emit).
+  const wakeMount = { mounted: false };
   const deps: PiSessionDeps = {
     config: provider,
     dataDir: config.dataDir,
-    emit: (move) => emitMove(conn, move.call, monotonic()),
+    emit: async (move) => {
+      const response = await emitMove(conn, move.call, monotonic());
+      if (move.call.method === "mount" && response.result.outcome === "ok") {
+        wakeMount.mounted = true;
+      }
+      return response;
+    },
     frozen: buildFrozenContext(profileSnapshot),
     conversation,
     // Each assistant turn's measured usage rides the daemon's cost meter. Fire-and-forget: the meter
@@ -253,6 +268,18 @@ export async function runPiAgent(
       // Swallow a rejected fire-and-forget (a dropped socket): a missed trace only skips a frame of dim
       // reasoning; an unhandled rejection would otherwise crash the agent process.
       void emitTrace(conn, text, monotonic()).catch(() => {});
+    },
+    // The model's streaming FINAL prose tail (progress-UX §6), forwarded to the daemon's agentText route.
+    // Same fire-and-forget posture as emitTrace: transient renderer chrome, NEVER journaled — the post-turn
+    // markdown mount is the durable record and replaces this tail. A dropped one only skips a frame.
+    emitText: (text) => {
+      void emitText(conn, text, monotonic()).catch(() => {});
+    },
+    // One tool-activity row per tool call (progress-UX §6), forwarded to the daemon's agentTool route. A
+    // transient MIRROR of the journaled tool call — fire-and-forget like the trace; a dropped row only skips
+    // a dim frame of the progress tree.
+    emitToolActivity: (op) => {
+      void emitToolActivity(conn, op, monotonic()).catch(() => {});
     },
   };
   const { session, disposeTrace } = await createPiSession(deps);
@@ -274,25 +301,37 @@ export async function runPiAgent(
     const digest = await nextDigest(conn);
     if (stop.stopped) return;
     wake += 1;
+    wakeMount.mounted = false;
     conversation.push({ kind: "digest", digest });
     ensureContextFits(deps, conversation);
     await session.prompt(renderDigest(digest));
+    // Propose-failure recovery (audit P0-6): if the wake mounted nothing (a malformed/refused propose the
+    // model never repaired, and no prose to mount below either), the turn would end on a blank screen. The
+    // tool failure already reached the model as a tool result inside session.prompt(); here we re-prompt
+    // ONCE with an explicit recovery nudge so it fixes the call and mounts. The failure detail is already in
+    // pi's in-turn transcript (the inTurnToolTail the context hook carries), so the nudge stays short. One
+    // retry only: if it still mounts nothing, the wake ends (the next learner action wakes it again) rather
+    // than looping the model forever — never a wedge, never an unbounded retry.
     const tutorText = session.getLastAssistantText();
-    accumulateTutorTurn(conversation, tutorText);
+    if (!wakeMount.mounted && !(tutorText && tutorText.length > 0)) {
+      await session.prompt(RECOVERY_NUDGE);
+    }
+    const finalText = session.getLastAssistantText();
+    accumulateTutorTurn(conversation, finalText);
     // Show the tutor's prose to the learner. The agent teaches by mounting widgets, but it also
     // talks (greetings, transitions, the explanation around a widget) — and that text has no other
     // path to the renderer (only mounts ride the canvas channel). So a turn that produced prose
     // mounts it as a markdown card in the transcript; a tool-only turn (pi returns undefined) mounts
     // nothing. Reuses the markdown prefab + the canvas-push channel; flow keeps it in the scrolling
     // conversation alongside whatever widget the same turn also mounted.
-    if (tutorText && tutorText.length > 0) {
+    if (finalText && finalText.length > 0) {
       await emitMove(
         conn,
         {
           method: "mount",
           params: {
             handle: `tutor:${wake}`,
-            artifact: { kind: "prefab", name: "markdown", props: { text: tutorText } },
+            artifact: { kind: "prefab", name: "markdown", props: { text: finalText } },
             placement: "flow",
           },
         },
@@ -301,6 +340,15 @@ export async function runPiAgent(
     }
   }
 }
+
+// The one-line recovery re-prompt (audit P0-6). Fed back to the model when a wake mounted nothing and
+// produced no prose — the model's failed tool call (a Zod validation error or a Registrar Refusal) is
+// already in its in-turn transcript, so this only has to tell it to repair and finish with something on
+// screen. Kept terse: it is a transient turn message, never the frozen prefix.
+const RECOVERY_NUDGE =
+  "Your last move did not put anything on the learner's screen (a tool call failed or was refused). " +
+  "Read the error in your previous tool result, fix the call, and end this turn with one mounted activity " +
+  "(a worked-example, quiz, or flashcard) — never leave the screen blank.";
 
 // The loud budget guard with the compact() fold (ADR-0011; pi swallows in-hook throws, see
 // assertContextFits). assertContextFits throws ContextBudgetError naming compact(); on the first

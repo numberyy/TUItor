@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  COUPLED_PRETEST_ALTERNATIVE,
   DispatchContext,
   DispatchRequest,
   type DispatchRequest as DispatchRequestType,
   DispatchResponse,
+  ENCODE_BEFORE_TEST_ALTERNATIVES,
+  ENCODE_FIRST_ALTERNATIVE,
   PROTOCOL_VERSION,
   Refusal,
   TaintCause,
@@ -129,6 +132,22 @@ describe("Refusal — the permitted-alternatives shape", () => {
     expect(
       Refusal.safeParse({ refused: "x", reason: "y", permitted: [{ method: "hint" }] }).success,
     ).toBe(false);
+  });
+
+  // The encode-before-test gate's alternatives (audit P0-1) are valid PermittedAlternatives and
+  // compose into a Refusal's `permitted` array — the gate, the agent, and its tests share these.
+  test("the encode-before-test alternatives are valid permitted alternatives", () => {
+    expect(
+      Refusal.safeParse({
+        refused: "mount",
+        reason: "a cold first item cannot be a bare quiz",
+        permitted: ENCODE_BEFORE_TEST_ALTERNATIVES,
+      }).success,
+    ).toBe(true);
+    expect(ENCODE_BEFORE_TEST_ALTERNATIVES).toEqual([
+      ENCODE_FIRST_ALTERNATIVE,
+      COUPLED_PRETEST_ALTERNATIVE,
+    ]);
   });
 });
 

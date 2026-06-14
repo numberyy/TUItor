@@ -242,50 +242,6 @@
       "caller": "agent",
       "method": "mount",
       "params": {
-        "handle": "q",
-        "artifact": {
-          "kind": "prefab",
-          "name": "quiz",
-          "props": {
-            "item": "gate-i1"
-          }
-        }
-      },
-      "context": {
-        "nowMs": 7007000,
-        "session": "canvas-fix"
-      }
-    },
-    "response": {
-      "protocolVersion": 1,
-      "callId": "canvas-fix-6",
-      "elapsedMs": 0,
-      "result": {
-        "outcome": "ok",
-        "value": {
-          "handle": "q",
-          "kind": "prefab",
-          "placement": "flow",
-          "artifact": {
-            "kind": "prefab",
-            "name": "quiz",
-            "props": {
-              "item": "gate-i1"
-            }
-          }
-        }
-      }
-    }
-  },
-  {
-    "session": "canvas-fix",
-    "recordedMs": 7008000,
-    "request": {
-      "protocolVersion": 1,
-      "callId": "canvas-fix-7",
-      "caller": "agent",
-      "method": "mount",
-      "params": {
         "handle": "sc",
         "artifact": {
           "kind": "scene",
@@ -330,16 +286,17 @@
               }
             ]
           }
-        }
+        },
+        "concept": "canvas-c1"
       },
       "context": {
-        "nowMs": 7008000,
+        "nowMs": 7007000,
         "session": "canvas-fix"
       }
     },
     "response": {
       "protocolVersion": 1,
-      "callId": "canvas-fix-7",
+      "callId": "canvas-fix-6",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
@@ -393,6 +350,50 @@
           },
           "sceneVersion": 1,
           "step": -1
+        }
+      }
+    }
+  },
+  {
+    "session": "canvas-fix",
+    "recordedMs": 7008000,
+    "request": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-7",
+      "caller": "agent",
+      "method": "mount",
+      "params": {
+        "handle": "q",
+        "artifact": {
+          "kind": "prefab",
+          "name": "quiz",
+          "props": {
+            "item": "gate-i1"
+          }
+        }
+      },
+      "context": {
+        "nowMs": 7008000,
+        "session": "canvas-fix"
+      }
+    },
+    "response": {
+      "protocolVersion": 1,
+      "callId": "canvas-fix-7",
+      "elapsedMs": 0,
+      "result": {
+        "outcome": "ok",
+        "value": {
+          "handle": "q",
+          "kind": "prefab",
+          "placement": "flow",
+          "artifact": {
+            "kind": "prefab",
+            "name": "quiz",
+            "props": {
+              "item": "gate-i1"
+            }
+          }
         }
       }
     }

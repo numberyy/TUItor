@@ -86,7 +86,14 @@ const SCRIPT = [
         kind: "dispatch",
         call: {
           method: "mount",
-          params: { handle: "q1", artifact: { kind: "prefab", name: "quiz", props: QUIZ_PROPS } },
+          // coupledPretest: this single-widget fixture mounts the quiz with no prior encoding, so it
+          // declares the legitimate coupled-pretest shape to clear the encode-before-test gate (audit
+          // P0-1). The fixture proves the live-loop plumbing, not a cold-quiz lesson arc.
+          params: {
+            handle: "q1",
+            artifact: { kind: "prefab", name: "quiz", props: QUIZ_PROPS },
+            coupledPretest: true,
+          },
         },
       },
     ],

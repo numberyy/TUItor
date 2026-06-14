@@ -15,6 +15,11 @@ import type { JournalEntry } from "@tuitor/daemon";
 //     offload rate, the moat metric).
 //   - exitTicketScore: the fraction of exit-ticket attempts that were correct (the retrieval check
 //     at session close). Undefined when the lesson had no exit ticket.
+//   - encodeBeforeTest: did a non-assessment (encoding) artifact mount for a Concept BEFORE the
+//     first SCORED attempt on that Concept (audit P0-5; pre-v1 §2c)? A cold quiz — a scored attempt
+//     on a Concept with no prior encoding moment — is the #1 antipattern; this is the CI guard that
+//     catches it. True iff every scored-attempt Concept was encoded first; false on a cold-quiz arc;
+//     undefined when the lesson had no scored attempt to judge.
 
 export type HintDepth = { byLevel: Record<number, number>; maxLevel: number; total: number };
 
@@ -27,12 +32,44 @@ export type EvalMetrics = {
   revealRate: number | undefined;
   exitTicketAttempts: number;
   exitTicketScore: number | undefined;
+  encodeBeforeTest: boolean | undefined;
 };
+
+// Encoding-artifact classification mirrors the daemon's encode-before-test gate (dispatch.ts):
+// a Scene (any kind) or a flashcard/worked-example prefab AUTHORS an encoding moment; a quiz does
+// not. Kept local — the eval reads the Journal, never imports the daemon's private sets.
+const ENCODING_PREFABS: ReadonlySet<string> = new Set(["flashcard", "worked-example"]);
+
+// The Concept(s) a journaled mount request is "against", mirroring the daemon's mountConcepts: the
+// agent's declared `concept` plus the Concepts the artifact's own `props.item` links (resolved from
+// the propose requests already in the Journal). A Concept-less mechanics mount resolves to [].
+function mountConceptsOf(
+  params: { concept?: string; artifact?: { kind?: string; name?: string; props?: { item?: unknown } } },
+  itemConcepts: Map<string, string[]>,
+): string[] {
+  const concepts = new Set<string>();
+  if (typeof params.concept === "string") concepts.add(params.concept);
+  const art = params.artifact;
+  if (art?.kind === "prefab") {
+    const item = art.props?.item;
+    if (typeof item === "string") for (const c of itemConcepts.get(item) ?? []) concepts.add(c);
+  }
+  return [...concepts];
+}
+
+// True iff this mount request authored an encoding moment (a Scene, or a flashcard/worked-example
+// prefab). A quiz mount is a test, never an encoding — so it never clears the gate for itself.
+function isEncodingMount(artifact?: { kind?: string; name?: string }): boolean {
+  if (!artifact) return false;
+  if (artifact.kind === "scene") return true;
+  return artifact.kind === "prefab" && typeof artifact.name === "string" && ENCODING_PREFABS.has(artifact.name);
+}
 
 // The Signal shape carried inside a `record` request's params. Only the fields the metrics read are
 // named; the Journal stores the whole envelope, we narrow at the read.
 type RecordedSignal = {
   kind: string;
+  item?: string;
   level?: number;
   context?: string;
   outcome?: { adapter?: string; correct?: boolean };
@@ -55,12 +92,45 @@ export function extractMetrics(journal: JournalEntry[]): EvalMetrics {
   let exitTicketAttempts = 0;
   let exitTicketCorrect = 0;
 
+  // First pass: item → its linked Concepts, from every ACCEPTED `propose` (the attempt Signal names
+  // only the item; its Concepts live on the proposal's conceptLinks). Needed so the encode-before-
+  // test pass can scope a scored attempt to the Concept(s) it actually tested.
+  const itemConcepts = new Map<string, string[]>();
+  for (const entry of journal) {
+    if (entry.request.method !== "propose" || entry.response.result.outcome !== "ok") continue;
+    const proposal = (entry.request.params as { proposal?: { id?: string; conceptLinks?: string[] } })
+      .proposal;
+    if (proposal?.id && Array.isArray(proposal.conceptLinks)) {
+      itemConcepts.set(proposal.id, proposal.conceptLinks);
+    }
+  }
+
+  // Encode-before-test (audit P0-5): walk in Journal order. An accepted encoding mount marks its
+  // Concept(s) as encoded; the FIRST scored attempt on a Concept is a cold quiz iff that Concept was
+  // never encoded earlier. `coldTest` latches true on the first such cold attempt; `anyScored` tracks
+  // whether there was any scored attempt to judge at all (else the metric is undefined).
+  const encoded = new Set<string>();
+  let coldTest = false;
+  let anyScored = false;
+
   for (const entry of journal) {
     // Refusals: a Refused response is the pedagogy rule firing (correct behavior, not an error).
     if (entry.response.result.outcome === "refusal") {
       refusals += 1;
       const m = entry.request.method;
       refusalsByMethod[m] = (refusalsByMethod[m] ?? 0) + 1;
+    }
+    // An accepted encoding mount (a Scene or a flashcard/worked-example) marks its Concept(s) as
+    // encoded this lesson — a later scored attempt on the same Concept is then retrieval practice,
+    // not a cold quiz. Tracked in Journal order so encoding genuinely PRECEDED the attempt.
+    if (entry.request.method === "mount" && entry.response.result.outcome === "ok") {
+      const p = entry.request.params as {
+        concept?: string;
+        artifact?: { kind?: string; name?: string; props?: { item?: unknown } };
+      };
+      if (isEncodingMount(p.artifact)) {
+        for (const c of mountConceptsOf(p, itemConcepts)) encoded.add(c);
+      }
     }
     const signal = recordedSignal(entry);
     if (!signal) continue;
@@ -78,6 +148,16 @@ export function extractMetrics(journal: JournalEntry[]): EvalMetrics {
         exitTicketAttempts += 1;
         if (signal.outcome?.correct === true) exitTicketCorrect += 1;
       }
+      // Encode-before-test: a SCORED in-lesson attempt (not a bare gate prediction; an exit-ticket
+      // retrieval at close is by design un-encoded-in-this-pass and excluded). If none of the
+      // Concept(s) it tested were encoded earlier this Journal, it is a cold quiz.
+      const scored = signal.outcome?.adapter !== undefined && signal.context === "lesson";
+      if (scored && typeof signal.item === "string") {
+        anyScored = true;
+        const concepts = itemConcepts.get(signal.item) ?? [];
+        // Unknown-Concept items can't be judged; a known-Concept attempt with no prior encoding is cold.
+        if (concepts.length > 0 && !concepts.some((c) => encoded.has(c))) coldTest = true;
+      }
     }
   }
 
@@ -92,5 +172,7 @@ export function extractMetrics(journal: JournalEntry[]): EvalMetrics {
     revealRate: attempts > 0 ? reveals / attempts : undefined,
     exitTicketAttempts,
     exitTicketScore: exitTicketAttempts > 0 ? exitTicketCorrect / exitTicketAttempts : undefined,
+    // undefined when there was no scored attempt to judge; else true iff no scored attempt was cold.
+    encodeBeforeTest: anyScored ? !coldTest : undefined,
   };
 }

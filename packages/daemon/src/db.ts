@@ -279,6 +279,19 @@ const MIGRATIONS: { id: number; up: string }[] = [
       ALTER TABLE tracks ADD COLUMN subject_id TEXT;
     `,
   },
+  {
+    id: 8,
+    up: `
+      -- The Concept an Episode moment is about (audit P0-1; pre-v1 audit §2c). The encode-before-test
+      -- gate refuses a first interactive quiz mounted against a Concept with no prior ENCODING moment
+      -- this session (scene/worked-example/flashcard) — premature retrieval, not retrieval practice.
+      -- The gate reads "has this Concept been encoded this Episode" off these moments, so an encoding
+      -- moment must record WHICH Concept it encoded. Nullable: pre-existing moment kinds (item_*,
+      -- hint_taken, revealed) and a concept-less encoding moment carry NULL, so the column is purely
+      -- additive and no backfill is needed. App-enforced FK (matches migration 5/7's ALTER convention).
+      ALTER TABLE episode_moments ADD COLUMN concept_id TEXT;
+    `,
+  },
 ];
 
 // Load the sqlite-vec extension and assert its ABI with SELECT vec_version() (v0.3 prereqs §5: a

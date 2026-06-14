@@ -89,6 +89,58 @@ describe("T3 component tools — Dispatch shims", () => {
     expect(methods).not.toContain("componentSource");
   });
 
+  // The Syllabus tools (audit P0-3): the lesson-ARC layer wired to the daemon's proposeSyllabus/
+  // ratifySyllabus/progressSyllabus routes. Each is a thin shim that names its Dispatch move; the agent
+  // client fills `session` for proposeSyllabus from the connection (the tool params omit it).
+  test("proposeSyllabus maps its args to the Dispatch move (session is filled by the client)", () => {
+    expect(
+      callTool(tool("proposeSyllabus"), { track: "rust", concepts: ["ownership", "borrows"] }),
+    ).toEqual({
+      kind: "dispatch",
+      call: {
+        method: "proposeSyllabus",
+        params: { track: "rust", concepts: ["ownership", "borrows"] },
+      },
+    });
+  });
+
+  test("proposeSyllabus does NOT require session (the client adds it from the connection)", () => {
+    // The tool schema omits `session` (mirroring how no tool names the session); a payload without it
+    // validates, and the client injects it on emit. A bad shape (concepts not an array) still refuses.
+    expect(() =>
+      callTool(tool("proposeSyllabus"), { track: "rust", concepts: "ownership" }),
+    ).toThrow();
+  });
+
+  test("ratifySyllabus maps approved-in-order to its Dispatch move", () => {
+    expect(callTool(tool("ratifySyllabus"), { track: "rust", approved: ["ownership"] })).toEqual({
+      kind: "dispatch",
+      call: { method: "ratifySyllabus", params: { track: "rust", approved: ["ownership"] } },
+    });
+  });
+
+  test("progressSyllabus maps a status transition to its Dispatch move", () => {
+    expect(
+      callTool(tool("progressSyllabus"), { track: "rust", concept: "ownership", status: "done" }),
+    ).toEqual({
+      kind: "dispatch",
+      call: {
+        method: "progressSyllabus",
+        params: { track: "rust", concept: "ownership", status: "done" },
+      },
+    });
+  });
+
+  test("progressSyllabus rejects a status outside the untouched|in_progress|done vocabulary", () => {
+    expect(() =>
+      callTool(tool("progressSyllabus"), {
+        track: "rust",
+        concept: "ownership",
+        status: "started",
+      }),
+    ).toThrow();
+  });
+
   // The OpenAI-compat guard, extended explicitly to the new tools (the typebox.test.ts loop already
   // covers every tool, but pin the new ones so a future Zod-tuple in the Manifest can't slip past).
   function hasArrayItems(node: unknown): boolean {

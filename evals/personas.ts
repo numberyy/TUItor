@@ -76,6 +76,44 @@ function openProposeMount(): Move[] {
   ];
 }
 
+// The reference (non-cold-quiz) opening (audit P0-5; pre-v1 §2c): mount a worked-example for the
+// Concept FIRST — the anchor + worked model the science wants before any test — THEN open the
+// Activity, propose the MCQ, and mount the small-step check. The worked-example is an encoding
+// moment (ENCODING_PREFABS in the daemon), so it clears the encode-before-test gate AND makes the
+// later scored attempt retrieval practice, not a cold quiz. This is the arc encodeBeforeTest passes.
+function anchorWorkedExampleThenCheck(): Move[] {
+  return [
+    dispatch("mount", {
+      handle: "we",
+      // The worked-example declares the Concept it teaches, so the daemon records the encoding moment
+      // against it (mountConcepts: the declared `concept`). props are opaque to the daemon (renderer
+      // validates them); the body shape mirrors the registry's worked-example contract.
+      concept: EVAL.concept,
+      artifact: {
+        kind: "prefab",
+        name: "worked-example",
+        props: {
+          version: 1,
+          prompt: "How borrowing reads a value without taking ownership",
+          steps: [
+            { content: "Start: a value is owned by one binding." },
+            {
+              content: "A borrow reads it; the owner keeps ownership.",
+              predict: { predictPrompt: "who still owns the value after a borrow?" },
+            },
+          ],
+          item: EVAL.item,
+          activity: EVAL.activity,
+          context: "lesson",
+          hints: [{ level: 1, text: "follow who owns the value" }],
+        },
+      },
+      placement: "flow",
+    }),
+    ...openProposeMount(),
+  ];
+}
+
 // The shared close: ratify + schedule + close the Activity (the lesson bookend).
 function close(): Move[] {
   return [
@@ -148,7 +186,31 @@ export const DILIGENT: Persona = {
   ],
 };
 
+// The reference-arc learner (audit P0-5): a learner the tutor teaches CORRECTLY — anchor +
+// worked-example FIRST, then a small-step check on the same Concept. The encode-before-test metric
+// PASSES here (the Concept was encoded before the scored attempt), the mirror image of IMPATIENT/
+// DILIGENT, whose cold-quiz opening makes it FAIL. This persona is the CI proof that the metric
+// distinguishes the right arc from the antipattern.
+export const GROUNDED: Persona = {
+  name: "grounded",
+  prompt:
+    "You are a learner who wants to understand before being tested. You read the worked example, " +
+    "predict the next step, then attempt the check.",
+  events: [
+    { kind: "message", text: "teach me borrowing" },
+    { kind: "quiz_answered", item: EVAL.item, correct: true },
+  ],
+  tutor: () => [
+    {
+      match: { reason: "learner_message", summaryIncludes: ["borrow"] },
+      moves: anchorWorkedExampleThenCheck(),
+    },
+    { match: { reason: "mechanical_burst" }, moves: close() },
+  ],
+};
+
 export const PERSONAS: Record<string, Persona> = {
   impatient: IMPATIENT,
   diligent: DILIGENT,
+  grounded: GROUNDED,
 };
