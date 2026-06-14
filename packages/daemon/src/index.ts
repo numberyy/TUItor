@@ -2,7 +2,9 @@ export {
   type AgentBackoff,
   type AgentHandle,
   type AgentSpawnConfig,
+  type JudgeSpawnConfig,
   spawnAgent,
+  superviseJudge,
 } from "./agent-supervisor";
 export { Canvas } from "./canvas";
 export {

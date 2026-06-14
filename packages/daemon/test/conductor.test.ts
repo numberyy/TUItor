@@ -233,7 +233,7 @@ describe("judge-deferred queue (doc 6 §8 decision 4)", () => {
     expect(r.ok && r.value.deferred).toBe(true);
 
     // Queued with the raw response, deterministically stamped via the injected clock.
-    const queue = h.conductor.judgeDeferred();
+    const queue = h.conductor.judgeDeferred("sess");
     expect(queue).toHaveLength(1);
     expect(queue[0]?.item).toBe("j1");
     expect(queue[0]?.response).toBe("my free-text answer");
@@ -254,7 +254,7 @@ describe("judge-deferred queue (doc 6 §8 decision 4)", () => {
     // in-memory review state is gone; the judge-deferred queue must still be there.
     const { Conductor } = require("../src/index");
     const reopened = new Conductor(h.db, h.reg, h.canvas, h.clock);
-    const queue = reopened.judgeDeferred();
+    const queue = reopened.judgeDeferred("sess");
     expect(queue).toHaveLength(1);
     expect(queue[0]?.response).toBe("persisted answer");
   });

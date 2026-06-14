@@ -105,8 +105,8 @@ describe("judge routes over Dispatch", () => {
     expect(submitted.graded).toBe(true);
     expect(submitted.grade).toBe("good");
 
-    // The row is drained.
-    const after = value(d.handle(req("judgeDeferred", {}, 2_000_200, "j-2", undefined, "judge")));
+    // The row is drained — the owning session S now sees an empty deferred queue (finding: per-session).
+    const after = value(d.handle(req("judgeDeferred", {}, 2_000_200, "S-q", "S", "renderer")));
     expect(after).toHaveLength(0);
   });
 
@@ -138,9 +138,11 @@ describe("judge routes over Dispatch", () => {
     expect(submitted.graded).toBe(false);
     expect(submitted.notes?.rationale).toBe("unsure");
 
-    const queue = value(
-      d.handle(req("judgeDeferred", {}, 2_000_200, "j-2", undefined, "judge")),
-    ) as { id: number; notes?: { rationale: string } }[];
+    // The renderer surfaces the notes via the per-session read (the row's owning session S; finding).
+    const queue = value(d.handle(req("judgeDeferred", {}, 2_000_200, "S-q", "S", "renderer"))) as {
+      id: number;
+      notes?: { rationale: string };
+    }[];
     expect(queue[0]?.notes?.rationale).toBe("unsure");
 
     // The learner self-grades the deferred row.
@@ -149,7 +151,7 @@ describe("judge routes over Dispatch", () => {
     ) as { graded: boolean };
     expect(self.graded).toBe(true);
     expect(
-      value(d.handle(req("judgeDeferred", {}, 2_000_400, "j-3", undefined, "judge"))),
+      value(d.handle(req("judgeDeferred", {}, 2_000_400, "S-q2", "S", "renderer"))),
     ).toHaveLength(0);
   });
 
@@ -213,11 +215,11 @@ describe("judge routes over Dispatch", () => {
   });
 });
 
-describe("ADR-0020 — a tainted-session verdict taints whoever reads its notes out", () => {
-  test("a defer note born in a tainted session taints a clean session that reads judgeDeferred", () => {
+describe("judgeDeferred is session-scoped (finding) — and its taint stays with the owning session", () => {
+  test("a born-tainted defer row is visible to its owning session and NOT to another session", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
-    // Enqueue + defer a verdict in a TAINTED session S.
+    // Enqueue + defer a verdict in a TAINTED session S; its deferred row is born tainted.
     const id = seedJudged(d, "S", true);
     expect(d.sessionTainted("S")).toBe(true);
     d.handle(
@@ -231,15 +233,21 @@ describe("ADR-0020 — a tainted-session verdict taints whoever reads its notes 
       ),
     );
 
-    // A clean session B reads the judge-deferred queue (the notes carry S's tainted provenance).
+    // The owning session S sees its own deferred row (the self-grade card it owns).
+    const own = d.handle(req("judgeDeferred", {}, 2_000_150, "S-r", "S", "renderer"));
+    expect((value(own) as { id: number }[]).length).toBe(1);
+
+    // A DIFFERENT clean session B reads judgeDeferred and sees NOTHING — a deferred explain-back
+    // belongs to the learner who attempted it, so B never surfaces (or is tainted by) S's row.
     const B = "B";
     d.handle(req("openSession", { id: B, track: "trk" }, 2_000_200, "B-0", B, "renderer"));
     expect(d.sessionTainted(B)).toBe(false);
-    d.handle(req("judgeDeferred", {}, 2_000_300, "B-1", B, "renderer"));
-    expect(d.sessionTainted(B)).toBe(true);
+    const foreign = d.handle(req("judgeDeferred", {}, 2_000_300, "B-1", B, "renderer"));
+    expect((value(foreign) as { id: number }[]).length).toBe(0);
+    expect(d.sessionTainted(B)).toBe(false);
   });
 
-  test("a clean-session defer note does NOT taint a reader", () => {
+  test("a clean-session defer row read by its owner does not taint, and is invisible to others", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     const id = seedJudged(d, "S", false);
@@ -253,9 +261,14 @@ describe("ADR-0020 — a tainted-session verdict taints whoever reads its notes 
         "judge",
       ),
     );
+    // S reads its own clean row and stays clean.
+    d.handle(req("judgeDeferred", {}, 2_000_150, "S-r", "S", "renderer"));
+    expect(d.sessionTainted("S")).toBe(false);
+    // B never sees S's row.
     const B = "B";
     d.handle(req("openSession", { id: B, track: "trk" }, 2_000_200, "B-0", B, "renderer"));
-    d.handle(req("judgeDeferred", {}, 2_000_300, "B-1", B, "renderer"));
+    const foreign = d.handle(req("judgeDeferred", {}, 2_000_300, "B-1", B, "renderer"));
+    expect((value(foreign) as { id: number }[]).length).toBe(0);
     expect(d.sessionTainted(B)).toBe(false);
   });
 });

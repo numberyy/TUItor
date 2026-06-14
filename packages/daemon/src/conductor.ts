@@ -302,16 +302,20 @@ export class Conductor {
     return ok({ deferred: true });
   }
 
-  // The persisted judge-deferred queue (decision 4): every queued judged attempt, in arrival order.
-  // A row with `notes` was judged below the confidence floor and handed to the learner; the renderer
-  // shows those notes beside the self-grade. The notes text is text-bearing (ADR-0020) — the row's
-  // `tainted` flag carries the graded session's provenance, propagated when the notes read out.
-  judgeDeferred(): JudgeDeferred[] {
+  // The persisted judge-deferred queue (decision 4): the queued judged attempts BORN IN `session`, in
+  // arrival order. A row with `notes` was judged below the confidence floor and handed back to the
+  // learner; the renderer shows those notes beside the self-grade. Scoped to the calling session — a
+  // deferred explain-back belongs to the learner who attempted it, so a clean lesson on one topic never
+  // surfaces (or is tainted by) an unrelated session's explain-back card (finding). The judge's own
+  // global drain is `judgeNext`, which is unscoped; THIS is the renderer's per-session read. The notes
+  // text is text-bearing (ADR-0020) — the row's `tainted` flag carries the graded session's provenance,
+  // propagated when the notes read out (deferredProvenance, same session scope).
+  judgeDeferred(session: string): JudgeDeferred[] {
     return this.db
-      .query<JudgeDeferredRow, []>(
-        "SELECT id, item_id, session_id, response, deferred_ms, notes, tainted, activity_id FROM judge_deferred ORDER BY id",
+      .query<JudgeDeferredRow, [string]>(
+        "SELECT id, item_id, session_id, response, deferred_ms, notes, tainted, activity_id FROM judge_deferred WHERE session_id = ? ORDER BY id",
       )
-      .all()
+      .all(session)
       .map((row) => this.rowToDeferred(row));
   }
 
@@ -488,18 +492,19 @@ export class Conductor {
     })();
   }
 
-  // The birth provenance of every queued judge-deferred row: the learner's `response` is text born
-  // in the row's `session_id` and carries that session's taint, present from the moment the row is
-  // enqueued — before any judge runs, and whether or not notes were ever attached (ADR-0020). The
-  // notes (when present) share the same provenance, so the row's own tainted+session_id columns are
-  // the single source. Dispatch reads this to propagate memory-out taint when a session reads
-  // judgeDeferred, so a reader of a born-tainted row is tainted even pre-defer (finding).
-  deferredProvenance(): Provenance[] {
+  // The birth provenance of the judge-deferred rows `session` reads through judgeDeferred: the learner's
+  // `response` is text born in the row's `session_id` and carries that session's taint, present from the
+  // moment the row is enqueued — before any judge runs, and whether or not notes were ever attached
+  // (ADR-0020). Scoped to the SAME session judgeDeferred serves (the row's session_id == the reader), so
+  // a born-tainted explain-back re-taints its own owning session on read-out, and no session is tainted
+  // by an unrelated session's deferred row it never sees (finding). Dispatch reads this to propagate the
+  // memory-out taint of the rows it surfaced.
+  deferredProvenance(session: string): Provenance[] {
     return this.db
-      .query<{ session_id: string; tainted: number }, []>(
-        "SELECT session_id, tainted FROM judge_deferred",
+      .query<{ session_id: string; tainted: number }, [string]>(
+        "SELECT session_id, tainted FROM judge_deferred WHERE session_id = ?",
       )
-      .all()
+      .all(session)
       .map((row) => ({ sessionId: row.session_id, tainted: row.tainted === 1 }));
   }
 

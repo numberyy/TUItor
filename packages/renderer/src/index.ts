@@ -24,9 +24,12 @@ export {
 export {
   type ActivitySource,
   type CanvasSource,
+  type ComponentDeps,
   driveLive,
   LiveDriver,
   type LiveDriverHandle,
+  type OnAppliedOp,
+  type ReviewableComponent,
 } from "./livedriver";
 export {
   type Confirm,
@@ -53,6 +56,7 @@ export {
   type PluginHostOptions,
 } from "./plugin-host";
 export { type PrefabDef, type PrefabMount, prefabManifest } from "./prefab";
+export { type ComponentReviewProps, componentReviewPrefab } from "./prefabs/component-review";
 export { type EditorProps, editorPrefab } from "./prefabs/editor";
 export { type ExitTicketProps, exitTicketPrefab } from "./prefabs/exitticket";
 export { type ExplainBackProps, explainBackPrefab } from "./prefabs/explainback";

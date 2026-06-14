@@ -7,7 +7,7 @@ import {
 
 // The learn/resume orchestration (roadmap 01 CLI; doc 7 §1). `tuitor learn "<topic>"` creates or
 // reopens a Track and runs the Syllabus propose→ratify flow; bare `tuitor` resumes — warm
-// (restore the sitting) or cold (a fresh Session opening with a recap quiz). The flow is written
+// (restore the sitting) or cold (a fresh Session whose agent warms up by revisiting recent work). The flow is written
 // over a small request seam so it is driven in-process in tests (a LocalDispatch wrapper) exactly
 // as it runs over the socket in production, with no terminal and no tokens.
 //
@@ -110,14 +110,17 @@ export async function resume(caller: Caller, track: string, deps: FlowDeps): Pro
 }
 
 // One human-readable line describing a ResumePlan — what `tuitor` prints as it reconnects, in
-// CONTEXT vocabulary. Warm restores the sitting; cold opens with a recap quiz (or a clean start
-// when no memory exists yet).
+// CONTEXT vocabulary. Warm restores the sitting; cold opens with the tutor warming up by revisiting
+// recent work (or a clean start when no memory exists yet). The cold warm-up is the agent's opening
+// turn (it revisits recentStruggles/decayForecast from its frozen prefix) — NOT a daemon-armed recap
+// quiz (the offline-review session, `tuitor review`, is the real quiz surface). recapItems is the
+// daemon's count of revisitable work, used here only to phrase the line honestly.
 export function describeResume(plan: ResumePlan): string {
   if (plan.mode === "warm") {
     return `warm resume: restoring your sitting (${plan.restore.length} on screen, idle ${plan.idleMs}ms)`;
   }
   if (plan.recapItems.length > 0) {
-    return `cold resume (${plan.reason}): a ${plan.recapItems.length}-item recap quiz to warm up`;
+    return `cold resume (${plan.reason}): warming up by revisiting recent work (${plan.recapItems.length} item(s))`;
   }
   return `cold resume (${plan.reason}): starting fresh`;
 }

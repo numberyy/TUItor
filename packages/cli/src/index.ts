@@ -27,6 +27,7 @@ import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } 
 import { buildLearnPlan } from "./ingestion";
 import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
+import { startReviewSession } from "./review";
 import { formatLibrary, formatStats } from "./stats";
 
 // The tuitor CLI: a Dispatch client over the socket. v0.1's commands:
@@ -195,9 +196,26 @@ async function resumeTrackLive(
   const caller = socketCaller(conn, newSession);
   const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
   process.stdout.write(`${describeResume(plan)}\n`);
-  // Warm's canvas comes back via the late-attach snapshot; cold's recap is seeded daemon-side, so
-  // resume seeds no message either way.
-  await runLiveSession(conn, plan.session, undefined, env, { mode: screenModeFromEnv(env) });
+  // Warm vs cold differ in how the session opens:
+  //   warm — the canvas comes back via the late-attach snapshot; seed nothing, the sitting is restored.
+  //   cold — emit an OPENING WAKE: a learner_message that wakes the agent so it reads the fresh
+  //          struggle/decay snapshot (the frozen-prefix episodic recall, ADR-0018) and revisits recent
+  //          work rather than opening cold. Without the wake the agent never runs on resume.
+  // The agent's opening turn IS the warm-up (it revisits recentStruggles/decayForecast from its frozen
+  // prefix). We do NOT arm a daemon-side recap queue here (the old startRecap): the agent has no recap
+  // tool to drive it and nothing called reviewNext, so the armed queue never mounted — yet startRecap's
+  // taintConsumed tainted the cold session for recap items the learner never saw (ADR-0020). Arming a
+  // queue that taints but is never displayed is the dead-end the audit named; the offline-review session
+  // (`tuitor review`) is the real recap-quiz surface, driven end-to-end. The seed wording still reflects
+  // whether there is recent work to revisit (plan.recapItems, computed daemon-side as the warm-up hint).
+  let seed: string | undefined;
+  if (plan.mode === "cold") {
+    seed =
+      plan.recapItems.length > 0
+        ? "I'm back — let's warm up by revisiting what I was working on, then pick up where I left off."
+        : "I'm back — let's pick up where I left off.";
+  }
+  await runLiveSession(conn, plan.session, seed, env, { mode: screenModeFromEnv(env) });
 }
 
 // Re-enter a Track FOCUSED on one Concept (the open learner-model screen's enter-action, D-9): same
@@ -420,6 +438,46 @@ export async function runResume(
     await resumeTrackLive(conn, env, track);
   } catch (e) {
     process.stderr.write(`couldn't resume: ${(e as Error).message}\n`);
+  } finally {
+    disconnect(conn);
+  }
+}
+
+// `tuitor review`: the offline-review session (P1-2; doc 6 §8). Drive the FSRS-due queue end-to-end
+// over the live renderer with NO agent and NO model — the README's "review runs offline with zero
+// tokens" promise made real. The Conductor (in tuitord) owns the queue/interleaving/grading/exit-ticket;
+// this opens a session, arms the queue (startReview), and hands off to the offline-review driver
+// (review.ts), which reuses the Shell + the prefab registry the lesson loop already uses. No tutor
+// pre-flight: review never needs a provider (that is the whole point). A review session's `sessions` row
+// needs a valid Track FK; the Conductor's queue is cross-Track regardless, so we bind the row to the
+// learner's most-recent Track. Nothing learned yet → nothing to review, surfaced as a one-liner.
+export async function runReview(
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  try {
+    const track = env.TUITOR_RESUME_TRACK ?? (await fetchMostRecentTrack(conn));
+    if (track === undefined) {
+      process.stdout.write('Nothing to review yet — run  tuitor learn "<topic>"  to start.\n');
+      return;
+    }
+    const review = await startReviewSession(conn, track, { mode: screenModeFromEnv(env) });
+    if (review.queued === 0) {
+      // No due Items: tear the empty session down at once (the driver's first reviewNext is `done`,
+      // which finishes + resolves the ticket) and tell the learner there is nothing due.
+      const ticket = await review.done;
+      process.stdout.write(
+        `Nothing due right now — your review queue is empty (${ticket.source}).\n`,
+      );
+      return;
+    }
+    process.stdout.write(`Reviewing ${review.queued} due item(s) — zero tokens, all offline.\n`);
+    const ticket = await review.done;
+    process.stdout.write(
+      `Review done: ${ticket.items.length} card(s) revisited (${ticket.source}).\n`,
+    );
+  } catch (e) {
+    process.stderr.write(`couldn't review: ${(e as Error).message}\n`);
   } finally {
     disconnect(conn);
   }
@@ -650,6 +708,7 @@ usage:
   tuitor                   home: your Subjects → Tracks (mastery + due); pick one to continue
   tuitor learn "<topic>"   create or reopen a Track and begin a lesson
   tuitor resume            jump straight back into your last Track (warm within ~4h, else a cold recap)
+  tuitor review            review your due cards offline, with zero tokens (no tutor needed)
   tuitor model [track]     open your learner model: every Concept's mastery, decay, prereqs; pick one to focus
   tuitor stats             show your offloading-health numbers
   tuitor library           show the component library's reuse metric (uses, crashes, reuse/day)
@@ -720,6 +779,8 @@ if (import.meta.main) {
     await runLearn(topic);
   } else if (cmd === "resume") {
     await runResume();
+  } else if (cmd === "review") {
+    await runReview();
   } else if (cmd === "model") {
     await runModel(process.argv[3]);
   } else if (cmd === "export") {

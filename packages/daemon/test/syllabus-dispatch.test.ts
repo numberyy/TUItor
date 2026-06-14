@@ -39,4 +39,28 @@ describe("Syllabus routes are agent-callable through Dispatch", () => {
     const r = call("progressSyllabus", { track: "trk", concept: "c1", status: "halfway" });
     expect(r.result.outcome).toBe("refusal");
   });
+
+  // The agent cannot know the canonical Track slug (the CLI mints it; the agent never sees it). A
+  // wrong-guess slug must resolve to the session's own Track, NOT hit the syllabus_entries FK and
+  // wedge the cold-open turn with an internal error. Mirrors upsertConcept/mount's session-resolve.
+  test("a wrong-guess track slug resolves to the session's Track instead of wedging", () => {
+    const { call } = seed();
+    ok(
+      call("proposeSyllabus", {
+        track: "track:rust-guessed-wrong",
+        concepts: ["c1", "c2"],
+        session: "syl",
+      }),
+    );
+    ok(call("ratifySyllabus", { track: "whatever", approved: ["c1", "c2"] }));
+    ok(call("progressSyllabus", { track: "nope", concept: "c1", status: "done" }));
+  });
+
+  // The other FK leg: an un-upserted Concept id must Refuse cleanly (steer the agent to upsert it)
+  // rather than throw on the concept_id FK and wedge the turn.
+  test("proposeSyllabus Refuses an unknown Concept id (no FK throw)", () => {
+    const { call } = seed();
+    const r = call("proposeSyllabus", { track: "trk", concepts: ["c1", "ghost"], session: "syl" });
+    expect(r.result.outcome).toBe("refusal");
+  });
 });

@@ -1,0 +1,73 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`reviewComponent mounts the review pane showing the source (P1-6 golden) 1`] = `
+"┌─review unreviewed component─────────────────────────────────────────────────┐█
+│ viz@1.0.0  (tainted session — runs no unreviewed code, ADR-0019)            │█
+│ export const component = ({ ctx, container }) => { /* drawn here */ };    █ │█
+│                                                                           █ │█
+│                                                                           █ │█
+│                                                                           █ │█
+│                                                                           █ │█
+│                                                                           █ │█
+│                                                                             │█
+│                                                                             │▀
+│                                                                             │ 
+│                                                                             │ 
+│                                                                             │ 
+│                                                                             │ 
+│ approve and mount? [y] yes  [n] no                                          │ 
+└─────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;
+
+exports[`refreshCostMeter reads sessionUsage and pins the cost-meter footer (P1-8 golden) 1`] = `
+"                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               ▀
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+    │ due 0   │ ▸ 12.5k tok  $0.04                                              
+"
+`;
+
+exports[`mountDeferredExplainBacks mounts an explain-back for a below-floor verdict (P1-5 golden) 1`] = `
+"┌─explain back────────────────────────────────────────────────────────────────┐█
+│ Explain what a closure captures.                                            │█
+│ you said: It captures the variables you use inside it.                      │█
+│ judge: Close — say it captures the surrounding environment, not the         │█
+│ variables by value.                                                         │█
+│ misconceptions: capture_by_value                                            │█
+│ self-grade: [1] missed it  [2] got it                                       │█
+└─────────────────────────────────────────────────────────────────────────────┘█
+                                                                               █
+                                                                               ▀
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;

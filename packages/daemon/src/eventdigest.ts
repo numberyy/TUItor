@@ -20,8 +20,10 @@ import {
 // the whole wake-up economy replays byte-identically under a fake clock.
 
 // The wake-policy table is versioned so a test can pin it: a behavior change is a deliberate
-// version bump, not a silent drift.
-export const WAKE_POLICY_VERSION = 1;
+// version bump, not a silent drift. v2 drops the never-emitted hint_requested/answer_revealed rows
+// (P1-9): hint/reveal facts reach the agent durably via the record-shaped struggle picture, so the
+// parallel events were dead vocabulary — removing them changes the table, hence the bump.
+export const WAKE_POLICY_VERSION = 2;
 
 // Per-kind wake behavior. `immediate` wakes the agent now (and flushes any pending burst
 // first, so nothing coalesced is lost or reordered). `coalesce` buffers into the current
@@ -51,8 +53,6 @@ export const WAKE_POLICY: WakePolicy = {
   behavior: {
     learner_message: "immediate",
     quiz_answered: "coalesce",
-    hint_requested: "coalesce",
-    answer_revealed: "coalesce",
     // A Scene-walkthrough step transition coalesces (v0.2): the agent learns the learner's
     // position from the next Digest, never woken per step. Position is a wake-economy fact, not
     // a teaching one — the authoritative move is the `advanceStep` route, this is just its echo.
@@ -75,10 +75,6 @@ function summarize(e: Event): string {
       return `learner: ${e.text}`;
     case "quiz_answered":
       return `quiz ${e.item} answered ${e.correct ? "correctly" : "incorrectly"}`;
-    case "hint_requested":
-      return `hint ${e.level} taken on ${e.item}`;
-    case "answer_revealed":
-      return `answer revealed on ${e.item}`;
     case "step_advanced":
       return `walkthrough ${e.handle} stepped ${e.from} → ${e.to}`;
     case "component_crash":

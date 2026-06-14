@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MANIFEST_VERSION, type Manifest } from "@tuitor/schemas";
 import { callTool, TUTORING_TOOLS, zodToTypebox } from "../src/index";
+import { HINTS } from "./helpers";
 
 // The T3 component tools (v0.3 prereqs §3/§6): generate_component, search_components, get_component —
 // thin shims over Dispatch. Each names a Dispatch move and validates the model's args before emitting
@@ -141,6 +142,67 @@ describe("T3 component tools — Dispatch shims", () => {
     ).toThrow();
   });
 
+  // The Scene walkthrough tools (audit P1-7): patch + advanceStep, the predict-then-reveal mechanism,
+  // bound to the daemon's patch/advanceStep routes. Each is a thin shim naming its Dispatch move; the
+  // client fills `session` from the connection (these are session-carrying routes).
+  test("patch maps a JSON-Patch over a mounted Scene to its Dispatch move", () => {
+    const patch = [{ op: "replace", path: "/root/spans/0/text", value: "revealed" }];
+    expect(callTool(tool("patch"), { handle: "sc", patch })).toEqual({
+      kind: "dispatch",
+      call: { method: "patch", params: { handle: "sc", patch } },
+    });
+  });
+
+  test("advanceStep maps a step-cursor move to its Dispatch move (-1 = base)", () => {
+    expect(callTool(tool("advanceStep"), { handle: "sc", to: 1 })).toEqual({
+      kind: "dispatch",
+      call: { method: "advanceStep", params: { handle: "sc", to: 1 } },
+    });
+    expect(callTool(tool("advanceStep"), { handle: "sc", to: -1 })).toEqual({
+      kind: "dispatch",
+      call: { method: "advanceStep", params: { handle: "sc", to: -1 } },
+    });
+  });
+
+  test("advanceStep refuses a step below -1 at the runtime checkpoint (no move emitted)", () => {
+    expect(() => callTool(tool("advanceStep"), { handle: "sc", to: -2 })).toThrow();
+  });
+
+  // The editor prefab (audit P1-4): the mount tool surfaces it as one of the interactive prefabs. The
+  // mount tool keeps the prefab props untyped on the wire (the renderer's registry validates them), so
+  // an editor mount round-trips its props through callTool verbatim — proving the agent CAN reach the
+  // editor (the gap P1-4 closed: the mount description never named it before).
+  test("mount carries an editor prefab (all three shapes) through to its Dispatch move", () => {
+    for (const shape of ["fix_this", "predict_output", "fill_in_blank"]) {
+      const props = {
+        item: "i1",
+        activity: "a",
+        context: "lesson",
+        hints: HINTS,
+        prompt: "fix the off-by-one",
+        shape,
+        source: "for (let i=0;i<=n;i++){}",
+        language: "js",
+      };
+      const move = callTool(tool("mount"), {
+        handle: "ed",
+        artifact: { kind: "prefab", name: "editor", props },
+        placement: "flow",
+        concept: "c1",
+      });
+      expect(move.kind).toBe("dispatch");
+      if (move.kind !== "dispatch") throw new Error("expected dispatch move");
+      expect(move.call.method).toBe("mount");
+      // The prefab props are an untyped wire record — the agent passes them through verbatim, so the
+      // editor (and its shape) reach the daemon, where the renderer's registry validates EditorProps.
+      expect(move.call.params).toMatchObject({
+        handle: "ed",
+        artifact: { kind: "prefab", name: "editor", props: { shape, item: "i1" } },
+        concept: "c1",
+      });
+    }
+  });
+
   // The OpenAI-compat guard, extended explicitly to the new tools (the typebox.test.ts loop already
   // covers every tool, but pin the new ones so a future Zod-tuple in the Manifest can't slip past).
   function hasArrayItems(node: unknown): boolean {
@@ -148,7 +210,13 @@ describe("T3 component tools — Dispatch shims", () => {
     if (Array.isArray((node as { items?: unknown }).items)) return true;
     return Object.values(node as Record<string, unknown>).some(hasArrayItems);
   }
-  for (const method of ["searchComponents", "getComponent", "generateComponent"]) {
+  for (const method of [
+    "searchComponents",
+    "getComponent",
+    "generateComponent",
+    "patch",
+    "advanceStep",
+  ]) {
     test(`${method} schema is provider-portable (no positional-tuple items array)`, () => {
       expect(hasArrayItems(zodToTypebox(tool(method).params))).toBe(false);
     });

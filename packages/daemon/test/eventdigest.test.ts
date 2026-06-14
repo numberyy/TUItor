@@ -19,9 +19,9 @@ function message(atMs: number, text = "why?"): Event {
 }
 
 describe("Wake-policy table is pinned and exhaustive", () => {
-  test("the policy version is 1 (a behavior change is a deliberate bump, not silent drift)", () => {
-    expect(WAKE_POLICY_VERSION).toBe(1);
-    expect(POLICY.version).toBe(1);
+  test("the policy version is 2 (a behavior change is a deliberate bump, not silent drift)", () => {
+    expect(WAKE_POLICY_VERSION).toBe(2);
+    expect(POLICY.version).toBe(2);
   });
 
   test("every event kind has a wake behavior (exhaustive over the EventKind union)", () => {
@@ -35,8 +35,6 @@ describe("Wake-policy table is pinned and exhaustive", () => {
   test("only the learner message is immediate; the mechanical kinds coalesce", () => {
     expect(POLICY.behavior.learner_message).toBe("immediate");
     expect(POLICY.behavior.quiz_answered).toBe("coalesce");
-    expect(POLICY.behavior.hint_requested).toBe("coalesce");
-    expect(POLICY.behavior.answer_revealed).toBe("coalesce");
     // A walkthrough step transition coalesces too (v0.2): the agent learns position from a Digest,
     // never woken per step.
     expect(POLICY.behavior.step_advanced).toBe("coalesce");
@@ -199,17 +197,17 @@ describe("Ordering is preserved across a longer burst", () => {
     const ed = new EventDigest("s");
     const events: Event[] = [
       answered(0, "q1", true),
-      { kind: "hint_requested", atMs: 100, item: "q1", level: 1 },
-      { kind: "hint_requested", atMs: 200, item: "q1", level: 2 },
-      { kind: "answer_revealed", atMs: 300, item: "q1" },
+      answered(100, "q2", false),
+      { kind: "step_advanced", atMs: 200, handle: "h", from: 0, to: 1 },
+      answered(300, "q3", true),
     ];
     for (const e of events) ed.ingest(e);
     const flushed = ed.flush();
     expect(flushed[0]?.summaries).toEqual([
       "quiz q1 answered correctly",
-      "hint 1 taken on q1",
-      "hint 2 taken on q1",
-      "answer revealed on q1",
+      "quiz q2 answered incorrectly",
+      "walkthrough h stepped 0 → 1",
+      "quiz q3 answered correctly",
     ]);
   });
 });
@@ -383,8 +381,8 @@ describe("Wake-policy overrides: precedence and coalesceMs", () => {
   test("the override never edits the static table (the default still governs un-overridden kinds)", () => {
     const ed = new EventDigest("s");
     ed.setOverrides({ quiz_answered: { wake: "suppress" } });
-    // hint_requested was not overridden: it still coalesces per the static table.
-    expect(ed.ingest({ kind: "hint_requested", atMs: 0, item: "i", level: 1 })).toEqual([]);
+    // step_advanced was not overridden: it still coalesces per the static table.
+    expect(ed.ingest({ kind: "step_advanced", atMs: 0, handle: "h", from: 0, to: 1 })).toEqual([]);
     expect(ed.flush().length).toBe(1);
   });
 

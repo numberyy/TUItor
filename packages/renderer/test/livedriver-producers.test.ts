@@ -1,0 +1,345 @@
+import { expect, test } from "bun:test";
+import { LiveDriver } from "../src/livedriver";
+import { Shell } from "../src/shell";
+import { ScriptedClient, settle, setupRenderer } from "./helpers";
+
+// Live-driver read-side producer tests (P1-5/P1-6/P1-8). These three producers were the audit's
+// half-wired renderer ends: nothing read judgeDeferred to mount the explain-back self-grade (P1-5),
+// approveComponent had no UI so a tainted-session T3 was dead (P1-6), and sessionUsage's read side was
+// dead so the cost meter was computed-but-unsurfaced (P1-8). Each is exercised against a ScriptedClient
+// (no daemon, no socket, no tokens) over a createTestRenderer Shell — golden char frames + the right
+// Dispatch calls.
+
+async function liveDriver(review = true): Promise<{
+  shell: Shell;
+  driver: LiveDriver;
+  client: ScriptedClient;
+  renderOnce: () => Promise<void>;
+  frame: () => string;
+  dispose: () => void;
+}> {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  // A component seam with `review` so reviewComponent may mount the pane (P1-6). The load is never reached
+  // by these producer tests (no generated_component mount), so a stub is fine.
+  const driver = new LiveDriver(shell, client, "a1", {
+    load: async () => ({ component: () => {} }),
+    review,
+  });
+  return {
+    shell,
+    driver,
+    client,
+    renderOnce: setup.renderOnce,
+    frame: setup.captureCharFrame,
+    dispose: () => setup.renderer.destroy(),
+  };
+}
+
+// ── P1-6: the review-to-unlock pane ──────────────────────────────────────────────────────────────────
+
+const REVIEWABLE = {
+  name: "viz",
+  version: "1.0.0",
+  source: "export const component = ({ ctx, container }) => { /* drawn here */ };",
+};
+
+test("reviewComponent mounts the review pane showing the source (P1-6 golden)", async () => {
+  const { driver, renderOnce, frame, dispose } = await liveDriver();
+  try {
+    driver.reviewComponent(REVIEWABLE);
+    await renderOnce();
+    const f = frame();
+    expect(f).toContain("viz@1.0.0"); // the identity the trust check named
+    expect(f).toContain("drawn here"); // the source the human must read
+    expect(f).toContain("[y]"); // the approve affordance the learner acts on
+    expect(driver.active()).toBeDefined(); // it is the Tab target so a keyboard learner can drive it
+    expect(f).toMatchSnapshot();
+  } finally {
+    dispose();
+  }
+});
+
+test("approving in the pane calls approveComponent and fires onApproved, then drops the pane (P1-6)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([
+    { method: "approveComponent", reply: { ok: { approved: "viz@1.0.0", session: "s" } } },
+  ]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1", {
+    load: async () => ({ component: () => {} }),
+    review: true,
+  });
+  try {
+    let approved = false;
+    driver.reviewComponent(REVIEWABLE, () => (approved = true));
+    await setup.renderOnce();
+    // Drive the pane's key handler directly (it is the active Tab target).
+    const pane = driver.active() as unknown as {
+      focus: () => void;
+      onKeyDown?: (k: unknown) => void;
+    };
+    pane.focus();
+    pane.onKeyDown?.({ name: "y", ctrl: false, meta: false });
+    await settle();
+    await setup.renderOnce();
+    const call = client.last("approveComponent");
+    // The approval carries the EXACT reviewed source (C2), not just the identity.
+    expect(call?.params).toEqual({ name: "viz", version: "1.0.0", source: REVIEWABLE.source });
+    expect(approved).toBe(true); // onApproved fired → the host re-drives the now-approved mount
+    expect(driver.active()).toBeUndefined(); // the resolved pane is dropped (not a stale Tab target)
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("reviewComponent is a no-op when review is disabled (clean-session/test driver) (P1-6)", async () => {
+  const { driver, renderOnce, frame, dispose } = await liveDriver(false);
+  try {
+    driver.reviewComponent(REVIEWABLE);
+    await renderOnce();
+    expect(frame()).not.toContain("viz@1.0.0"); // nothing to review-to-unlock when the seam is off
+    expect(driver.active()).toBeUndefined();
+  } finally {
+    dispose();
+  }
+});
+
+test("a delivered review_component op surfaces the review pane (the daemon TRIGGER → renderer) (P1-6)", async () => {
+  const { driver, renderOnce, frame, dispose } = await liveDriver();
+  try {
+    // The daemon Refused a tainted-session fresh T3 and pushed this transient straight to the live sink.
+    driver.apply({
+      type: "review_component",
+      name: "viz",
+      version: "1.0.0",
+      source: "export const component = () => { /* drawn here */ };",
+    });
+    await renderOnce();
+    const f = frame();
+    expect(f).toContain("viz@1.0.0"); // the pane the apply() handler mounted from the delivered op
+    expect(f).toContain("drawn here"); // the source the human reviews
+    expect(driver.active()).toBeDefined(); // it is the Tab target so a keyboard learner can drive it
+  } finally {
+    dispose();
+  }
+});
+
+test("approving a delivered review_component wakes the agent to re-mount (emitEvent learner_message) (P1-6)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([
+    { method: "approveComponent", reply: { ok: { approved: "viz@1.0.0", session: "s" } } },
+    { method: "emitEvent", reply: { ok: { ingested: true } } },
+  ]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1", {
+    load: async () => ({ component: () => {} }),
+    review: true,
+  });
+  try {
+    driver.apply({
+      type: "review_component",
+      name: "viz",
+      version: "1.0.0",
+      source: "export const component = () => {};",
+    });
+    await setup.renderOnce();
+    const pane = driver.active() as unknown as {
+      focus: () => void;
+      onKeyDown?: (k: unknown) => void;
+    };
+    pane.focus();
+    pane.onKeyDown?.({ name: "y", ctrl: false, meta: false });
+    await settle();
+    // The approval landed AND the re-mount wake fired so the agent re-issues the now-approved mount.
+    expect(client.count("approveComponent")).toBe(1);
+    const wake = client.last("emitEvent");
+    expect((wake?.params as { event: { kind: string; text: string } }).event.kind).toBe(
+      "learner_message",
+    );
+    expect((wake?.params as { event: { text: string } }).event.text).toContain("viz@1.0.0");
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+// ── P1-5: the explain-back self-grade producer ───────────────────────────────────────────────────────
+
+const DEFERRED_ROW = {
+  version: 1 as const,
+  id: 7,
+  item: "i1",
+  session: "s1",
+  response: "It captures the variables you use inside it.",
+  deferredMs: 1000,
+  notes: {
+    rationale: "Close — say it captures the surrounding environment, not the variables by value.",
+    misconceptions: ["capture_by_value"],
+    provenance: { sessionId: "s1", tainted: false },
+  },
+};
+
+const ITEM = {
+  version: 1,
+  id: "i1",
+  graderType: "judged",
+  prompt: "Explain what a closure captures.",
+  body: { format: "explain_back", judgeRubric: "captures lexical environment" },
+  hints: [
+    { level: 1, text: "h1" },
+    { level: 2, text: "h2" },
+    { level: 3, text: "h3" },
+  ],
+  conceptLinks: ["c1"],
+  state: "review",
+};
+
+test("mountDeferredExplainBacks mounts an explain-back for a below-floor verdict (P1-5 golden)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([
+    { method: "judgeDeferred", reply: { ok: [DEFERRED_ROW] } },
+    { method: "itemState", reply: { ok: ITEM } },
+  ]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    const n = await driver.mountDeferredExplainBacks();
+    await setup.renderOnce();
+    expect(n).toBe(1);
+    const f = setup.captureCharFrame();
+    expect(f).toContain("Explain what a closure captures."); // the Item's prompt was resolved + shown
+    expect(f).toContain("judge:"); // the judge's rationale is shown beside the self-grade
+    expect(f).toContain("[1]"); // both self-grade buttons present
+    expect(f).toContain("[2]");
+    expect(driver.active()).toBeDefined(); // the self-grade card is the Tab target
+    expect(f).toMatchSnapshot();
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("a notes-less deferred row (the judge's own queue) is NOT mounted (P1-5)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const noNotes = { ...DEFERRED_ROW, notes: undefined };
+  const client = new ScriptedClient([{ method: "judgeDeferred", reply: { ok: [noNotes] } }]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    const n = await driver.mountDeferredExplainBacks();
+    expect(n).toBe(0); // not yet judged → still the judge's, not the learner's to self-grade
+    expect(client.count("itemState")).toBe(0); // never even resolves the prompt for a non-deferred row
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("a re-poll never stacks a second card on the same deferred row (P1-5 idempotent)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([
+    { method: "judgeDeferred", reply: { ok: [DEFERRED_ROW] } },
+    { method: "itemState", reply: { ok: ITEM } },
+  ]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    expect(await driver.mountDeferredExplainBacks()).toBe(1);
+    expect(await driver.mountDeferredExplainBacks()).toBe(0); // same row, already shown → no second card
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("mountDeferredExplainBacks throws loudly on a judgeDeferred error — never swallowed (P1-5)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([
+    { method: "judgeDeferred", reply: { throws: "socket gone" } },
+  ]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    await expect(driver.mountDeferredExplainBacks()).rejects.toThrow("socket gone");
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+// ── P1-8: the durable cost-meter footer ──────────────────────────────────────────────────────────────
+
+const USAGE = {
+  version: 1 as const,
+  session: "s1",
+  inputTokens: 8000,
+  outputTokens: 4500,
+  totalTokens: 12500,
+  costUsd: 0.04,
+};
+
+test("refreshCostMeter reads sessionUsage and pins the cost-meter footer (P1-8 golden)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([{ method: "sessionUsage", reply: { ok: USAGE } }]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    await driver.refreshCostMeter();
+    await setup.renderOnce();
+    const f = setup.captureCharFrame();
+    expect(f).toContain("12.5k tok"); // the cumulative tokens, compacted (the read side that was dead)
+    expect(f).toContain("$0.04"); // the priced cost cell
+    expect(f).toMatchSnapshot();
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("a zero-spend session shows no fabricated $0/0-tok cell (P1-8 honesty)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const zero = { ...USAGE, inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: undefined };
+  const client = new ScriptedClient([{ method: "sessionUsage", reply: { ok: zero } }]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    await driver.refreshCostMeter();
+    await setup.renderOnce();
+    const f = setup.captureCharFrame();
+    expect(f).not.toContain("tok"); // no token cell at all for a zero-spend (review) session
+    expect(f).not.toContain("$"); // never a fabricated $0
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("refreshCostMeter re-mounts (replaces) the one pinned bar on a re-read, never stacks (P1-8)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const first = { ...USAGE, totalTokens: 12500, costUsd: 0.04 };
+  const second = { ...USAGE, totalTokens: 31000, costUsd: 0.11 };
+  let reads = 0;
+  const client = new ScriptedClient([
+    { method: "sessionUsage", when: () => ++reads === 1, reply: { ok: first } },
+    { method: "sessionUsage", reply: { ok: second } },
+  ]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    await driver.refreshCostMeter();
+    await driver.refreshCostMeter();
+    await setup.renderOnce();
+    const f = setup.captureCharFrame();
+    expect(f).toContain("31.0k tok"); // the latest cumulative
+    expect(f).not.toContain("12.5k tok"); // the prior bar was replaced, not stacked
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("refreshCostMeter throws loudly on a sessionUsage error — never swallowed (P1-8)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([{ method: "sessionUsage", reply: { throws: "socket gone" } }]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    await expect(driver.refreshCostMeter()).rejects.toThrow("socket gone");
+  } finally {
+    setup.renderer.destroy();
+  }
+});

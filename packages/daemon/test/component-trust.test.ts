@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { DispatchResponse, Manifest, MountArtifact } from "@tuitor/schemas";
+import type { CanvasOp, DispatchResponse, Manifest, MountArtifact } from "@tuitor/schemas";
 import { type AdmissionDriver, ComponentLibrary, Dispatch, openDb, Registrar } from "../src/index";
 import { req } from "./helpers";
 
@@ -92,6 +92,36 @@ describe("Rung-aware mount taint check", () => {
     expect(r.reason).toContain("not blessed or approved");
     // The permitted alternative steers to the review-to-unlock.
     expect(r.permitted.some((p) => p.method === "approveComponent")).toBe(true);
+  });
+
+  // P1-6 — the review-to-unlock TRIGGER. The Refusal alone is a dead-end (the agent has no
+  // approveComponent tool, C1), so the mount route ALSO pushes a transient `review_component` op to the
+  // session's live canvas sink carrying the exact source the user must review. Mutation-check: drop the
+  // pushReviewComponent call in the mount refusal branch and the sink sees nothing → RED.
+  test("the tainted-session mount Refusal pushes a review_component op to the live canvas sink (P1-6)", () => {
+    const { db, d } = mk();
+    openSession(db, "s", true);
+    const ops: CanvasOp[] = [];
+    d.subscribeCanvas("s", (op) => ops.push(op));
+    const SRC = "/* the exact source the human reviews */ export default () => null;";
+    refusal(
+      d.handle(req("mount", { handle: "h", artifact: gc("viz", "1.0.0", SRC) }, 10, "c0", "s")),
+    );
+    const review = ops.find((o) => o.type === "review_component");
+    expect(review).toBeDefined();
+    if (review?.type !== "review_component") throw new Error("expected review_component");
+    expect(review.name).toBe("viz");
+    expect(review.version).toBe("1.0.0");
+    expect(review.source).toBe(SRC); // the exact source approveComponent will record against (C2)
+  });
+
+  test("a CLEAN-session quarantined mount pushes NO review_component op (it just mounts) (P1-6)", () => {
+    const { db, d } = mk();
+    openSession(db, "s", false);
+    const ops: CanvasOp[] = [];
+    d.subscribeCanvas("s", (op) => ops.push(op));
+    ok(d.handle(req("mount", { handle: "h", artifact: gc("viz", "1.0.0") }, 10, "c0", "s")));
+    expect(ops.some((o) => o.type === "review_component")).toBe(false);
   });
 
   test("a blessed Generated Component mounts in a tainted session (reviewed at bless, only props)", () => {

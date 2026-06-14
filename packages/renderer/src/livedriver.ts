@@ -1,19 +1,44 @@
 import type { Renderable } from "@opentui/core";
-import type { CanvasOp, Manifest } from "@tuitor/schemas";
+import {
+  type CanvasOp,
+  type Item,
+  JudgeDeferred,
+  type Manifest,
+  SessionUsage,
+} from "@tuitor/schemas";
 import { admitComponent } from "./admission";
 import type { DispatchClient } from "./client";
 import type { ComponentCrash, GeneratedComponentModule } from "./plugin-host";
+import { componentReviewPrefab } from "./prefabs/component-review";
+import { explainBackPrefab } from "./prefabs/explainback";
+import { statusBarPrefab } from "./prefabs/statusbar";
 import { resolveArtifact } from "./registry";
 import { SceneRenderable } from "./scene";
 import type { Shell } from "./shell";
+
+// The identity + source of a quarantined Generated Component the human reviews before it may mount in a
+// tainted session (P1-6; ADR-0019/0020). The `source` is what the trust-check Refusal carried — the exact
+// text the human reads and `approveComponent` records against the id (C2).
+export type ReviewableComponent = { name: string; version: string; source: string };
 
 // How the live driver loads, supervises, and admits a Generated Component (M2/M5). Injected so a test
 // stands a fixture module + a recording report in for the real `import()` + emitEvent. `load` is the
 // PluginHost dynamic-import seam; `admit` defaults on (the renderer runs the bless gates and the driver
 // submits the verdict via recordAdmission) but a test can turn it off to isolate the mount/crash path.
+//
+// `review` is the renderer-side review-to-unlock seam (P1-6; ADR-0019). In a TAINTED session a fresh
+// quarantined T3 is Refused at mount with `approveComponent` as the alternative — but the agent has no
+// approveComponent tool (C1), so the LEARNER must act. The daemon pushes a transient `review_component` op
+// to the live sink on that Refusal (dispatch.ts), which apply() turns into LiveDriver.reviewComponent: it
+// mounts the component-review pane (the human reads the source and presses y/N, which calls approveComponent),
+// so T3 is no longer dead in exactly the sessions where the trust ladder matters. Absent → reviewComponent is
+// a no-op (a clean-session driver, or a test isolating the mount path): nothing can be reviewed-to-unlock.
 export type ComponentDeps = {
   load: (source: string) => Promise<GeneratedComponentModule>;
   admit?: boolean;
+  // Whether the driver may mount the review pane on a review request. Defaults on when componentDeps is
+  // present (the live CLI driver); a test turns it off to isolate the mount/crash path from the review UI.
+  review?: boolean;
 };
 
 // The live Canvas driver (live-session loop design §3) — the socket-fed sibling of playback.ts.
@@ -53,6 +78,10 @@ export type LiveDriverHandle = {
   stop(): void;
   // The most-recently-mounted interactive artifact, for the host's Tab focus cycle (F-FOCUS).
   active(): Renderable | undefined;
+  // Mount the renderer-side review-to-unlock pane for a quarantined component the daemon Refused in a
+  // tainted session (P1-6). apply() calls this on a delivered `review_component` op (the daemon's trigger);
+  // exposed on the handle too so a test/host can drive the pane directly without a live daemon.
+  reviewComponent(component: ReviewableComponent, onApproved?: () => void): void;
 };
 
 export class LiveDriver {
@@ -62,6 +91,15 @@ export class LiveDriver {
   // keyboard learner can answer it, and the host's Tab key cycles focus back to it from the footer
   // input. Cleared when that artifact is unmounted so Tab never targets a dead renderable.
   private activeInteractive: Renderable | undefined;
+  // The judge-deferred verdict ids the driver has already mounted an explain-back for (P1-5), so polling
+  // judgeDeferred again never stacks a second self-grade card on the same row. The daemon deletes the row
+  // on judgeSelfGrade, so a resolved row never returns from a later poll — this only guards a re-poll
+  // before the learner has graded.
+  private readonly explainBackMounted = new Set<number>();
+  // The pinned status-bar handle (P1-8): one cost-meter footer at a time, re-mounted on each refresh (the
+  // footer holds one pinned bar — Shell.place replaces the footer's content). Tracked so a refresh replaces
+  // rather than relies on the footer-replace alone, and teardown is explicit.
+  private statusBarHandle: string | undefined;
 
   constructor(
     private readonly shell: Shell,
@@ -126,7 +164,42 @@ export class LiveDriver {
         // straight to the live sink, never journaled or stored.
         this.shell.setLiveUsage(op.totalTokens, op.costUsd);
         break;
+      case "review_component":
+        // The review-to-unlock TRIGGER (P1-6; ADR-0019/0020): the daemon Refused a fresh quarantined T3 in
+        // this tainted session and pushed the source here, because the agent has no approveComponent tool
+        // (C1) — the LEARNER must review it. Mount the review pane (reviewComponent is a no-op when the
+        // component seam is off — a clean-session/test driver). On approval, wake the agent to re-mount the
+        // now-approved component (it re-issues the same mount, which clears the in-memory approval envelope).
+        this.reviewComponent(
+          { name: op.name, version: op.version, source: op.source },
+          () => void this.wakeForReMount(op.name, op.version),
+        );
+        break;
     }
+  }
+
+  // After the learner approves a reviewed component (P1-6), wake the agent to re-mount it: emit a
+  // learner_message event (the immediate-wake kind), so the agent's next turn re-issues the same mount —
+  // which now clears (the session approval envelope holds the reviewed source). The renderer is a client
+  // and never mounts the component itself (the agent owns authoring; the renderer only reviews-to-unlock),
+  // so a wake is the honest nudge. Loud on a transport failure — never swallowed (CLAUDE.md).
+  private wakeForReMount(name: string, version: string): void {
+    this.client
+      .call({
+        method: "emitEvent",
+        params: {
+          event: {
+            kind: "learner_message",
+            atMs: this.clock(),
+            text: `I reviewed and approved the ${name}@${version} component — please show it now.`,
+          },
+        },
+      })
+      .catch((e) =>
+        process.stderr.write(
+          `re-mount wake after approving ${name}@${version} failed: ${String(e)}\n`,
+        ),
+      );
   }
 
   private applyMount(op: Extract<CanvasOp, { type: "mount" }>): void {
@@ -297,6 +370,142 @@ export class LiveDriver {
     return this.activeInteractive;
   }
 
+  // Mount the renderer-side review-to-unlock pane for a quarantined Generated Component the daemon Refused
+  // in a tainted session (P1-6; ADR-0019/0020). This is the human review gate: the pane shows the
+  // component's identity + FULL source, and on [y] calls `approveComponent` (the renderer-only route) to
+  // add it to this session's in-memory approval envelope — so the agent's next mount of the same source
+  // clears, instead of T3 being dead in exactly the sessions where the trust ladder matters. `onApproved`
+  // fires once the human approves (and the daemon accepted), so the host can ask the agent to re-mount (or
+  // a test can assert the approval landed). The keyboard learner can drive it (it is the Tab target). A
+  // no-op when no component seam is wired or `review` is off — nothing can be reviewed-to-unlock then, so a
+  // clean-session/test driver never surfaces the pane. ADR-0019: a fresh T3 is reviewed every time (the
+  // approval is session-scoped, dropped at close — the daemon persists no approved-hash).
+  reviewComponent(component: ReviewableComponent, onApproved?: () => void): void {
+    if (!this.componentDeps || this.componentDeps.review === false) return;
+    // The pane replaces the thinking line (the agent's mount was Refused, so the wait is over) and lands
+    // in the transcript flow where the learner reads it.
+    this.shell.setThinking(false);
+    const { renderable } = this.shell.mount(componentReviewPrefab, {
+      name: component.name,
+      version: component.version,
+      source: component.source,
+      onResolve: (approved) => {
+        // The verdict is in — tear the pane down (it must not linger as a stale Tab target) and, on
+        // approve, fire the callback so the host re-drives the now-approved mount. A decline leaves the
+        // canvas as it was (the agent never mounted anything; nothing to undo).
+        this.shell.unmount(renderable.id);
+        if (this.activeInteractive === renderable) this.activeInteractive = undefined;
+        if (approved) onApproved?.();
+      },
+    });
+    // The review pane takes keys (y/N) — track it as the Tab target so a keyboard learner can drive it,
+    // without stealing focus from the footer (F-FOCUS, like every interactive mount).
+    this.activeInteractive = renderable;
+  }
+
+  // Mount the explain-back self-grade card for every below-confidence judged verdict (P1-5). When the
+  // judge graded an explain-back below its confidence floor it DEFERS to the learner (doc 6 §8 dec 4):
+  // the row carries the judge's notes and waits for the learner's own verdict — but until now nothing
+  // read `judgeDeferred` to surface it, so the self-grade producer end was dead. This is that producer:
+  // poll the persisted defer queue, and for each row the judge graded-and-deferred (notes present), fetch
+  // the Item's prompt and mount the explain-back prefab — the learner reads the judge's rationale and
+  // self-grades through judgeSelfGrade (the daemon resolves the row, records the self_asserted attempt).
+  // A row with NO notes is the judge's own queue (not yet graded) — skipped; the keyless-deployment case
+  // (no judge child) means every explain-back ALWAYS defers, so those rows arrive with notes and surface
+  // here (review never waits on a model). Idempotent: a re-poll never stacks a second card on the same row
+  // (explainBackMounted), and a resolved row is gone from the queue. Returns the count mounted this pass
+  // (a test/host reads it). Loud on a read failure — never swallowed (CLAUDE.md).
+  async mountDeferredExplainBacks(): Promise<number> {
+    const res = (await this.client.call({ method: "judgeDeferred", params: {} })).result;
+    if (res.outcome === "refusal") {
+      throw new Error(`judgeDeferred refused: ${res.refusal.reason}`);
+    }
+    if (res.outcome === "error") {
+      throw new Error(`judgeDeferred failed: ${res.error.message}`);
+    }
+    const deferred = JudgeDeferred.array().parse(res.value);
+    let mounted = 0;
+    for (const row of deferred) {
+      // Only a row the judge graded-and-deferred (notes present) is the learner's to self-grade; a
+      // notes-less row is still the judge's. Never a second card on a row already shown.
+      if (!row.notes || this.explainBackMounted.has(row.id)) continue;
+      const item = await this.fetchItem(row.item);
+      // The explain-back prompt is the Item's learner-facing prompt; a vanished Item degrades to naming
+      // the item id (never a crash, never an empty prompt).
+      const prompt = item?.prompt ?? `explain-back for ${row.item}`;
+      const { renderable } = this.shell.mount(explainBackPrefab, {
+        verdictId: row.id,
+        prompt,
+        response: row.response,
+        notes: row.notes.rationale,
+        misconceptions: row.notes.misconceptions,
+      });
+      this.explainBackMounted.add(row.id);
+      // The self-grade card takes keys ([1]/[2]) — the Tab target like any interactive mount, no focus
+      // steal (F-FOCUS).
+      this.activeInteractive = renderable;
+      mounted += 1;
+    }
+    return mounted;
+  }
+
+  // Read one Item's full record (for its prompt) through the itemState route. Returns undefined for a
+  // vanished Item (a null result), so the caller degrades rather than crashing.
+  private async fetchItem(item: string): Promise<Item | undefined> {
+    const res = (await this.client.call({ method: "itemState", params: { item } })).result;
+    if (res.outcome !== "ok" || res.value === null) return undefined;
+    return res.value as Item;
+  }
+
+  // Surface the durable cumulative cost meter in the pinned footer (P1-8). The write side (the agent's
+  // per-turn reportUsage → the daemon's session cumulative) was wired but the read side was dead — nothing
+  // read `sessionUsage` and the status-bar prefab was never mounted live, so the cost meter was computed
+  // but unsurfaced. This is that read side: pull the session's cumulative usage and (re-)mount the
+  // status-bar prefab pinned, reusing the existing prefab (NOT a duplicate). The live in-flight number
+  // still ticks in the progress-tree header (the transient mirror from P0); THIS is the durable footer
+  // total. The cost cell is the load-bearing surface; mastery/review-debt are not host-supplied here
+  // (no caller ever fed them), so the bar shows them empty until a caller genuinely feeds them. A review
+  // session that spent nothing reads zero usage; the bar shows tokens only when the adapter priced the
+  // turn (the prefab omits a fabricated $0). Loud on a read failure — never swallowed.
+  async refreshCostMeter(): Promise<void> {
+    const res = (await this.client.call({ method: "sessionUsage", params: {} })).result;
+    if (res.outcome === "refusal") {
+      throw new Error(`sessionUsage refused: ${res.refusal.reason}`);
+    }
+    if (res.outcome === "error") {
+      throw new Error(`sessionUsage failed: ${res.error.message}`);
+    }
+    const usage = SessionUsage.parse(res.value);
+    // A zero-usage session (review, or before the first turn) shows no token cell — the prefab omits the
+    // meter when `usage` is absent, never a fabricated "0 tok". Only fold a real spend onto the bar.
+    const meter =
+      usage.totalTokens > 0
+        ? {
+            totalTokens: usage.totalTokens,
+            ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
+          }
+        : undefined;
+    if (this.statusBarHandle) {
+      const prior = this.mounted.get(this.statusBarHandle);
+      if (prior) {
+        this.shell.unmount(prior.id);
+        this.mounted.delete(this.statusBarHandle);
+      }
+    }
+    const handle = "live:statusbar";
+    const { renderable } = this.shell.mount(
+      statusBarPrefab,
+      {
+        mastery: [],
+        reviewDebt: 0,
+        ...(meter ? { usage: meter } : {}),
+      },
+      "pinned",
+    );
+    this.mounted.set(handle, renderable);
+    this.statusBarHandle = handle;
+  }
+
   private applyPatch(op: Extract<CanvasOp, { type: "patch" }>): void {
     const r = this.mounted.get(op.handle);
     // A patch for a handle we never mounted (out-of-order delivery) or one that isn't a live Scene
@@ -330,6 +539,13 @@ export class LiveDriver {
   }
 }
 
+// An after-each-op hook the host wires onto the run loop (P1-5/P1-8). Called with the op just applied and
+// the driver, so the live CLI can drive the cost-meter footer (refreshCostMeter on a usage turn) and the
+// explain-back self-grade producer (mountDeferredExplainBacks after a turn) at a natural cadence WITHOUT
+// coupling those reads into apply() — a unit test that pushes a bare op stream (no host, no socket) never
+// triggers them. Errors it throws/rejects are the host's to surface; the loop does not await it.
+export type OnAppliedOp = (op: CanvasOp, driver: LiveDriver) => void;
+
 // Run a driver against a source until the stream ends or stop() is called — the live analogue of
 // drivePlayback. Each op is applied as it arrives; the loop ends when `next()` resolves to undefined
 // (session closed) or stop() flips the latch. A source error rejects `done` (loud, never swallowed).
@@ -340,6 +556,7 @@ export function driveLive(
   activity: ActivitySource,
   componentDeps?: ComponentDeps,
   clock: () => number = () => 0,
+  onApplied?: OnAppliedOp,
 ): LiveDriverHandle {
   const driver = new LiveDriver(shell, client, activity, componentDeps, clock);
   let stopped = false;
@@ -355,6 +572,7 @@ export function driveLive(
         const op = await source.next();
         if (stopped || op === undefined) break;
         driver.apply(op);
+        onApplied?.(op, driver);
       }
       resolveDone();
     } catch (e) {
@@ -368,5 +586,6 @@ export function driveLive(
       resolveDone();
     },
     active: () => driver.active(),
+    reviewComponent: (component, onApproved) => driver.reviewComponent(component, onApproved),
   };
 }

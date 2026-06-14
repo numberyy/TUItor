@@ -43,7 +43,13 @@ import {
   UsageReport,
 } from "@tuitor/schemas";
 import { z } from "zod";
-import { type AgentHandle, type AgentSpawnConfig, spawnAgent } from "./agent-supervisor";
+import {
+  type AgentHandle,
+  type AgentSpawnConfig,
+  type JudgeSpawnConfig,
+  spawnAgent,
+  superviseJudge,
+} from "./agent-supervisor";
 import { Canvas } from "./canvas";
 import type { AdmissionDriver } from "./component-admission";
 import { ComponentLibrary } from "./component-library";
@@ -82,6 +88,9 @@ export type DispatchOptions = {
   socketPath?: string;
   dataDir?: string;
   spawn?: (config: AgentSpawnConfig) => AgentHandle;
+  // The judge-supervisor factory (P1-5; ADR-0017), injectable exactly like `spawn` so a test stands a
+  // token-free stub in for the real tuitor-judge child. Undefined → startJudge uses superviseJudge.
+  superviseJudge?: (config: JudgeSpawnConfig) => AgentHandle;
   // The bless admission-driver seam (v0.3 prereqs §1; ADR-0019), injected exactly like `spawn`. The
   // three bless gates need an offscreen render + event drive of the component, which is a renderer
   // round-trip — out of the daemon's render-loop reach by invariant — so the driver is injected: the
@@ -138,6 +147,12 @@ type RouteCtx = {
   // The injected bless admission driver (DispatchOptions.admissionDriver), or undefined. blessComponent
   // reads it to run the gates; absent → it Refuses rather than blessing ungated.
   admissionDriver?: AdmissionDriver;
+  // Push the review-to-unlock TRIGGER straight to the session's live canvas sink (P1-6; ADR-0019). The
+  // mount route calls this when it Refuses a fresh quarantined T3 in a tainted session, so the renderer
+  // surfaces the human review pane (the agent has no approveComponent tool — C1). A transient push like
+  // notice/trace: never journaled, never stored, dropped if no live sink. Injected as a closure over
+  // Dispatch's canvasSinks (like `approvals`), so a route may push without reaching Dispatch internals.
+  pushReviewComponent: (session: string, name: string, version: string, source: string) => void;
 };
 type Route<P> = {
   params: z.ZodType<P>;
@@ -308,14 +323,18 @@ function disallowedCapability(manifest: Manifest): Capability | undefined {
 // Encode-before-test prefab classification (audit P0-1; pre-v1 audit §2c). The daemon owns the
 // pedagogy precondition, so it keeps its own small classification of prefab NAMES — it cannot reach
 // the renderer's registry (the renderer is a client). Two sets, both narrow on purpose:
-//  - ENCODING_PREFABS author an encoding event (a flashcard front shown, a worked-example presented).
-//    A `scene` artifact (any scene) is the third encoding shape; it is matched by kind, not name.
-//    Mounting one records an `encoding` Episode moment, so a later quiz on that Concept is retrieval
-//    practice, not premature retrieval. They are never gated.
+//  - ENCODING_PREFABS author an encoding event (a flashcard front shown, a worked-example presented,
+//    a code exercise the learner reads + works). A `scene` artifact (any scene) is the third encoding
+//    shape; it is matched by kind, not name. Mounting one records an `encoding` Episode moment, so a
+//    later quiz on that Concept is retrieval practice, not premature retrieval. They are never gated.
+//    The `editor` is here (audit P1-4): a code exercise (fix_this/predict_output/fill_in_blank) is an
+//    ENCODING-then-practice shape — the learner reads + manipulates real code, which encodes — so it
+//    feeds the gate (a follow-up quiz on the same Concept clears) and is itself never gated.
 //  - GATED_INTERACTIVE_PREFABS are pure-assessment widgets (today just `quiz`). The first one mounted
 //    against a never-encoded Concept this session is Refused (mayMountInteractive), unless the agent
-//    declared it a coupled-pretest. A flashcard is an encoding event (front shown), so it is NOT here.
-const ENCODING_PREFABS: ReadonlySet<string> = new Set(["flashcard", "worked-example"]);
+//    declared it a coupled-pretest. A flashcard is an encoding event (front shown), so it is NOT here;
+//    nor is the editor (active manipulation on shown code, not premature retrieval).
+const ENCODING_PREFABS: ReadonlySet<string> = new Set(["flashcard", "worked-example", "editor"]);
 const GATED_INTERACTIVE_PREFABS: ReadonlySet<string> = new Set(["quiz"]);
 
 // The Concept(s) a mount is "against" for the encode-before-test gate (audit §2c): the agent's
@@ -574,17 +593,45 @@ const ROUTES = {
   // agent tool layer also binds, so the route and the tool reference one source and cannot drift —
   // adopting ProgressSyllabusParams also TIGHTENS `status` from a free-form string to the
   // untouched|in_progress|done enum the SyllabusProgressed signal already names.
+  // The agent cannot reliably name the Track slug (the CLI mints it; the agent never sees it), so the
+  // supplied `track` is honored only when it is a REAL Track — otherwise we resolve the session's own
+  // Track, exactly as upsertConcept/mount do. Without this, a wrong-guess slug hits the syllabus_entries
+  // FK and throws an internal error that wedges the cold-open turn (the agent loops re-guessing). The
+  // CLI's syllabus flow passes the canonical slug, which exists, so it still wins.
   proposeSyllabus: route({
     params: ProposeSyllabusParams,
-    handle: ({ reg }, p) => ok(reg.proposeSyllabus(p.track, p.concepts, p.session, false)),
+    handle: ({ reg }, p, session) => {
+      const track = reg.trackExists(p.track) ? p.track : reg.trackOfSession(session);
+      if (!track) return refuseResult("proposeSyllabus", `session ${session} has no Track to plan`);
+      // The other FK leg: every Concept id must already exist (the agent upserts them first). A
+      // wrong/unknown id would otherwise hit the concept_id FK and throw, wedging the turn — refuse
+      // cleanly so the agent upserts the missing Concept, then re-proposes.
+      const unknown = p.concepts.filter((c) => reg.trackOfConcept(c) === null);
+      if (unknown.length > 0) {
+        return refuseResult(
+          "proposeSyllabus",
+          `unknown Concept id(s): ${unknown.join(", ")} — upsertConcept them first, then re-propose`,
+        );
+      }
+      return ok(reg.proposeSyllabus(track, p.concepts, p.session, false));
+    },
   }),
   ratifySyllabus: route({
     params: RatifySyllabusParams,
-    handle: ({ reg }, p) => ok(reg.ratifySyllabus(p.track, p.approved)),
+    handle: ({ reg }, p, session) => {
+      const track = reg.trackExists(p.track) ? p.track : reg.trackOfSession(session);
+      if (!track)
+        return refuseResult("ratifySyllabus", `session ${session} has no Track to ratify`);
+      return ok(reg.ratifySyllabus(track, p.approved));
+    },
   }),
   progressSyllabus: route({
     params: ProgressSyllabusParams,
-    handle: ({ reg }, p) => ok(reg.progressSyllabus(p.track, p.concept, p.status)),
+    handle: ({ reg }, p, session) => {
+      const track = reg.trackExists(p.track) ? p.track : reg.trackOfSession(session);
+      if (!track) return refuseResult("progressSyllabus", `session ${session} has no Track`);
+      return ok(reg.progressSyllabus(track, p.concept, p.status));
+    },
   }),
   mintMisconception: route({
     params: z.object({
@@ -814,7 +861,7 @@ const ROUTES = {
       // before-test gate (a standalone cold quiz does not). Defaults false: the safe shape is gated.
       coupledPretest: z.boolean().default(false),
     }),
-    handle: ({ reg, canvas, library, approvals }, p, session) => {
+    handle: ({ reg, canvas, library, approvals, pushReviewComponent }, p, session) => {
       let artifact = p.artifact;
       // Encode-before-test gate (audit P0-1; pre-v1 audit §2c): a pure-assessment prefab (today `quiz`)
       // mounted against a Concept with NO prior encoding moment this session is premature retrieval, not
@@ -867,6 +914,11 @@ const ROUTES = {
           // artifact source differs (C2) — an approval unlocks the reviewed source, not the identity.
           const approvedSource = approvals(session).get(id);
           if (approvedSource === undefined) {
+            // Surface the review-to-unlock pane to the LEARNER (P1-6): the agent gets this Refusal but has
+            // no approveComponent tool, so push the source to the live renderer where the human reviews it
+            // (y/N → approveComponent). Transient, dropped if no live sink — a headless caller just gets the
+            // Refusal. The mount artifact's own source is the exact text the user reviews and approves (C2).
+            pushReviewComponent(session, artifact.name, artifact.version, artifact.source ?? "");
             return refuseResult(
               "mount",
               "tainted sessions run no unreviewed code (ADR-0019); this Generated Component is not blessed or approved-for-this-session and requires user review before mount",
@@ -1289,15 +1341,18 @@ const ROUTES = {
     handle: ({ conductor }, p, session) =>
       conductor.enqueueJudge(p.item, session, p.response, p.activity),
   }),
-  // The renderer's read of pending judge-deferred rows. Every row is text-bearing: the learner's
-  // `response` is born in the row's session (and the judge's `notes`, when present, share it), so a
-  // row born tainted propagates taint to the reading session from the moment it is enqueued — before
-  // any judge runs (ADR-0020). The taint is driven from the rows' own tainted+session_id columns,
-  // not the notes (null pre-defer), so a reader of a born-tainted-but-unjudged row is tainted too.
+  // The renderer's read of THIS session's pending judge-deferred rows (finding: scoped to the caller's
+  // session — a deferred explain-back belongs to the learner who attempted it, so a clean lesson never
+  // surfaces or is tainted by an unrelated session's card; the judge's global drain is judgeNext). Every
+  // row is text-bearing: the learner's `response` is born in the row's session (and the judge's `notes`,
+  // when present, share it), so a row born tainted re-taints its own reading session from the moment it
+  // is enqueued — before any judge runs (ADR-0020). The taint is driven from the rows' own
+  // tainted+session_id columns, not the notes (null pre-defer), so a reader of its own born-tainted-but-
+  // unjudged row is tainted too.
   judgeDeferred: route({
     params: z.object({}),
-    handle: ({ conductor }) => ok(conductor.judgeDeferred()),
-    taintConsumed: ({ conductor }) => conductor.deferredProvenance(),
+    handle: ({ conductor }, _p, session) => ok(conductor.judgeDeferred(session)),
+    taintConsumed: ({ conductor }, _value, session) => conductor.deferredProvenance(session),
   }),
 } as const;
 
@@ -1362,6 +1417,11 @@ export class Dispatch {
   // no-op. A review session never starts one (it has no agent). In-memory: the durable record is
   // the journaled startAgent call, and a respawned daemon re-spawns on the next startAgent.
   private readonly agents = new Map<string, AgentHandle>();
+  // The single daemon-supervised tuitor-judge child (P1-5; ADR-0017). NOT per-session — the judge
+  // polls the daemon-wide deferred-explain-back queue and grades it back through the `judge`-caller
+  // door. startJudge spawns it once (idempotent) when a judge is configured; stopAllAgents KILLs it at
+  // shutdown. In-memory like the agent handles: a respawned daemon re-spawns it on the next startJudge.
+  private judge: AgentHandle | undefined;
   // Session-scoped, IN-MEMORY component approval envelopes (ADR-0020 decision 3: NO approved-hash
   // persistence). Each entry maps the `name@version` ids the renderer's review-to-unlock cleared for
   // that session to the EXACT reviewed source the user saw (C2); the rung-aware mount check reads it so
@@ -1742,6 +1802,8 @@ export class Dispatch {
           library: this.library,
           approvals: (s) => this.approvalsFor(s),
           admissionDriver: this.opts.admissionDriver,
+          pushReviewComponent: (s, name, version, source) =>
+            this.pushReviewComponent(s, name, version, source),
         },
         p.data,
         session ?? "",
@@ -1778,6 +1840,8 @@ export class Dispatch {
         sessions: this.sessions,
         library: this.library,
         approvals: (s: string) => this.approvalsFor(s),
+        pushReviewComponent: (s: string, name: string, version: string, source: string) =>
+          this.pushReviewComponent(s, name, version, source),
       };
       // The taint subject is the session the records were loaded into: the context session for
       // most routes, but a route may redirect it (cold resume seeds a fresh Session inside the
@@ -1926,6 +1990,22 @@ export class Dispatch {
   // (flashcard, short-answer) maps good|easy → correct and again|hard → struggled; a judged attempt
   // defers correctness (it rides grade-on-reconnect), so it emits nothing. Renderer-caller only — the
   // agent's OWN records never wake it. The event coalesces per the wake policy and flushes post-commit.
+  // Push the review-to-unlock TRIGGER to the session's live canvas sink (P1-6; ADR-0019/0020). Mirrors
+  // the give-up `notice` push: a TRANSIENT delivery straight to the sink (not via canvasOpFor, never
+  // stored in this.canvas), so it never journals and never replays into a re-attaching renderer's
+  // late-attach snapshot. Fires from the mount route's tainted-fresh-T3 Refusal branch — a refusal commits
+  // no journal mutation, so an immediate push is correct (no rollback to stage against, unlike the F-COMMIT
+  // route-result push). An absent/closed sink drops it (correct, like every push): a headless caller that
+  // hits the refusal simply gets the Refusal with the approveComponent alternative, no pane.
+  private pushReviewComponent(
+    session: string,
+    name: string,
+    version: string,
+    source: string,
+  ): void {
+    this.canvasSinks.get(session)?.({ type: "review_component", name, version, source });
+  }
+
   private emitAnswerWake(session: string, caller: string, signal: Signal): void {
     if (caller !== "renderer" || signal.kind !== "attempted") return;
     const o = signal.outcome;
@@ -2053,6 +2133,21 @@ export class Dispatch {
     return { spawned: true };
   }
 
+  // Spawn (once) the daemon-supervised tuitor-judge child (P1-5; ADR-0017). Idempotent: a second call
+  // while a judge is live is a no-op. tuitord calls this at startup ONLY when a judge is configured (a
+  // key is present) — a keyless deployment never spawns it and every explain-back defers to the learner
+  // (review never waits on a model). Refuses (judgeStarted:false) if the daemon was stood up with no
+  // socket path (an in-memory Dispatch cannot host a judge that connects back). The supervisor restarts
+  // an unexpected crash and is reaped on shutdown. The spawn factory is injectable so a test stands a
+  // token-free stub in (the judge child is never part of byte-stable replay, like the agent/mcp).
+  startJudge(adapter: "anthropic" | "scripted" = "anthropic", scriptPath?: string): boolean {
+    if (this.judge) return false;
+    if (!this.opts.socketPath) return false;
+    const supervise = this.opts.superviseJudge ?? superviseJudge;
+    this.judge = supervise({ socketPath: this.opts.socketPath, adapter, scriptPath });
+    return true;
+  }
+
   // KILL the session's agent child (a clean stop — the supervisor will not respawn it). Idempotent;
   // a session with no agent is a no-op. Fire-and-forget: stop() awaits the child's exit, but the
   // closeSession path must not block the response on it. Public so the socket front reaps the agent
@@ -2065,11 +2160,15 @@ export class Dispatch {
     void handle.stop();
   }
 
-  // Reap every live agent child (daemon shutdown). Awaited so no child outlives the daemon.
+  // Reap every live agent child AND the judge (daemon shutdown). Awaited so no child outlives the
+  // daemon (ADR-0017). The judge is reaped here, not on closeSession, because it is daemon-wide
+  // (not session-bound) — it lives for the daemon's lifetime, like the sandbox worker (P1-5).
   async stopAllAgents(): Promise<void> {
     const handles = [...this.agents.values()];
     this.agents.clear();
-    await Promise.all(handles.map((h) => h.stop()));
+    const judge = this.judge;
+    this.judge = undefined;
+    await Promise.all([...handles.map((h) => h.stop()), ...(judge ? [judge.stop()] : [])]);
   }
 
   // agentTrace (THINKING-TRACES): the agent process forwards the model's throttled, accumulated
@@ -2164,10 +2263,41 @@ export class Dispatch {
       // commits (F-COMMIT), so a journal-failure rollback wakes no subscriber for a discarded event.
       for (const d of digests) this.pendingPushes.push(() => sink(d));
     } else {
-      // No subscriber attached: hold the wakes until one is, rather than dropping them.
-      const queue = this.pending.get(session) ?? [];
-      queue.push(...digests);
-      this.pending.set(session, queue);
+      this.queueDigests(session, digests);
+    }
+  }
+
+  // Hold a session's wakes until a subscriber attaches, rather than dropping them: a Digest produced
+  // during the spawn-up window or a respawn gap is delivered as soon as the agent (re)subscribes.
+  private queueDigests(session: string, digests: Digest[]): void {
+    if (digests.length === 0) return;
+    const queue = this.pending.get(session) ?? [];
+    queue.push(...digests);
+    this.pending.set(session, queue);
+  }
+
+  // Drive each open session's EventDigest idle/burst-flush path on the injected wall clock (P1-1):
+  // the daemon's own interval calls this with the current time, so an idle session past the threshold
+  // wakes the agent and a buffered mechanical burst surfaces without waiting for a later inbound event
+  // (the gap the audit names — tick() had no runtime caller). Each session's wakes go to its attached
+  // sink, or queue until one attaches (same delivery as an event-driven wake). Not transactional and
+  // not journaled: a tick produces transient wakes only (the durable record stays the journaled
+  // emitEvent/record calls), so it never enters byte-stable replay. The time is passed in, never read
+  // ambiently here — replay-safe under a fake clock (ADR-0010).
+  tickSessions(nowMs: number): void {
+    // One injected time governs every clock read this tick drives (ADR-0010), exactly as handle()
+    // stamps this.now from the request: digestRecords' Registrar reads see the tick's time, not a
+    // stale prior request's.
+    this.now = nowMs;
+    for (const [session, digester] of this.digesters) {
+      const digests = digester.tick(nowMs, this.digestRecords(session));
+      if (digests.length === 0) continue;
+      const sink = this.sinks.get(session);
+      if (sink) {
+        for (const d of digests) sink(d);
+      } else {
+        this.queueDigests(session, digests);
+      }
     }
   }
 

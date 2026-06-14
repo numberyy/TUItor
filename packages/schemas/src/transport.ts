@@ -152,6 +152,20 @@ export const CanvasOp = z.discriminatedUnion("type", [
   // header ticks per-turn instead of lagging an agent re-mount; cost shown only when an adapter priced the
   // turn.
   z.object({ type: z.literal("usage"), totalTokens: z.number(), costUsd: z.number().optional() }),
+  // The review-to-unlock TRIGGER (P1-6; ADR-0019/0020). In a TAINTED session the daemon Refuses a fresh
+  // quarantined Generated Component at mount (the agent has no approveComponent tool — C1), and pushes
+  // this transient op STRAIGHT to the live canvas sink carrying the identity + the exact source the agent
+  // tried to mount. The renderer surfaces the review pane (the human reads the source, y/N → approveComponent)
+  // so T3 is no longer dead in exactly the sessions where the trust ladder matters. Like every transient
+  // (notice/trace/usage): no `handle`, never stored in the mounts, never journaled, never replayed into a
+  // late-attach snapshot — a re-attaching renderer never re-sees a stale review prompt (the agent re-mounts
+  // after approval, which re-Refuses + re-pushes if still unapproved).
+  z.object({
+    type: z.literal("review_component"),
+    name: z.string(),
+    version: z.string(),
+    source: z.string(),
+  }),
 ]);
 export type CanvasOp = z.infer<typeof CanvasOp>;
 

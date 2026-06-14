@@ -5,12 +5,19 @@ import {
   type DispatchCall,
   type DispatchClient,
   driveLive,
+  KEEP_RECORDINGS,
+  type LiveDriver,
+  type RecorderClock,
+  type ReviewableComponent,
+  recordingsDir,
   rendererRequest,
+  SessionRecorder,
   Shell,
   type ShellMode,
   serializeCells,
+  teeStream,
 } from "@tuitor/renderer";
-import type { DispatchContext, DispatchResponse } from "@tuitor/schemas";
+import type { CanvasOp, DispatchContext, DispatchResponse } from "@tuitor/schemas";
 import { type Conn, call, nextCanvasOp, subscribeCanvas } from "./client";
 
 // The CLI live session (live-session loop design §4): `tuitor learn`/`tuitor` run the renderer IN
@@ -71,6 +78,19 @@ export type LiveDeps = {
   // the boring robust fallback (one buffer, everything captured in the frame) — what the integration
   // test uses, since a test renderer cannot capture native scrollback. Defaults to split-footer.
   mode?: ShellMode;
+  // The asciinema recording seam (P1-8; v0.2 "asciinema"). The session's terminal output is teed
+  // into a `<session>.cast` under recordings/ — purely observational, never touching Dispatch/Journal
+  // (recording.ts). `out` is the real terminal stream the renderer writes to AND the recorder mirrors
+  // (defaults to process.stdout); `recordingClock` stamps the cast's wall-clock intervals (defaults to
+  // Date.now — a cast is "what the terminal saw, when", the one deliberate wall-clock read, ADR-0010
+  // untouched since a cast never re-drives anything); `recordingsRoot` overrides the recordings dir
+  // (defaults to the daemon data dir's recordings/, resolved off the connection's paths). A test
+  // injects all three for a deterministic cast under a throwaway dir. Set `record:false` to disable
+  // (e.g. a renderer-less smoke path) — present-and-on is the live default.
+  record?: boolean;
+  out?: NodeJS.WriteStream;
+  recordingClock?: RecorderClock;
+  recordingsRoot?: string;
 };
 
 export type LiveSession = {
@@ -87,6 +107,13 @@ export type LiveSession = {
   // and the daemon never captures the live buffer itself (architecture invariant). Fire-and-forget like
   // the other renderer pushes; awaited only by a test asserting the daemon stored the grid.
   pushCells(): Promise<DispatchResponse>;
+  // Mount the renderer-side review-to-unlock pane for a quarantined Generated Component the daemon Refused
+  // in a tainted session (P1-6; ADR-0019). Full path: the daemon Refuses a fresh quarantined T3 in a
+  // tainted session and pushes a transient `review_component` op to the live canvas sink (dispatch.ts);
+  // the live driver's apply() surfaces this pane automatically (show source → human y/N → approveComponent
+  // → a learner_message wake re-mounts the now-approved component). Still exposed on the handle so a
+  // test/host can drive the pane directly without a live daemon.
+  reviewComponent(component: ReviewableComponent, onApproved?: () => void): void;
   // End the session cleanly: stop the driver, destroy the renderer (daemon keeps running; the agent
   // stops on session close). Idempotent.
   stop(): void;
@@ -114,7 +141,27 @@ export async function startLiveSession(
 ): Promise<LiveSession> {
   const clock = deps.clock ?? Date.now;
   const make = deps.makeRenderer ?? createCliRenderer;
-  const renderer = await make({ exitOnCtrlC: false });
+  // The asciinema tee (P1-8): build the session recorder FIRST so the renderer is constructed with a
+  // stdout that mirrors every flushed byte into the cast (opentui takes its stdout stream at
+  // construction — recording.ts teeStream is the seam). The cast lands under recordings/ in the daemon
+  // data dir (resolved off the connection's paths) so a session's cast sits beside its Journal. Purely
+  // observational: it never touches Dispatch/Journal/replay (recording.ts), so it gates no pedagogy and
+  // a recorder/tee failure only loses the cast, never the session. Absent (record:false) → the renderer
+  // writes straight to `out` with no tee.
+  const out = deps.out ?? process.stdout;
+  const recorder =
+    deps.record === false
+      ? undefined
+      : new SessionRecorder(
+          deps.recordingsRoot ?? recordingsDir(conn.paths.dataDir),
+          session,
+          out.columns ?? 80,
+          out.rows ?? 24,
+          deps.recordingClock ?? Date.now,
+          KEEP_RECORDINGS,
+        );
+  const stdout = recorder ? teeStream(out, recorder) : out;
+  const renderer = await make({ exitOnCtrlC: false, stdout });
   const client = new SocketDispatchClient(conn, session, clock);
   const shell = new Shell(renderer, client, { input: { clock }, clock, mode: deps.mode });
   // The live Generated Component seam (M2/M5): the PluginHost loads the component's module TEXT by
@@ -123,13 +170,39 @@ export async function startLiveSession(
   // Digest) and runs the bless admission gates, submitting the verdict via recordAdmission.
   const componentLoad = (source: string) =>
     import(`data:text/tsx;charset=utf-8,${encodeURIComponent(source)}`);
+  // After each applied op, drive the two read-side producers the audit named as half-wired (P1-5/P1-8):
+  //  - usage op → refresh the DURABLE cost-meter footer (the transient header already mirrored the
+  //    in-flight number; this reads `sessionUsage` for the cumulative total and re-mounts the pinned
+  //    status-bar — the read side that was dead).
+  //  - any mount (the agent's turn produced something on screen) → poll `judgeDeferred` and mount the
+  //    explain-back self-grade card for any below-confidence verdict the judge handed to the learner
+  //    (the self-grade producer that nothing read). A keyless deployment defers every explain-back to the
+  //    learner, so this is the ONLY surface for them — review never waits on a model.
+  // Fire-and-forget like every renderer push; a rejected read is surfaced loudly to stderr (never
+  // swallowed) and only lags a footer/self-grade card — it gates no pedagogy.
+  const onApplied = (op: CanvasOp, drv: LiveDriver): void => {
+    if (op.type === "usage") {
+      drv
+        .refreshCostMeter()
+        .catch((e) => process.stderr.write(`cost-meter refresh failed: ${String(e)}\n`));
+    }
+    if (op.type === "mount") {
+      drv
+        .mountDeferredExplainBacks()
+        .catch((e) => process.stderr.write(`explain-back producer failed: ${String(e)}\n`));
+    }
+  };
   const driver = driveLive(
     shell,
     client,
     socketCanvasSource(conn),
     liveActivity(session),
-    { load: componentLoad },
+    // review: true enables the renderer-side review-to-unlock pane (P1-6) — a tainted-session fresh
+    // quarantined T3 the daemon Refused is reviewed by the human (show source → y/N → approveComponent),
+    // so T3 is no longer dead in exactly the sessions where the trust ladder matters (ADR-0019).
+    { load: componentLoad, review: true },
     clock,
+    onApplied,
   );
   // Subscribe only once the Shell is ready to receive the late-attach snapshot (mounts then deltas).
   subscribeCanvas(conn, session);
@@ -145,6 +218,9 @@ export async function startLiveSession(
     driver.stop();
     shell.destroy();
     renderer.destroy();
+    // Flush + rotate the cast AFTER the renderer is destroyed (it has emitted its last bytes through
+    // the tee). A header-only cast is still written for a session that drew nothing (recording.ts).
+    recorder?.close();
   };
   // Ctrl-C always quits. Bare `q` quits ONLY in the neutral state — neither the footer input nor a
   // mounted widget holds focus — so a `q` typed into a short-answer quiz or the footer is input, not a
@@ -176,5 +252,7 @@ export async function startLiveSession(
 
   // `done` resolves when the driver loop ends (stop, or a lost connection rejecting the source).
   const done = driver.done.finally(() => stop());
-  return { shell, client, done, pushCells, stop };
+  const reviewComponent = (component: ReviewableComponent, onApproved?: () => void): void =>
+    driver.reviewComponent(component, onApproved);
+  return { shell, client, done, pushCells, reviewComponent, stop };
 }

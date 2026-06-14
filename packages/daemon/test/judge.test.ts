@@ -38,7 +38,7 @@ function enqueueViaReview(
   }
   const submitted = h.conductor.submit("sess", judgedAttempt(id, response));
   if (!submitted.ok) throw new Error(`submit failed: ${submitted.refusal.reason}`);
-  const row = h.conductor.judgeDeferred().find((d) => d.item === id);
+  const row = h.conductor.judgeDeferred("sess").find((d) => d.item === id);
   if (!row) throw new Error("enqueue did not create a deferred row");
   return row.id;
 }
@@ -79,7 +79,7 @@ describe("judgeNext — serving the queue", () => {
     while (step.ok && !step.value.done && step.value.item !== "e1") step = h.conductor.next("sess");
     h.conductor.submit("sess", judgedAttempt("e1", "answer"));
     // The row exists in the queue, but judgeNext skips it — there is nothing for the judge to grade.
-    expect(h.conductor.judgeDeferred()).toHaveLength(1);
+    expect(h.conductor.judgeDeferred("sess")).toHaveLength(1);
     const next = h.conductor.judgeNext();
     expect(next.ok && next.value === null).toBe(true);
   });
@@ -97,7 +97,7 @@ describe("judgeSubmit — grade above the floor", () => {
     expect(r.value.graded).toBe(true);
     expect(r.value.grade).toBe("good");
     // The row is gone — graded and removed atomically.
-    expect(h.conductor.judgeDeferred()).toHaveLength(0);
+    expect(h.conductor.judgeDeferred("sess")).toHaveLength(0);
     // FSRS rescheduled (a due card graded Good advances).
     expect(h.reg.itemState("e1")?.fsrs?.due).not.toBe(dueBefore);
   });
@@ -136,7 +136,7 @@ describe("judgeSubmit — below the floor defers to the learner", () => {
     // No grade applied: FSRS untouched.
     expect(h.reg.itemState("e1")?.fsrs?.due).toBe(dueBefore);
     // The row is kept (the learner owes the self-grade) and now carries the notes.
-    const queue = h.conductor.judgeDeferred();
+    const queue = h.conductor.judgeDeferred("sess");
     expect(queue).toHaveLength(1);
     expect(queue[0]?.notes?.rationale).toBe("unsure");
   });
@@ -168,7 +168,7 @@ describe("learner self-grade on a deferred row (judgeSelfGrade)", () => {
     const r = h.conductor.judgeSelfGrade(id, "good");
     expect(r.ok && r.value.graded).toBe(true);
     // The row is deleted exactly once, by the self-grade path.
-    expect(h.conductor.judgeDeferred()).toHaveLength(0);
+    expect(h.conductor.judgeDeferred("sess")).toHaveLength(0);
     // The self-grade rescheduled the (due) card.
     expect(h.reg.itemState("e1")?.fsrs?.due).not.toBe(dueBefore);
     // The judge's rationale was logged in a grade_reports row.
@@ -196,7 +196,7 @@ describe("judge unavailable — the v0.1 defer behavior is unchanged (regression
     const id = enqueueViaReview(h, "e1", "answer");
     const dueBefore = h.reg.itemState("e1")?.fsrs?.due;
     // No judgeSubmit is ever called (no judge connected). The row simply waits.
-    expect(h.conductor.judgeDeferred().find((d) => d.id === id)).toBeDefined();
+    expect(h.conductor.judgeDeferred("sess").find((d) => d.id === id)).toBeDefined();
     expect(h.reg.itemState("e1")?.fsrs?.due).toBe(dueBefore);
   });
 });

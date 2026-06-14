@@ -132,6 +132,28 @@ describe("Registrar.mayMountInteractive — server-side encoding state, mirrors 
     ok(call("mount", { handle: "q", artifact: quiz("i1"), concept: "c1" }));
   });
 
+  test("an editor (code exercise) ENCODES the Concept — it is itself the practice, never gated, and a following quiz mounts", () => {
+    const { call } = seed();
+    const editor = {
+      kind: "prefab" as const,
+      name: "editor",
+      props: {
+        item: "i1",
+        activity: "a",
+        context: "lesson",
+        prompt: "fix the off-by-one",
+        shape: "fix_this",
+        source: "for (let i=0;i<=n;i++){}",
+        language: "js",
+      },
+    };
+    // The code exercise mounts with NO prior encoding (it is an encoding-then-practice shape, not a
+    // bare cold quiz) — never refused by the gate.
+    ok(call("mount", { handle: "ed", artifact: editor, concept: "c1" }));
+    // And it RECORDED an encoding moment, so a quiz on the same Concept is now retrieval practice.
+    ok(call("mount", { handle: "q", artifact: quiz("i1"), concept: "c1" }));
+  });
+
   test("a quiz whose Item was never proposed names no resolvable Concept and is NOT gated (mechanics mount)", () => {
     const { call } = seed();
     // `unproposed` has no item_concepts rows → resolves to no Concept → ungated.

@@ -82,6 +82,7 @@ export async function runDaemon(
   let server: ReturnType<typeof startServer>;
   let db: Database;
   let dispatch: Dispatch;
+  let wakeTimer: ReturnType<typeof setInterval> | undefined;
   try {
     // If a socket file exists but no daemon answers it, the previous daemon crashed without
     // cleanup. Remove it so our bind succeeds — but ONLY once the socket is confirmed dead by
@@ -115,6 +116,19 @@ export async function runDaemon(
       socketPath: paths.socketPath,
       dataDir: paths.dataDir,
     });
+    // The daemon's wake timer (P1-1): drive each live session's EventDigest idle/burst-flush path on
+    // a fixed interval, so an idle learner past the threshold wakes the agent and a buffered mechanical
+    // burst surfaces without a later inbound event (the gap the audit named — tick() had no runtime
+    // caller). The interval reads AMBIENT wall time (Date.now) and passes it into tickSessions — this is
+    // the one ambient-clock read in the daemon process, and it is safe BECAUSE a tick produces transient
+    // wakes only (never a journaled call), so it never enters byte-stable replay: replay re-drives the
+    // journaled requests through a fresh Dispatch and never runs this timer (ADR-0010 governs the
+    // journaled path, where the time is the injected req.context.nowMs, never read ambiently). Cleared on
+    // shutdown so no timer leaks past the daemon. The cadence is well under the coalesce window (5s) and
+    // idle threshold (90s) so neither slips a whole window; env-overridable for tests.
+    const tickRaw = env.TUITOR_TICK_INTERVAL_MS;
+    const tickIntervalMs = tickRaw ? Number.parseInt(tickRaw, 10) : 1_000;
+    wakeTimer = setInterval(() => dispatch.tickSessions(Date.now()), tickIntervalMs);
     // Bind FIRST, then claim the pid file — the bound socket is the real readiness marker, and we
     // only reach here holding the startup lock with the socket confirmed absent/dead, so this
     // process is the one true binder. Refuse to clobber a still-live daemon's pid file (defence in
@@ -125,6 +139,20 @@ export async function runDaemon(
       throw new Error(`tuitord pid file at ${paths.pidPath} names a live daemon (pid ${priorPid})`);
     }
     writeFileSync(paths.pidPath, String(process.pid), { mode: 0o600 });
+    // Spawn the daemon-supervised tuitor-judge (P1-5; ADR-0017) when a judge is configured. tuitor-judge
+    // is built/bin/tested but nothing spawned it, so judged explain-backs enqueued forever; this is the
+    // missing producer. AFTER the socket is bound so the judge child connects on its first attempt (no
+    // spurious crash-loop). A keyless deployment with no scripted override never spawns it and every
+    // explain-back defers to the learner (review never waits on a model). Two ways to be configured:
+    //   - the scripted adapter (TUITOR_JUDGE_ADAPTER=scripted): its verdicts come from a fixture, so it
+    //     needs NO API key — an operator (or a test) can stand the zero-token scripted judge in with no
+    //     key (finding: gating it behind judgeConfigured silently dropped it for a key-less operator).
+    //   - the anthropic adapter (the default): needs a key, so judgeConfigured (mirroring the agent's
+    //     check; the daemon cannot import it — one-way edge daemon → schemas) must see one.
+    const scripted = env.TUITOR_JUDGE_ADAPTER === "scripted";
+    if (scripted || judgeConfigured(env)) {
+      dispatch.startJudge(scripted ? "scripted" : "anthropic", env.TUITOR_JUDGE_SCRIPT);
+    }
   } finally {
     releaseStartupLock(paths);
   }
@@ -133,6 +161,8 @@ export async function runDaemon(
   const stop = async () => {
     if (stopped) return;
     stopped = true;
+    // Stop the wake timer first so no tick fires against a tearing-down Dispatch (P1-1: no leaked timer).
+    if (wakeTimer) clearInterval(wakeTimer);
     await server.stop();
     // KILL every live agent child before tearing down so no agent outlives the daemon (ADR-0017).
     await dispatch.stopAllAgents();
@@ -256,6 +286,19 @@ if (import.meta.main) {
   process.on("SIGINT", shutdown);
   // Keep the event loop alive; the listener already refs the process, but be explicit.
   setInterval(() => {}, 1 << 30);
+}
+
+// Is a judge configured (P1-5)? The judge runs ONLY when an API key is present: tuitord supervises
+// tuitor-judge only when this returns true, so a keyless deployment never spawns it. This MIRRORS the
+// agent package's judgeConfigured — the daemon cannot import it (one-way dependency edge daemon →
+// schemas), so the same provider→key-var check is duplicated here. The openai-codex provider has no
+// key var (its auth is OAuth), so a codex-only deployment returns false cleanly: the judge stays
+// Anthropic-only. A drift between this and the agent's check would just mis-spawn (a spawned judge
+// with no key fails loud in its own config read) or skip a configured judge — both observable, not silent.
+function judgeConfigured(env: Record<string, string | undefined>): boolean {
+  const provider = env.TUITOR_JUDGE_PROVIDER ?? env.TUITOR_AGENT_PROVIDER ?? "anthropic";
+  const keyVar = provider === "anthropic" ? "ANTHROPIC_API_KEY" : undefined;
+  return keyVar !== undefined && (env[keyVar]?.length ?? 0) > 0;
 }
 
 // Read the pid a running daemon recorded, or null if none. Used by the CLI to report status
