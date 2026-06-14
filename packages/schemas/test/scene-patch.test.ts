@@ -118,4 +118,89 @@ describe("Text outline degradation", () => {
     };
     expect(sceneTextOutline(empty)).toBe("");
   });
+
+  // v2 catalog nodes each have a mechanical outline rule (the T2 rung must always land). These pin
+  // the shape of each so the degradation never crashes and always carries the structure as text.
+  const outlineOf = (root: Scene["root"]): string => sceneTextOutline({ version: 1, root });
+
+  test("a tree node degrades to an indented label tree", () => {
+    expect(
+      outlineOf({
+        type: "tree",
+        id: "t",
+        root: {
+          id: "r",
+          label: "root",
+          children: [{ id: "a", label: "a", state: "highlight" }],
+        },
+      }),
+    ).toBe("root\n  a [highlighted]");
+  });
+
+  test("a causal-loop node degrades to signed edges + a loop badge", () => {
+    expect(
+      outlineOf({
+        type: "causal-loop",
+        id: "cl",
+        nodes: [
+          { id: "b", label: "Births" },
+          { id: "p", label: "Pop" },
+        ],
+        edges: [{ from: "b", to: "p", polarity: "positive", loop: "R1" }],
+        loops: [{ id: "R1", kind: "reinforcing" }],
+      }),
+    ).toBe("Births --+--> Pop {R1}\nloop R1 [R]");
+  });
+
+  test("a sequence-diagram node degrades to ordered messages", () => {
+    expect(
+      outlineOf({
+        type: "sequence-diagram",
+        id: "s",
+        participants: [
+          { id: "c", label: "CLI" },
+          { id: "d", label: "daemon" },
+        ],
+        messages: [{ from: "c", to: "d", label: "dispatch", kind: "sync" }],
+      }),
+    ).toBe("CLI -> daemon: dispatch");
+  });
+
+  test("a timeline node degrades sorted by ordinate with spans", () => {
+    expect(
+      outlineOf({
+        type: "timeline",
+        id: "tl",
+        lanes: [{ id: "e", label: "Events" }],
+        events: [
+          { lane: "e", at: 1945, label: "end" },
+          { lane: "e", at: 1939, end: 1945, label: "war" },
+        ],
+      }),
+    ).toBe("[Events] 1939–1945: war\n[Events] 1945: end");
+  });
+
+  test("a comparison-table node degrades to an aligned grid", () => {
+    expect(
+      outlineOf({
+        type: "comparison-table",
+        id: "ct",
+        subjects: ["Array"],
+        criteria: ["access"],
+        cells: [[{ text: "O(1)" }]],
+      }),
+    ).toBe("        Array\naccess  O(1)");
+  });
+
+  test("a heatmap node degrades to labeled rows", () => {
+    expect(
+      outlineOf({
+        type: "heatmap",
+        id: "h",
+        values: [[1, 2]],
+        rowLabels: ["r0"],
+        colLabels: ["x", "y"],
+      }),
+    ).toBe("columns: x y\nr0: 1 2");
+  });
 });

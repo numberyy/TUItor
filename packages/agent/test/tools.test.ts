@@ -142,6 +142,39 @@ describe("T3 component tools — Dispatch shims", () => {
     ).toThrow();
   });
 
+  // mintMisconception (bug H3): the tool the propose-refusal names. It maps label + description + the
+  // handle to its Dispatch move; the client fills `session` from the connection (the params omit it).
+  test("mintMisconception maps label + description + track to its Dispatch move (session client-filled)", () => {
+    expect(
+      callTool(tool("mintMisconception"), {
+        track: "track:rust",
+        label: "borrow vs move",
+        description: "conflated",
+      }),
+    ).toEqual({
+      kind: "dispatch",
+      call: {
+        method: "mintMisconception",
+        params: { track: "track:rust", label: "borrow vs move", description: "conflated" },
+      },
+    });
+  });
+
+  test("mintMisconception does NOT require session (the client adds it); a missing label refuses", () => {
+    expect(() =>
+      callTool(tool("mintMisconception"), { track: "t", label: "", description: "x" }),
+    ).toThrow();
+  });
+
+  // placeTrack maps the Subject to its move; the daemon hands back the stable handle (bug H2) the agent
+  // then threads through the curriculum routes — the tool itself just names the move.
+  test("placeTrack maps the Subject to its Dispatch move", () => {
+    expect(callTool(tool("placeTrack"), { subject: "Rust" })).toEqual({
+      kind: "dispatch",
+      call: { method: "placeTrack", params: { subject: "Rust" } },
+    });
+  });
+
   // The Scene walkthrough tools (audit P1-7): patch + advanceStep, the predict-then-reveal mechanism,
   // bound to the daemon's patch/advanceStep routes. Each is a thin shim naming its Dispatch move; the
   // client fills `session` from the connection (these are session-carrying routes).
@@ -216,9 +249,54 @@ describe("T3 component tools — Dispatch shims", () => {
     "generateComponent",
     "patch",
     "advanceStep",
+    "syllabusState",
+    "scaffold",
   ]) {
     test(`${method} schema is provider-portable (no positional-tuple items array)`, () => {
       expect(hasArrayItems(zodToTypebox(tool(method).params))).toBe(false);
     });
   }
+
+  // S2 keep-teaching read: syllabusState lets the agent recover its plan + position each turn so a
+  // topic-sized curriculum survives a context fold (no re-bootstrap). The tool is a thin shim over the
+  // daemon read; the client fills nothing (the route resolves the session's Track from `track`).
+  test("syllabusState maps the handle to its Dispatch move", () => {
+    expect(callTool(tool("syllabusState"), { track: "track:rust" })).toEqual({
+      kind: "dispatch",
+      call: { method: "syllabusState", params: { track: "track:rust" } },
+    });
+  });
+
+  test("syllabusState refuses an empty handle (TrackHandle is min(1))", () => {
+    expect(() => callTool(tool("syllabusState"), { track: "" })).toThrow();
+  });
+
+  // S2 fade read: scaffold reads the server-side scaffolding level (full-worked|faded|bare) from FSRS
+  // mastery, so the agent authors at the named level instead of re-guessing the fade each prompt.
+  test("scaffold maps the Concept to its Dispatch move", () => {
+    expect(callTool(tool("scaffold"), { concept: "limits" })).toEqual({
+      kind: "dispatch",
+      call: { method: "scaffold", params: { concept: "limits" } },
+    });
+  });
+
+  // The visual catalog (S2): the mount tool description must surface the canvas shapes with concrete
+  // props so a real visual is the path of least resistance — the diagnosis was 0 chart-scenes across 26
+  // logs because the affordance was prose-only. Pin that the catalog names the high-value shapes.
+  test("the mount tool description surfaces the visual catalog (chart/heatmap/stepper/timeline/sequence/causal-loop/map)", () => {
+    const d = tool("mount").description;
+    for (const shape of [
+      "chart",
+      "heatmap",
+      "diagram",
+      "execution-stepper",
+      "timeline",
+      "sequence-diagram",
+      "causal-loop",
+      "animation-transport",
+      "overview-map",
+    ]) {
+      expect(d).toContain(shape);
+    }
+  });
 });

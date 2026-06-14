@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
+  AnimationTransportProps,
   ArtifactRef,
   AttemptContext,
   type Caller,
@@ -19,6 +20,8 @@ import {
   Item as ItemSchema,
   JudgeVerdict,
   Manifest,
+  ManipulableParamProps,
+  MintMisconceptionParams,
   MountArtifact,
   type MountState,
   Placement,
@@ -34,11 +37,14 @@ import {
   RunRequest,
   type RunResult,
   restrictionNotice,
+  ScaffoldParams,
+  type Scene,
   ScenePatch,
   type SessionUsage,
   SetWakePolicyParams,
   Signal,
   SnapshotParams,
+  SyllabusStateParams,
   TrustSourceParams,
   UsageReport,
 } from "@tuitor/schemas";
@@ -58,7 +64,7 @@ import { loadVec } from "./db";
 import { type DigestRecords, EventDigest } from "./eventdigest";
 import { grade } from "./grader";
 import { Journal } from "./journal";
-import { type ItemProposal, Registrar, type Result } from "./registrar";
+import { type ItemProposal, Registrar, type Result, slugMisconception } from "./registrar";
 import { Sandbox } from "./sandbox";
 import { Sessions } from "./sessions";
 import {
@@ -386,6 +392,24 @@ function disallowedCapability(manifest: Manifest): Capability | undefined {
 const ENCODING_PREFABS: ReadonlySet<string> = new Set(["flashcard", "worked-example", "editor"]);
 const GATED_INTERACTIVE_PREFABS: ReadonlySet<string> = new Set(["quiz"]);
 
+// Prefabs that embed a full Scene (with steps) the learner pages through: the engagement law must
+// reach INTO their wrapped Scene at mount, since a `reveal` step inside one is the watched-reveal the
+// law governs (the embedded Scene is otherwise invisible to the precondition — props are an opaque
+// record on MountArtifact). Each name maps to the prop schema that carries the inner Scene.
+const SCENE_EMBEDDING_PREFABS: ReadonlySet<string> = new Set([
+  "animation-transport",
+  "manipulable-param",
+]);
+
+// Parse the embedded Scene out of a scene-embedding prefab's props (schema-first). Returns the inner
+// Scene on a valid prop body, undefined on a malformed one (which the Canvas's own schema check then
+// Refuses) — pedagogy never throws past the seam, it gates or steps aside.
+function embeddedScene(name: string, props: Record<string, unknown>): Scene | undefined {
+  const schema = name === "animation-transport" ? AnimationTransportProps : ManipulableParamProps;
+  const parsed = schema.safeParse(props);
+  return parsed.success ? parsed.data.scene : undefined;
+}
+
 // The Concept(s) a mount is "against" for the encode-before-test gate (audit §2c): the agent's
 // declared `concept` (authoritative — it names what it is teaching), plus the Concepts the artifact's
 // own `props.item` links (resolved server-side, so the agent cannot dodge the gate by omitting
@@ -546,10 +570,16 @@ const ROUTES = {
       // is refused with the mint alternative, so the vocabulary never fragments (the same posture
       // the Grader's misconception tags take). The Track comes from the proposal's first Concept
       // link (Concepts are Track-scoped; an Item links ≥1, all in one Track).
-      const tags = p.proposal.suggestedMisconceptions ?? [];
+      const rawTags = p.proposal.suggestedMisconceptions ?? [];
+      // Canonicalize the agent's tag references the SAME way mintMisconception canonicalizes the
+      // minted label (bug H4): the daemon owns the identity on both sides, so a propose referencing
+      // "Borrow vs Move" resolves to the same stored `borrow_vs_move` the agent minted — a typo or a
+      // case/spacing slip never looks like an unknown tag. The stored Item carries the canonical form.
+      const tags = rawTags.map(slugMisconception);
+      let proposal = p.proposal;
       if (tags.length > 0) {
-        const track = p.proposal.conceptLinks[0]
-          ? reg.trackOfConcept(p.proposal.conceptLinks[0])
+        const track = proposal.conceptLinks[0]
+          ? reg.trackOfConcept(proposal.conceptLinks[0])
           : null;
         if (!track) {
           return refuseResult(
@@ -576,8 +606,9 @@ const ROUTES = {
             ],
           );
         }
+        proposal = { ...proposal, suggestedMisconceptions: tags };
       }
-      return reg.propose(p.proposal, p.session, false);
+      return reg.propose(proposal, p.session, false);
     },
   }),
   // The direct ratify call carries the full edited Item (doc 6 §1: ratify(item, edits?)).
@@ -839,15 +870,57 @@ const ROUTES = {
       return ok(reg.progressSyllabus(track, p.concept, p.status));
     },
   }),
+  // syllabusState (S2 keep-teaching): the agent reads the AUTHORITATIVE arc + cursor each turn so a
+  // topic-sized curriculum survives a context fold and never re-bootstraps (bug H1's churn was the
+  // agent forgetting its plan). Returns the ordered ratified+unratified entries, the resolved `current`
+  // (first ratified entry not done), and done/total — exactly the OverviewMap's plan + youAreHere. Track
+  // resolves like the other curriculum routes (a wrong-guess handle falls back to the session's Track),
+  // so it never wedges. The Concept LABELS are text-bearing learner memory, so loading them propagates
+  // restriction by Concept id (ADR-0027), like the conceptGraph/recentStruggles reads.
+  syllabusState: route({
+    params: SyllabusStateParams,
+    handle: ({ reg }, p, session) => {
+      const track = reg.trackExists(p.track) ? p.track : reg.trackOfSession(session);
+      if (!track) return refuseResult("syllabusState", `session ${session} has no Track`);
+      return ok(reg.syllabusState(track));
+    },
+    restriction: {
+      consumed: ({ reg }, value) => {
+        const v = value as { entries?: { concept: string }[] };
+        return provenanceOfConceptIds(
+          reg,
+          (v.entries ?? []).map((e) => e.concept),
+        );
+      },
+    },
+  }),
+  // scaffold (S2 fade): the agent reads the server-side scaffolding level for a Concept — full-worked →
+  // faded → bare — derived from the FSRS mastery estimate, not re-decided per prompt (expertise
+  // reversal). The agent authors at the named level so the fade tracks what the learner has actually
+  // mastered. Ids + NUMBERS only (the level + the mastery it came from), so — like the mastery route —
+  // NO restriction seam (numbers carry no provenance, ADR-0027). nowMs pins the mastery via the
+  // injected clock; absent it uses the request clock.
+  scaffold: route({
+    params: ScaffoldParams.extend({ nowMs: z.number().int().nonnegative().optional() }),
+    handle: ({ reg }, p) => ok(reg.scaffold(p.concept, p.nowMs)),
+  }),
+  // mintMisconception (bug H3/H4): the agent mints a misconception tag into a Track's controlled
+  // vocabulary BEFORE proposing an Item that references it — the refusal the propose seam already
+  // names finally has a tool to satisfy it, killing the guaranteed failed first-propose round-trip.
+  // The daemon owns the slug (H4): it canonicalizes the agent's chosen `label` into a stable `tag`
+  // (lowercased, non-alphanumeric runs to `_`), never a raw learner sentence, and echoes the exact
+  // tag back so the agent references precisely what it got (closing the loop the refusal opened).
+  // `track` is the stable TrackHandle (H2); resolved to the session's Track if it is not a real id,
+  // mirroring the Syllabus routes so a wrong-guess handle never hits the FK and wedges the turn.
   mintMisconception: route({
-    params: z.object({
-      track: z.string(),
-      label: z.string(),
-      description: z.string(),
-      session: z.string(),
-    }),
-    handle: ({ reg }, p) =>
-      ok(reg.mintMisconception(p.track, p.label, p.description, p.session, false)),
+    params: MintMisconceptionParams,
+    handle: ({ reg }, p, session) => {
+      const track = reg.trackExists(p.track) ? p.track : reg.trackOfSession(session);
+      if (!track) {
+        return refuseResult("mintMisconception", `session ${session} has no Track to mint against`);
+      }
+      return ok(reg.mintMisconception(track, p.label, p.description, p.session, false));
+    },
   }),
   // Reads that return text-bearing records carry the memory-out restriction seam (ADR-0027):
   // loading an untrusted-origin Item restricts the reading session before any tier logic runs.
@@ -884,7 +957,14 @@ const ROUTES = {
       const subjectId = slugSubject(p.subject);
       const placed = reg.placeTrackInSubject(track, subjectId, p.subject);
       if (!placed.ok) return placed;
+      // The stable opaque TrackHandle (bug H2): the resolved Track id, handed back so the agent
+      // threads THIS exact token through every later curriculum route (proposeSyllabus/ratify/
+      // progress/upsertConcept/mintMisconception) instead of re-inventing a prose `track` the FK
+      // rejects. It is the daemon's id (minted from labels, never raw learner prose — H4), opaque to
+      // the agent. Additive over the v0.4 result (subject/label/siblings) — a reader that ignores
+      // `handle` still parses; the routes that REQUIRE it are the new binding.
       return ok({
+        handle: track,
         subject: subjectId,
         label: p.subject,
         siblings: reg.siblingTrackConcepts(track),
@@ -1089,6 +1169,28 @@ const ROUTES = {
       ) {
         const gate = reg.mayMountInteractive(session, mountConcepts(reg, p.concept, artifact));
         if (!gate.ok) return gate;
+      }
+      // Engagement law (S2; ADR-0005 extended): a teaching scene whose `reveal` step is not guarded by a
+      // prior prediction gate is a watched reveal — the weakest teaching mode — and is Refused here, a
+      // precondition of mount like the encode-before-test gate above. Runs only for scenes that DECLARE
+      // a reveal step; ungated display scenes pass untouched (pedagogy is a precondition, not a prompt).
+      if (artifact.kind === "scene") {
+        const engage = reg.mayMountTeachingScene(artifact.scene);
+        if (!engage.ok) return engage;
+      }
+      // The engagement law also governs a Scene wrapped in a transport/manipulable prefab: those
+      // prefabs embed a full Scene (with steps) the learner pages through, so a `reveal` step inside
+      // one is exactly the watched-reveal the law forbids — yet MountArtifact validates prefab props
+      // as an opaque record, so the inner Scene is never parsed here and mayMountTeachingScene would
+      // never see it. Parse the embedded Scene out of the validated props (schema-first: validate the
+      // prop body, then gate) and run the SAME precondition on it. A malformed prop body falls through
+      // un-gated to the Canvas, which Refuses it on its own schema check — we never throw past the seam.
+      if (artifact.kind === "prefab" && SCENE_EMBEDDING_PREFABS.has(artifact.name)) {
+        const inner = embeddedScene(artifact.name, artifact.props);
+        if (inner) {
+          const engage = reg.mayMountTeachingScene(inner);
+          if (!engage.ok) return engage;
+        }
       }
       // Capability-vs-rung gate at mount too (M3): a generated_component artifact carrying a manifest
       // that requests a capability beyond "none" is Refused — `installed` is OUT in v0.3, so no rung

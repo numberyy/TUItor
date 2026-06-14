@@ -59,6 +59,17 @@ const VALID: Record<string, Record<string, unknown>> = {
   statusbar: { mastery: [{ concept: "move", mastery: 0.5 }], reviewDebt: 3 },
   exitticket: { session: "s1", items: [{ item: "i1", prompt: "p" }] },
   output: { source: "1+1", language: "js", result: RUN_RESULT },
+  scene: {
+    scene: {
+      version: 1,
+      root: {
+        type: "chart",
+        id: "c",
+        kind: "line",
+        series: [{ name: "loss", points: [8, 6, 4, 2] }],
+      },
+    },
+  },
   hint: { text: "a hint card" },
   "explain-back": {
     verdictId: 7,
@@ -77,6 +88,47 @@ const VALID: Record<string, Record<string, unknown>> = {
     steps: [
       { content: "find two numbers that multiply to 6 and add to -5" },
       { content: "they are -2 and -3", predict: { predictPrompt: "what two numbers?" } },
+    ],
+  },
+  "execution-stepper": {
+    version: 1,
+    source: "let x = 1\nx = x + 1",
+    language: "js",
+    frames: [
+      { currentLine: 1, stack: [{ func: "main", vars: [{ name: "x", value: "1" }] }] },
+      { currentLine: 2, stack: [{ func: "main", vars: [{ name: "x", value: "2" }] }] },
+    ],
+  },
+  "animation-transport": {
+    version: 1,
+    scene: {
+      version: 1,
+      root: { type: "text", id: "t", spans: [{ text: "frame" }] },
+      steps: [
+        { name: "one", patch: [{ op: "replace", path: "/root/spans/0/text", value: "next" }] },
+      ],
+    },
+  },
+  "manipulable-param": {
+    version: 1,
+    scene: { version: 1, root: { type: "text", id: "t", spans: [{ text: "base" }] } },
+    params: [{ id: "k", label: "slope", min: 0, max: 2, step: 1, value: 1 }],
+    bindings: [
+      { param: "k", at: 2, patch: [{ op: "replace", path: "/root/spans/0/text", value: "steep" }] },
+    ],
+  },
+  "overview-map": {
+    version: 1,
+    title: "course",
+    nodes: [
+      { id: "a", label: "Intro" },
+      { id: "b", label: "Core" },
+    ],
+    edges: [{ from: "a", to: "b" }],
+    youAreHere: "a",
+    plan: [
+      { concept: "c-a", label: "Intro", status: "done" },
+      { concept: "c-b", label: "Core", status: "in_progress" },
     ],
   },
 };

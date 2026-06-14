@@ -1,5 +1,6 @@
 import {
   BoxRenderable,
+  bg,
   bold,
   dim as dimChunk,
   fg,
@@ -14,20 +15,33 @@ import {
 import {
   applyScenePatch,
   type BoxNode,
+  type CausalEdge,
+  type CausalLoopNode,
   type ChartNode,
   type CodeNode,
   type CodeRegion,
+  type ComparisonTableNode,
+  type DiagramNode,
+  type FlowNode,
   type GraphNode,
+  type GraphVertex,
+  type HeatmapNode,
   type Item,
   type Scene,
   type SceneNode,
   type ScenePatch,
+  type SequenceDiagramNode,
+  type SequenceMessage,
+  type StateDiagramNode,
   sceneAtStep,
   sceneTextOutline,
   type TableNode,
   type TextNode,
   type TextSpan,
   type ThemeRole,
+  type TimelineNode,
+  type TreeNode,
+  type TreeNodeItem,
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { flashcardPrefab } from "./prefabs/flashcard";
@@ -322,6 +336,29 @@ function renderNode(ctx: RenderContext, node: SceneNode): Renderable {
       return renderTable(ctx, node);
     case "chart":
       return renderChart(ctx, node);
+    case "heatmap":
+      return renderHeatmap(ctx, node);
+    case "timeline":
+      return renderTimeline(ctx, node);
+    case "comparison-table":
+      return renderComparisonTable(ctx, node);
+    case "diagram":
+      return renderDiagram(ctx, node);
+    case "tree":
+      return renderTree(ctx, node);
+    case "state-diagram":
+      return renderStateDiagram(ctx, node);
+    case "causal-loop":
+      return renderCausalLoop(ctx, node);
+    case "flow":
+      return renderFlow(ctx, node);
+    case "sequence-diagram":
+      return renderSequenceDiagram(ctx, node);
+    default:
+      // No remaining catalog nodes lack a renderer in this slice. Throwing here makes redraw's
+      // try/catch land on the mechanical text outline (the T2 rung) rather than render a wrong
+      // shape — every node type has an outline rule in nodeOutline, so the ladder always lands.
+      throw new Error(`scene node "${(node as SceneNode).type}" has no renderer in this slice`);
   }
 }
 
@@ -623,6 +660,406 @@ function chartBarChunks(node: ChartNode): TextChunk[] {
     );
   });
   return out;
+}
+
+// heatmap: a truecolor density grid. Each value maps to a background color on a fixed two-stop
+// viridis-ish ramp (low=cool, high=warm) interpolated in RGB — a frame is a function of the data,
+// no async color pass to flap. Two cells per value (`██`) so a cell reads as a square block, the
+// numeric value dimmed alongside so the grid stays legible without color (the glyph carries the
+// number; the color carries the magnitude — captureCharFrame records the glyphs, the palette is
+// stable for any color-bearing assert). Row/col labels are optional; a ragged or empty grid never
+// crashes — a missing cell is skipped, an all-equal grid renders the low color honestly.
+const HEAT_LOW: [number, number, number] = [0x44, 0x2c, 0x66]; // deep violet (low)
+const HEAT_HIGH: [number, number, number] = [0xf6, 0xd5, 0x4a]; // warm gold (high)
+
+function hex2(n: number): string {
+  return Math.max(0, Math.min(255, Math.round(n)))
+    .toString(16)
+    .padStart(2, "0");
+}
+
+function heatColor(t: number): string {
+  const mix = (lo: number, hi: number): string => hex2(lo + (hi - lo) * t);
+  return `#${mix(HEAT_LOW[0], HEAT_HIGH[0])}${mix(HEAT_LOW[1], HEAT_HIGH[1])}${mix(HEAT_LOW[2], HEAT_HIGH[2])}`;
+}
+
+function renderHeatmap(ctx: RenderContext, node: HeatmapNode): TextRenderable {
+  const flat = node.values.flat();
+  const min = flat.length > 0 ? Math.min(...flat) : 0;
+  const max = flat.length > 0 ? Math.max(...flat) : 0;
+  const span = max - min || 1;
+  const rowLabelW = Math.max(
+    0,
+    ...(node.values.map((_, r) => (node.rowLabels?.[r] ?? "").length) ?? [0]),
+  );
+  const chunks: TextChunk[] = [];
+  if (node.colLabels && node.colLabels.length > 0) {
+    chunks.push(plain(" ".repeat(rowLabelW ? rowLabelW + 1 : 0)));
+    for (const c of node.colLabels) chunks.push(fg(theme.muted)(`${c.slice(0, 4).padEnd(4)} `));
+    chunks.push(plain("\n"));
+  }
+  node.values.forEach((row, r) => {
+    if (rowLabelW > 0) {
+      chunks.push(fg(theme.muted)(`${(node.rowLabels?.[r] ?? "").padEnd(rowLabelW)} `));
+    }
+    row.forEach((v) => {
+      const t = (v - min) / span;
+      chunks.push(bg(heatColor(t))(fg(theme.text)(`${String(v).slice(0, 4).padStart(4)} `)));
+    });
+    chunks.push(plain("\n"));
+  });
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: { chunks: chunks.length > 0 ? chunks : [plain("(empty heatmap)\n")] } as StyledText,
+  });
+}
+
+// timeline: lanes stacked top-to-bottom, time mapped left-to-right onto a fixed track width. An
+// event is a marker at its `at`; an event with `end` is a span drawn as a run of bars between the
+// two ordinates. The interpreter owns the scale: it normalizes every `at`/`end` across all events
+// to [0, TRACK_W). A `playhead` (the scrubbable position, renderer-local and folded by steps/the
+// animation transport later) is drawn as a column marker over every lane — here it defaults to the
+// latest event so a static mount shows "now" at the end; advanceStep/the transport move it. Labels
+// hang under each lane track. Deterministic: positions are a pure function of the ordinates.
+const TRACK_W = 40;
+
+function renderTimeline(ctx: RenderContext, node: TimelineNode): TextRenderable {
+  const ats = node.events.flatMap((e) => (e.end !== undefined ? [e.at, e.end] : [e.at]));
+  const min = ats.length > 0 ? Math.min(...ats) : 0;
+  const max = ats.length > 0 ? Math.max(...ats) : 0;
+  const span = max - min || 1;
+  const col = (at: number): number =>
+    Math.max(0, Math.min(TRACK_W - 1, Math.round(((at - min) / span) * (TRACK_W - 1))));
+  const playheadCol = node.events.length > 0 ? col(max) : -1;
+  const laneW = Math.max(4, ...node.lanes.map((l) => l.label.length));
+  const chunks: TextChunk[] = [];
+  for (const lane of node.lanes) {
+    const cells = Array.from({ length: TRACK_W }, () => " ");
+    const marks: { col: number; label: string }[] = [];
+    for (const e of node.events.filter((ev) => ev.lane === lane.id)) {
+      const start = col(e.at);
+      if (e.end !== undefined) {
+        for (let c = start; c <= col(e.end); c++) cells[c] = "─";
+      }
+      cells[start] = e.state === "highlight" ? "◆" : "●";
+      marks.push({ col: start, label: e.label });
+    }
+    chunks.push(fg(theme.title)(`${lane.label.padEnd(laneW)} `));
+    cells.forEach((ch, c) => {
+      if (c === playheadCol && ch === " ") chunks.push(fg(theme.wrong)("┊"));
+      else if (c === playheadCol) chunks.push(bold(fg(theme.wrong)(ch)));
+      else chunks.push(ch === " " ? fg(theme.border)("·") : fg(theme.accent)(ch));
+    });
+    chunks.push(plain("\n"));
+    // Event labels under the lane, left-aligned at their column (only the first per column to
+    // avoid overlap; the outline floor carries the full ordered list if they collide).
+    const labelRow = Array.from({ length: TRACK_W + laneW + 1 }, () => " ");
+    for (const m of marks) {
+      const at = laneW + 1 + m.col;
+      for (let i = 0; i < m.label.length && at + i < labelRow.length; i++) {
+        if (labelRow[at + i] === " ") labelRow[at + i] = m.label[i] ?? " ";
+      }
+    }
+    chunks.push(fg(theme.muted)(labelRow.join("").trimEnd()), plain("\n"));
+  }
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: { chunks: chunks.length > 0 ? chunks : [plain("(empty timeline)\n")] } as StyledText,
+  });
+}
+
+// comparison-table: criteria down the left (row headers), subjects across the top (column headers),
+// `cells` criteria-major (cells[i][j] = criterion i for subject j). Per-cell emphasis marks the
+// winner/difference. Hand-aligned for the same determinism reason as the plain table node; widths
+// come from the data so a frame is a function of the cells alone. A ragged/short row pads with
+// blanks rather than crashing.
+function renderComparisonTable(ctx: RenderContext, node: ComparisonTableNode): TextRenderable {
+  const headers = ["", ...node.subjects];
+  const body = node.criteria.map((crit, i) => [
+    crit,
+    ...node.subjects.map((_, j) => node.cells[i]?.[j]?.text ?? ""),
+  ]);
+  const widths = headers.map((h, col) =>
+    Math.max(h.length, ...body.map((r) => (r[col] ?? "").length)),
+  );
+  const chunks: TextChunk[] = [];
+  headers.forEach((h, i) => {
+    chunks.push(bold(fg(theme.title)(h.padEnd(widths[i] ?? 0))));
+    if (i < headers.length - 1) chunks.push(plain("  "));
+  });
+  chunks.push(plain("\n"));
+  chunks.push(fg(theme.border)(widths.map((w) => "─".repeat(w)).join("──")), plain("\n"));
+  node.criteria.forEach((crit, i) => {
+    chunks.push(bold(fg(theme.text)(crit.padEnd(widths[0] ?? 0))), plain("  "));
+    node.subjects.forEach((_, j) => {
+      const cell = node.cells[i]?.[j];
+      const text = (cell?.text ?? "").padEnd(widths[j + 1] ?? 0);
+      chunks.push(cell?.emphasis ? CELL_EMPHASIS[cell.emphasis](text) : fg(theme.text)(text));
+      if (j < node.subjects.length - 1) chunks.push(plain("  "));
+    });
+    chunks.push(plain("\n"));
+  });
+  return new TextRenderable(ctx, { wrapMode: "none", content: { chunks } as StyledText });
+}
+
+// ── diagram-family renderers (slice R2) ──────────────────────────────────────────────────────
+// All hand-rolled plain text over TextRenderable for the same determinism reason as graph/table:
+// the interpreter owns every cell, so a frame is a pure function of the data — no async layout to
+// flap on golden frames. Box-drawing + arrows carry structure; color/highlight carry signal. Each
+// node type already has a mechanical text-outline rule in nodeOutline, so a render that throws
+// lands on the outline (the T2 rung) and the ladder always lands.
+
+// A labeled vertex chunk styled by its NodeState — shared shape for every diagram that has a
+// nodes:GraphVertex[] roster (diagram/causal-loop/flow). Highlight = bold accent, dim =
+// de-emphasized, normal = base text. An id with no matching vertex renders as the bare id.
+function rosterChunk(nodes: readonly GraphVertex[], id: string): TextChunk {
+  const v = nodes.find((n) => n.id === id);
+  const label = v ? v.label : id;
+  if (v?.state === "highlight") return bold(fg(theme.accent)(label));
+  if (v?.state === "dim") return dimChunk(label);
+  return fg(theme.text)(label);
+}
+
+// An edge-label tag styled by the edge's own state (highlight beats the base muted).
+function edgeLabelChunk(state: GraphVertex["state"], text: string): TextChunk {
+  if (text === "") return plain("");
+  return state === "highlight" ? bold(fg(theme.accent)(text)) : fg(theme.muted)(text);
+}
+
+// diagram: a free node-link diagram. `layered` ranks nodes by longest path from a source (a
+// deterministic Sugiyama-ish depth, same engine as the graph dag) and indents by rank; `force`
+// has no canonical 2D embedding in a char grid, so it degrades to a deterministic adjacency
+// listing (each node once, its out-edges beneath) — readable and stable, never a flapping
+// pseudo-physics layout. Both share the roster/edge styling.
+function renderDiagram(ctx: RenderContext, node: DiagramNode): TextRenderable {
+  const chunks = node.layout === "layered" ? diagramLayeredChunks(node) : diagramForceChunks(node);
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: { chunks: chunks.length > 0 ? chunks : [plain("(empty diagram)\n")] } as StyledText,
+  });
+}
+
+// Longest-path rank from any source (no incoming edge), cycle-guarded. Deterministic depth.
+function rankByDepth(
+  nodes: readonly GraphVertex[],
+  edges: readonly { from: string; to: string }[],
+): Map<string, number> {
+  const depth = new Map<string, number>();
+  const compute = (id: string, guard: Set<string>): number => {
+    if (depth.has(id)) return depth.get(id) as number;
+    if (guard.has(id)) return 0;
+    guard.add(id);
+    const incoming = edges.filter((e) => e.to === id);
+    const d =
+      incoming.length === 0 ? 0 : 1 + Math.max(...incoming.map((e) => compute(e.from, guard)));
+    depth.set(id, d);
+    return d;
+  };
+  for (const n of nodes) compute(n.id, new Set());
+  return depth;
+}
+
+function diagramLayeredChunks(node: DiagramNode): TextChunk[] {
+  const depth = rankByDepth(node.nodes, node.edges);
+  const ordered = [...node.nodes].sort(
+    (a, b) => (depth.get(a.id) ?? 0) - (depth.get(b.id) ?? 0) || a.id.localeCompare(b.id),
+  );
+  const out: TextChunk[] = [];
+  for (const v of ordered) {
+    const d = depth.get(v.id) ?? 0;
+    out.push(plain("  ".repeat(d)), rosterChunk(node.nodes, v.id), plain("\n"));
+    for (const e of node.edges.filter((edge) => edge.from === v.id)) {
+      out.push(
+        plain(`${"  ".repeat(d + 1)}└→ `),
+        rosterChunk(node.nodes, e.to),
+        e.label ? plain(" ") : plain(""),
+        edgeLabelChunk(e.state, e.label ? `(${e.label})` : ""),
+        plain("\n"),
+      );
+    }
+  }
+  return out;
+}
+
+function diagramForceChunks(node: DiagramNode): TextChunk[] {
+  const out: TextChunk[] = [];
+  for (const v of node.nodes) {
+    out.push(plain("● "), rosterChunk(node.nodes, v.id), plain("\n"));
+    for (const e of node.edges.filter((edge) => edge.from === v.id)) {
+      out.push(
+        plain("  ─ "),
+        rosterChunk(node.nodes, e.to),
+        e.label ? plain(" ") : plain(""),
+        edgeLabelChunk(e.state, e.label ? `(${e.label})` : ""),
+        plain("\n"),
+      );
+    }
+  }
+  return out;
+}
+
+// tree: an explicit parent→children hierarchy drawn with ├─ └─ box-drawing (the §4 ASCII tree).
+// Structure is nested by construction (root.children), so unlike graph layout:"tree" no edge
+// inference happens — file trees / syntax trees / org charts render directly. Highlight = bold
+// accent, dim = de-emphasized, per item state.
+function renderTree(ctx: RenderContext, node: TreeNode): TextRenderable {
+  const out: TextChunk[] = [];
+  const itemChunk = (item: TreeNodeItem): TextChunk => {
+    if (item.state === "highlight") return bold(fg(theme.accent)(item.label));
+    if (item.state === "dim") return dimChunk(item.label);
+    return fg(theme.text)(item.label);
+  };
+  const walk = (item: TreeNodeItem, prefix: string, last: boolean, top: boolean): void => {
+    const branch = top ? "" : last ? "└─ " : "├─ ";
+    out.push(plain(prefix + branch), itemChunk(item), plain("\n"));
+    const kids = item.children ?? [];
+    const childPrefix = top ? "" : prefix + (last ? "   " : "│  ");
+    kids.forEach((k, i) => {
+      walk(k, childPrefix, i === kids.length - 1, false);
+    });
+  };
+  walk(node.root, "", true, true);
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: { chunks: out.length > 0 ? out : [plain("(empty tree)\n")] } as StyledText,
+  });
+}
+
+// state-diagram: a finite-state machine. The initial state gets an entry arrow (● →), the active
+// state (state:"highlight") reads in bold accent, and every transition is a labeled directed edge
+// (`state -- event --> state`). The interpreter owns the layout — a deterministic transition
+// listing, the readable char-grid analogue of a Mermaid state diagram, not a planar embedding.
+function renderStateDiagram(ctx: RenderContext, node: StateDiagramNode): TextRenderable {
+  const stateChunk = (id: string): TextChunk => {
+    const s = node.states.find((st) => st.id === id);
+    const label = s ? s.label : id;
+    if (s?.state === "highlight") return bold(fg(theme.accent)(label));
+    if (s?.state === "dim") return dimChunk(label);
+    return fg(theme.text)(label);
+  };
+  const out: TextChunk[] = [];
+  if (node.initial) {
+    out.push(fg(theme.accent)("● → "), stateChunk(node.initial), plain("\n"));
+  }
+  for (const t of node.transitions) {
+    out.push(stateChunk(t.from));
+    out.push(t.label ? fg(theme.muted)(`  ── ${t.label} ──▸ `) : fg(theme.muted)("  ──▸ "));
+    out.push(stateChunk(t.to), plain("\n"));
+  }
+  if (node.transitions.length === 0 && !node.initial) {
+    for (const s of node.states) out.push(stateChunk(s.id), plain("\n"));
+  }
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: {
+      chunks: out.length > 0 ? out : [plain("(empty state diagram)\n")],
+    } as StyledText,
+  });
+}
+
+// causal-loop: a systems-thinking signed digraph. Each edge carries a polarity drawn as a colored
+// + (same-direction, correct/green) or − (opposite-direction, wrong/red) on the arrow, and an
+// optional loop id; loops are summarized below with an R (reinforcing) / B (balancing) badge so the
+// learner can read the feedback structure. Deterministic edge + loop listing.
+function renderCausalLoop(ctx: RenderContext, node: CausalLoopNode): TextRenderable {
+  const sign = (p: CausalEdge["polarity"]): TextChunk =>
+    p === "positive" ? bold(fg(theme.correct)("+")) : bold(fg(theme.wrong)("−"));
+  const out: TextChunk[] = [];
+  for (const e of node.edges) {
+    out.push(rosterChunk(node.nodes, e.from), fg(theme.muted)(" ──"), sign(e.polarity));
+    out.push(fg(theme.muted)("──▸ "), rosterChunk(node.nodes, e.to));
+    if (e.label) out.push(plain(" "), edgeLabelChunk(e.state, `(${e.label})`));
+    if (e.loop) out.push(fg(theme.muted)(` {${e.loop}}`));
+    out.push(plain("\n"));
+  }
+  for (const l of node.loops ?? []) {
+    const badge =
+      l.kind === "reinforcing" ? bold(fg(theme.wrong)("R")) : bold(fg(theme.accent)("B"));
+    out.push(fg(theme.muted)("loop "), fg(theme.text)(l.id), plain(" ["), badge, plain("]"));
+    if (l.label) out.push(fg(theme.muted)(`: ${l.label}`));
+    out.push(plain("\n"));
+  }
+  if (node.edges.length === 0 && (node.loops ?? []).length === 0) {
+    for (const n of node.nodes) out.push(rosterChunk(node.nodes, n.id), plain("\n"));
+  }
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: {
+      chunks: out.length > 0 ? out : [plain("(empty causal loop)\n")],
+    } as StyledText,
+  });
+}
+
+// flow / Sankey: width-proportional flows between nodes. Each link's `value` maps to a band of
+// block glyphs (the magnitude is the width — the agent supplies values, the interpreter owns the
+// pixels), the largest value spanning FLOW_W. Suits energy/material/traffic flow. Deterministic:
+// widths are a pure function of the values. Highlight bolds the band.
+const FLOW_W = 24;
+
+function renderFlow(ctx: RenderContext, node: FlowNode): TextRenderable {
+  const max = Math.max(0, ...node.links.map((l) => l.value));
+  const span = max || 1;
+  const srcW = Math.max(0, ...node.links.map((l) => labelOfId(node.nodes, l.from).length));
+  const out: TextChunk[] = [];
+  for (const l of node.links) {
+    const width = Math.max(l.value > 0 ? 1 : 0, Math.round((l.value / span) * FLOW_W));
+    const band = "█".repeat(width);
+    out.push(
+      rosterChunk(node.nodes, l.from),
+      plain(" ".repeat(Math.max(1, srcW + 1 - labelOfId(node.nodes, l.from).length))),
+      l.state === "highlight" ? bold(fg(theme.accent)(band)) : fg(theme.accent)(band),
+      fg(theme.muted)(` ${l.value} ▸ `),
+      rosterChunk(node.nodes, l.to),
+    );
+    if (l.label) out.push(plain(" "), edgeLabelChunk(l.state, `(${l.label})`));
+    out.push(plain("\n"));
+  }
+  if (node.links.length === 0) {
+    for (const n of node.nodes) out.push(rosterChunk(node.nodes, n.id), plain("\n"));
+  }
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: { chunks: out.length > 0 ? out : [plain("(empty flow)\n")] } as StyledText,
+  });
+}
+
+function labelOfId(nodes: readonly GraphVertex[], id: string): string {
+  return nodes.find((n) => n.id === id)?.label ?? id;
+}
+
+// sequence-diagram: the codebase request-trace shape (§3e). Participants are column lifelines in
+// the given order; messages are arrows in temporal order, each row showing the from/to participant
+// labels and the message, with the arrow glyph carrying the kind (sync ──▸, async ╌▸, return ◂──).
+// A header lists the participants left-to-right so the order is legible. Deterministic: a frame is
+// the ordered message list. Highlight bolds the row's message.
+function renderSequenceDiagram(ctx: RenderContext, node: SequenceDiagramNode): TextRenderable {
+  const labelOf = (id: string): string => node.participants.find((p) => p.id === id)?.label ?? id;
+  const arrow = (k: SequenceMessage["kind"]): string =>
+    k === "return" ? "◂╌╌" : k === "async" ? "╌╌▸" : "──▸";
+  const out: TextChunk[] = [];
+  if (node.participants.length > 0) {
+    node.participants.forEach((p, i) => {
+      out.push(fg(theme.title)(p.label));
+      if (i < node.participants.length - 1) out.push(fg(theme.border)("  │  "));
+    });
+    out.push(plain("\n"));
+    out.push(fg(theme.border)("─".repeat(40)), plain("\n"));
+  }
+  node.messages.forEach((m, i) => {
+    const head = `${String(i + 1).padStart(2)}. `;
+    out.push(fg(theme.muted)(head));
+    out.push(fg(theme.text)(labelOf(m.from)));
+    out.push(fg(theme.accent)(` ${arrow(m.kind)} `));
+    out.push(fg(theme.text)(labelOf(m.to)), fg(theme.muted)(": "));
+    out.push(m.state === "highlight" ? bold(fg(theme.accent)(m.label)) : fg(theme.text)(m.label));
+    out.push(plain("\n"));
+  });
+  return new TextRenderable(ctx, {
+    wrapMode: "none",
+    content: {
+      chunks: out.length > 0 ? out : [plain("(empty sequence diagram)\n")],
+    } as StyledText,
+  });
 }
 
 // The styled segments for one code node, per source line — the pure region model behind the

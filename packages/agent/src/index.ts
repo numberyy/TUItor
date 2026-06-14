@@ -51,6 +51,7 @@ export {
   type FrozenContext,
   type FrozenTool,
   renderDigest,
+  renderToolHistory,
 } from "./context";
 export {
   connectJudge,
@@ -88,6 +89,7 @@ export {
   type TraceTimer,
   type TurnUsage,
   toolActivityExtension,
+  toolHistoryOf,
   traceForwardExtension,
   tutorContextExtension,
   usageReportExtension,

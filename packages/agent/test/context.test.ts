@@ -8,6 +8,7 @@ import {
   estimateTokens,
   type FrozenContext,
   renderDigest,
+  renderToolHistory,
 } from "../src/index";
 
 // The ContextAssembler tests (ADR-0011, doc 6 §6). These are pi-free and token-free by
@@ -107,6 +108,88 @@ describe("ContextAssembler — byte-identical prefix (the ADR-0011 test)", () =>
     // And the Digest really did land in the appended conversation, not the prefix.
     expect(after.messages.at(-1)?.text).toContain("mastery rose");
     expect(after.messages.at(-1)?.text).toContain("closures 0.4→0.6");
+  });
+});
+
+describe("ContextAssembler — tool-history entries (bug H1: the agent sees its own prior moves)", () => {
+  // The HIGHEST-leverage fix: before H1 the assembled context was digest|learner|tutor only, so on
+  // each wake the agent never saw the tool calls it already made and re-bootstrapped from zero. A
+  // `tool` ConversationEntry carries a compact ToolHistoryEntry that renders into the appended context.
+  const placedTrack: ConversationEntry = {
+    kind: "tool",
+    entry: { version: 1, method: "placeTrack", outcome: "ok", summary: "Rust", argsDigest: "Rust" },
+  };
+  const proposedSyllabus: ConversationEntry = {
+    kind: "tool",
+    entry: {
+      version: 1,
+      method: "proposeSyllabus",
+      outcome: "ok",
+      summary: "3 concepts: ownership, borrows, lifetimes",
+    },
+  };
+
+  test("turn 2 SEES turn 1's tool moves (placeTrack, proposeSyllabus) in the assembled context", () => {
+    // Turn 1 placed a Track and proposed a Syllabus; those moves were recorded onto the conversation.
+    const turn1: ConversationEntry[] = [
+      { kind: "digest", digest: digest("cold open") },
+      placedTrack,
+      proposedSyllabus,
+    ];
+    // Turn 2's wake re-assembles the SAME conversation (the next Digest just appends). The agent now
+    // reads its own prior moves instead of a blank slate — the re-bootstrap churn cannot happen.
+    const turn2 = assemble(
+      FROZEN,
+      [...turn1, { kind: "digest", digest: digest("turn 2") }],
+      10_000,
+    );
+    const text = turn2.messages.map((m) => m.text).join("\n");
+    expect(text).toContain("placeTrack → ok");
+    expect(text).toContain("proposeSyllabus → ok");
+    expect(text).toContain("3 concepts: ownership, borrows, lifetimes");
+  });
+
+  test("a tool entry renders as a `system` injection (the cache-safe append path, like a Digest)", () => {
+    const { messages } = assemble(FROZEN, [placedTrack], 10_000);
+    const last = messages.at(-1);
+    expect(last?.role).toBe("system");
+    expect(last?.text).toBe(renderToolHistory(placedTrack.entry));
+    expect(last?.text).toContain("## Tool placeTrack → ok: Rust (Rust)");
+  });
+
+  test("recording a tool move leaves the frozen prefix byte-identical (ADR-0011)", () => {
+    // The whole H1 claim rests on this: tool history rides the append region, never the cached prefix.
+    const before = assemble(FROZEN, [{ kind: "learner", text: "teach me" }], 10_000);
+    const after = assemble(
+      FROZEN,
+      [{ kind: "learner", text: "teach me" }, placedTrack, proposedSyllabus],
+      10_000,
+    );
+    expect(canonical(after.prefix)).toBe(canonical(before.prefix));
+  });
+
+  test("a refusal entry carries the refusal reason verbatim (so the agent knows to do otherwise)", () => {
+    const refused: ConversationEntry = {
+      kind: "tool",
+      entry: {
+        version: 1,
+        method: "propose",
+        outcome: "refusal",
+        summary: "unknown misconception tag(s): borrow_vs_move; mint it first",
+      },
+    };
+    const { messages } = assemble(FROZEN, [refused], 10_000);
+    expect(messages.at(-1)?.text).toContain("propose → refusal");
+    expect(messages.at(-1)?.text).toContain("mint it first");
+  });
+
+  test("a folded tool move survives the compact() head with its method + outcome (rewind-and-summarize)", () => {
+    // placedTrack sits in the head (followed by 12 entries — more than the 8-entry keep-tail), so the
+    // fold collapses it into the summary; its method + outcome must survive there, never -and-forget.
+    const conv: ConversationEntry[] = [placedTrack];
+    for (let i = 0; i < 12; i++) conv.push({ kind: "digest", digest: digest(`turn ${i}`) });
+    const summary = (compact(conv)[0] as { text: string }).text;
+    expect(summary).toContain("tool placeTrack → ok: Rust");
   });
 });
 

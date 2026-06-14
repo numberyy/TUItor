@@ -211,3 +211,383 @@ exports[`degradation golden frames a gated stepped scene's outline floor withhol
                                                             
 "
 `;
+
+exports[`node golden frames heatmap node — truecolor density grid with row/col labels 1`] = `
+"┌─heatmap──────────────────────────────────────────────────┐
+│   jan  feb  mar                                          │
+│ x    0    3    6                                         │
+│ y    2    5    8                                         │
+│ z    9    1    4                                         │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames timeline node — lanes with playhead and event labels 1`] = `
+"┌─timeline─────────────────────────────────────────────────┐
+│ Events ············◆·····················●····┊          │
+│                    WWI                   WWII            │
+│ Trends ●───────────────────────────────────────          │
+│        industrial                                        │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames comparison-table node — criteria rows, subject columns, emphasis 1`] = `
+"┌─comparison-table─────────────────────────────────────────┐
+│              Array  LinkedList                           │
+│ ──────────────────────────────                           │
+│ index        O(1)   O(n)                                 │
+│ insert head  O(n)   O(1)                                 │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a heatmap degrades to its mechanical text outline 1`] = `
+"┌─heatmap (text outline)───────────────────────────────────┐
+│ columns: a b                                             │
+│ x: 1 2                                                   │
+│ y: 3 4                                                   │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a timeline degrades to its mechanical text outline 1`] = `
+"┌─timeline (text outline)──────────────────────────────────┐
+│ [Events] 1: first                                        │
+│ [Events] 2: second                                       │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a comparison-table degrades to its mechanical text outline 1`] = `
+"┌─comparison-table (text outline)──────────────────────────┐
+│        A     B                                           │
+│ speed  fast  slow                                        │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames diagram node — layered node-link with highlight and edge labels 1`] = `
+"┌─diagram──────────────────────────────────────────────────┐
+│ Request                                                  │
+│   └→ Router (GET /x)                                     │
+│   Router                                                 │
+│     └→ Handler                                           │
+│     Handler                                              │
+│       └→ DB (query)                                      │
+│       DB                                                 │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames diagram node — force layout degrades to deterministic adjacency listing 1`] = `
+"┌─diagram──────────────────────────────────────────────────┐
+│ ● Alpha                                                  │
+│   ─ Beta (rel)                                           │
+│   ─ Gamma                                                │
+│ ● Beta                                                   │
+│   ─ Gamma                                                │
+│ ● Gamma                                                  │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames tree node — ASCII tree with box-drawing branches and highlight 1`] = `
+"┌─tree─────────────────────────────────────────────────────┐
+│ src/                                                     │
+│ ├─ scene.ts                                              │
+│ │  ├─ renderNode()                                       │
+│ │  └─ sceneAtStep()                                      │
+│ └─ theme.ts                                              │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames state-diagram node — initial entry, active state, labeled transitions 1`] = `
+"┌─state-diagram────────────────────────────────────────────┐
+│ ● → Idle                                                 │
+│ Idle  ── start ──▸ Running                               │
+│ Running  ── finish ──▸ Done                              │
+│ Running  ── cancel ──▸ Idle                              │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames causal-loop node — signed edges and R/B loop badges 1`] = `
+"┌─causal-loop──────────────────────────────────────────────┐
+│ Population ──+──▸ Births {R1}                            │
+│ Births ──+──▸ Population {R1}                            │
+│ Population ──+──▸ Deaths {B1}                            │
+│ Deaths ──−──▸ Population (drain) {B1}                    │
+│ loop R1 [R]: growth                                      │
+│ loop B1 [B]: death control                               │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames flow node — width-proportional Sankey bands 1`] = `
+"┌─flow─────────────────────────────────────────────────────┐
+│ Coal  ████████████████████████ 100 ▸ Plant               │
+│ Plant █████████ 38 ▸ Grid (useful)                       │
+│ Plant ███████████████ 62 ▸ Loss                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`node golden frames sequence-diagram node — participant lifelines and ordered messages 1`] = `
+"┌─sequence-diagram─────────────────────────────────────────┐
+│ Client  │  API  │  DB                                    │
+│ ────────────────────────────────────────                 │
+│  1. Client ──▸ API: POST /login                          │
+│  2. API ╌╌▸ DB: SELECT user                              │
+│  3. DB ◂╌╌ API: row                                      │
+│  4. API ◂╌╌ Client: 200 OK                               │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a diagram degrades to its mechanical text outline 1`] = `
+"┌─diagram (text outline)───────────────────────────────────┐
+│ A -> B [highlighted] (rel)                               │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a tree degrades to its mechanical text outline 1`] = `
+"┌─tree (text outline)──────────────────────────────────────┐
+│ root                                                     │
+│   a [highlighted]                                        │
+│   b                                                      │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a state-diagram degrades to its mechanical text outline 1`] = `
+"┌─state-diagram (text outline)─────────────────────────────┐
+│ ● -> A                                                   │
+│ A -> B [active] : go                                     │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a causal-loop degrades to its mechanical text outline 1`] = `
+"┌─causal-loop (text outline)───────────────────────────────┐
+│ A --+--> B {R1}                                          │
+│ B --−--> A {R1}                                          │
+│ loop R1 [R]                                              │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a flow degrades to its mechanical text outline 1`] = `
+"┌─flow (text outline)──────────────────────────────────────┐
+│ A =[5]=> B (x)                                           │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`degradation golden frames a sequence-diagram degrades to its mechanical text outline 1`] = `
+"┌─sequence-diagram (text outline)──────────────────────────┐
+│ A -> B: call                                             │
+│ B -->> A: reply                                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;

@@ -854,4 +854,20 @@ describe("conceptGraph + listMisconceptions power the open learner-model screen 
     expect(reg.conceptGraph("ghost")).toEqual([]);
     expect(reg.listMisconceptions("ghost")).toEqual([]);
   });
+
+  test("mintMisconception slugs the agent's label and reports created (bug H4)", () => {
+    const { reg } = setup();
+    // A typed prose label normalizes to a stable tag (spaces/punctuation → one separator), never stored raw.
+    const first = reg.mintMisconception("trk", "Borrow vs Move!", "conflated", "sess", false);
+    expect(first).toEqual({ track: "trk", tag: "borrow_vs_move", created: true });
+    // A re-mint of the same idea resolves to the same tag and is idempotent (created:false).
+    const again = reg.mintMisconception("trk", "borrow   vs   move", "updated", "sess", false);
+    expect(again).toEqual({ track: "trk", tag: "borrow_vs_move", created: false });
+    // Exactly one tag exists in the vocabulary — the typo did not fork it.
+    expect(reg.listMisconceptions("trk").map((x) => x.label)).toEqual(["borrow_vs_move"]);
+    // An already-canonical tag (with dashes) is a fixed point — minted exactly as given.
+    expect(reg.mintMisconception("trk", "alias-vs-copy", "x", "sess", false).tag).toBe(
+      "alias-vs-copy",
+    );
+  });
 });

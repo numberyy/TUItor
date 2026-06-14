@@ -1,23 +1,33 @@
 import {
+  AnimationTransportProps as AnimationTransportBody,
   AttemptContext,
   CodeActivity,
+  ExecutionStepperProps as ExecutionStepperBody,
   HintLadder,
   Item,
+  ManipulableParamProps as ManipulableParamBody,
   type MountArtifact,
+  OverviewMapProps as OverviewMapBody,
   type Placement,
   RunResult,
+  Scene,
   WorkedExampleProps as WorkedExampleBody,
 } from "@tuitor/schemas";
 import { z } from "zod";
 import type { PrefabDef } from "./prefab";
+import { animationTransportPrefab } from "./prefabs/animation-transport";
 import { editorPrefab } from "./prefabs/editor";
+import { executionStepperPrefab } from "./prefabs/execution-stepper";
 import { exitTicketPrefab } from "./prefabs/exitticket";
 import { explainBackPrefab } from "./prefabs/explainback";
 import { flashcardPrefab } from "./prefabs/flashcard";
+import { manipulableParamPrefab } from "./prefabs/manipulable-param";
 import { markdownPrefab } from "./prefabs/markdown";
 import { outputPrefab } from "./prefabs/output";
+import { overviewMapPrefab } from "./prefabs/overview-map";
 import { quizPrefab } from "./prefabs/quiz";
 import { ratifyPrefab } from "./prefabs/ratify";
+import { scenePrefab } from "./prefabs/scene-prefab";
 import { statusBarPrefab } from "./prefabs/statusbar";
 import { workedExamplePrefab } from "./prefabs/worked-example";
 import type { Shell } from "./shell";
@@ -90,6 +100,11 @@ const OutputProps = z.object({
   language: z.enum(["js", "ts"]),
   result: RunResult,
 });
+// The Scene prefab's props = a single Scene (adaptive-canvas R1: a data visual mounted as a
+// first-class prefab). Reuses the schema package's Scene so the validation and the interpreter's
+// types cannot drift; invalid props degrade to a Floor like every other prefab, and a Scene that
+// validates but throws mid-render still lands on the interpreter's text outline (mountScene's T2).
+const SceneProps = z.object({ scene: Scene });
 const ExplainBackProps = z.object({
   verdictId: z.number().int(),
   prompt: z.string(),
@@ -105,6 +120,16 @@ const ExplainBackProps = z.object({
 const WorkedExampleProps = z
   .object({ ...AttemptFields, ...WorkedExampleBody.shape })
   .transform(({ version: _version, ...rest }) => rest);
+
+// The slice-R3 canvas prefabs. Each props schema IS the schema package's prop body (version +
+// structure owned there), so the wire validation and the prefab's TS types cannot drift — the prefab
+// prop type carries the `version` round-trip guard, unlike worked-example which strips it. Invalid
+// props degrade to a Floor like every other prefab; a valid prop whose render throws still lands on
+// the prefab's own markdown outline (the degradation ladder always lands).
+const ExecutionStepperProps = ExecutionStepperBody;
+const AnimationTransportProps = AnimationTransportBody;
+const ManipulableParamProps = ManipulableParamBody;
+const OverviewMapProps = OverviewMapBody;
 
 // One registry entry: the prefab def plus the props schema the wire record is validated against.
 // Bundled as `unknown` props because the union of prefab prop types is heterogeneous; `resolve`
@@ -130,12 +155,28 @@ const REGISTRY: Record<string, Entry<unknown>> = {
   statusbar: entry(statusBarPrefab, StatusBarProps) as Entry<unknown>,
   exitticket: entry(exitTicketPrefab, ExitTicketProps, true) as Entry<unknown>,
   output: entry(outputPrefab, OutputProps) as Entry<unknown>,
+  // A canvas visual (chart/heatmap/timeline/comparison-table/any scene node) mounted as a
+  // first-class prefab. Display-only — the learner does not type into it (a stepped/gated visual is
+  // the animation transport's job), so it is not a Tab focus target.
+  scene: entry(scenePrefab, SceneProps) as Entry<unknown>,
   hint: entry(markdownPrefab, MarkdownProps) as Entry<unknown>,
   "explain-back": entry(explainBackPrefab, ExplainBackProps, true) as Entry<unknown>,
   // INTERACTIVE but an ENCODING event, not an assessment (audit P0-2): the learner walks/predicts; the
   // daemon records the mount as encoding so a later quiz on the same Concept clears the encode-before-test
   // gate (audit P0-1). It is the Tab target like any interactive prefab so a keyboard learner can drive it.
   "worked-example": entry(workedExamplePrefab, WorkedExampleProps, true) as Entry<unknown>,
+  // Slice-R3 canvas prefabs. The stepper, the transport, and the manipulable take keyboard input
+  // (step/predict, play/scrub, slider nudges), so they are Tab focus targets. The overview map is the
+  // pinned persistent surface — display-only, re-mounted on each refresh like the status bar, never a
+  // Tab target (a learner reads it; the agent moves its marker by re-mounting with new props).
+  "execution-stepper": entry(executionStepperPrefab, ExecutionStepperProps, true) as Entry<unknown>,
+  "animation-transport": entry(
+    animationTransportPrefab,
+    AnimationTransportProps,
+    true,
+  ) as Entry<unknown>,
+  "manipulable-param": entry(manipulableParamPrefab, ManipulableParamProps, true) as Entry<unknown>,
+  "overview-map": entry(overviewMapPrefab, OverviewMapProps) as Entry<unknown>,
 };
 
 export const PREFAB_NAMES = Object.keys(REGISTRY);

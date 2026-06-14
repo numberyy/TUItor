@@ -10,7 +10,12 @@ import {
   SessionManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { Digest, DispatchResponse } from "@tuitor/schemas";
+import {
+  type Digest,
+  type DispatchResponse,
+  TOOL_HISTORY_VERSION,
+  type ToolHistoryEntry,
+} from "@tuitor/schemas";
 import { codexAuthStorage } from "./codex-auth";
 import type { ProviderModelConfig } from "./config";
 import {
@@ -689,6 +694,12 @@ export async function createPiAgent(deps: PiAgentDeps): Promise<PiAgent> {
     emit: async (move) => {
       const response = await emitters.move(move.call, wake.now);
       if (move.call.method === "mount" && response.result.outcome === "ok") wake.mounted = true;
+      // Record this move + outcome into the append-only conversation (bug H1): every tutoring tool
+      // call flows through here, so this is the one place the agent's own moves become durable
+      // context the NEXT wake reads — it stops re-bootstrapping because it sees "placeTrack → ok",
+      // "proposeSyllabus → ok", "here is the plan", instead of a blank slate. A COMPACT entry on the
+      // append region, never the frozen prefix (ADR-0011): the cached prefix stays byte-identical.
+      conversation.push({ kind: "tool", entry: toolHistoryOf(move.call, response) });
       return response;
     },
     ...(emitters.usage ? { onUsage: (usage) => emitters.usage?.(usage, wake.now) } : {}),
@@ -717,6 +728,75 @@ export function ensureContextFits(deps: PiSessionDeps, conversation: Conversatio
     conversation.splice(0, conversation.length, ...compact(conversation));
     assertContextFits(deps);
   }
+}
+
+// The salient-argument fingerprint of a tutoring move (bug H1): the ONE id that distinguishes a
+// repeat call from a fresh one, so the agent reads "placeTrack (Rust)" / "upsertConcept (closures)"
+// and stops re-issuing the same move. Pulled mechanically from the well-known key per method —
+// compact by design (never the whole params blob, which would balloon the append region and bust
+// the cache budget). Undefined when nothing salient is present, so the rendered line stays terse.
+function argsDigestOf(call: DispatchMove["call"]): string | undefined {
+  const p = call.params as Record<string, unknown>;
+  const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+  // The Syllabus/curriculum moves are about a list of Concepts; surface its size + head so a
+  // re-propose reads differently from the first propose (the H1 churn was 7 re-proposes a turn).
+  const concepts = p.concepts ?? p.approved;
+  if (Array.isArray(concepts)) {
+    const head = concepts.filter((c): c is string => typeof c === "string");
+    return `${head.length} concepts${head.length > 0 ? `: ${head.slice(0, 3).join(", ")}` : ""}`;
+  }
+  return (
+    str(p.subject) ??
+    str(p.id) ??
+    str(p.concept) ??
+    str(p.label) ??
+    str(p.item) ??
+    str(p.handle) ??
+    str(p.track) ??
+    (typeof p.proposal === "object" && p.proposal !== null
+      ? str((p.proposal as { id?: unknown }).id)
+      : undefined)
+  );
+}
+
+// Derive the COMPACT tool-history entry the assembler appends to the conversation (bug H1). The
+// summary is mechanical and deterministic (no model, no clock): an ok carries the move's salient id
+// (or "done"), a refusal carries the refusal REASON verbatim (that is exactly what tells the agent
+// to do something else — mint the misconception, upsert the missing Concept — instead of retrying
+// blind), and an error carries the error message. Never the full result blob: a compact record the
+// agent reconstructs its position from, the way it reconstructs mastery from snapshot + deltas.
+export function toolHistoryOf(
+  call: DispatchMove["call"],
+  response: DispatchResponse,
+): ToolHistoryEntry {
+  const argsDigest = argsDigestOf(call);
+  const base = {
+    version: TOOL_HISTORY_VERSION as typeof TOOL_HISTORY_VERSION,
+    method: call.method,
+  };
+  const r = response.result;
+  if (r.outcome === "refusal") {
+    return {
+      ...base,
+      outcome: "refusal",
+      summary: r.refusal.reason,
+      ...(argsDigest ? { argsDigest } : {}),
+    };
+  }
+  if (r.outcome === "error") {
+    return {
+      ...base,
+      outcome: "error",
+      summary: r.error.message,
+      ...(argsDigest ? { argsDigest } : {}),
+    };
+  }
+  return {
+    ...base,
+    outcome: "ok",
+    summary: argsDigest ?? "done",
+    ...(argsDigest ? { argsDigest } : {}),
+  };
 }
 
 // Append the tutor's assistant turn to the append-only conversation so the fold and the next

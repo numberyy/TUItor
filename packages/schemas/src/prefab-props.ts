@@ -1,0 +1,218 @@
+import { z } from "zod";
+import { Scene, ScenePatch } from "./scene";
+
+// New canvas-prefab props (adaptive-canvas scope §4). The interactive-shell prefabs the taxonomy
+// needs beyond the v0.1 assessment widgets and the worked-example: an execution stepper, a
+// learner-paced animation transport, a manipulable parameter (slider) bound to a live redraw, and a
+// persistent overview/map. Each follows the worked-example convention exactly — a `version` literal,
+// a renderer-shared props schema (so the wire validation and the prefab's TS types cannot drift),
+// and a `restore` block for warm resume (ADR-0013). No geometry ever crosses the seam: the agent
+// describes intent + structure, the interpreter owns the pixels and the timing. Versioned/additive:
+// a new field never bumps the literal (every prior props value still parses), an unknown variant
+// still fails parse.
+
+// --- Execution stepper (§4: code + stack/heap/vars + current line + step fwd/back) -------------
+// The highest-value coding prefab: the learner pages through an execution trace, frame by frame,
+// watching the machine state mutate against the highlighted current line. The agent authors the
+// FRAMES (a deterministic trace it has already computed — no live interpreter in the render loop,
+// the agent-out-of-render-loop invariant); the renderer renders + pages them. Engagement is the
+// point (§3d): a frame may `predict` to gate its reveal behind a learner prediction, exactly like a
+// worked-example step.
+
+export const EXECUTION_STEPPER_VERSION = 1;
+
+// One stack frame at a moment of execution: the function and the locals visible in it. `vars` is an
+// ordered list (name → display value) so the render order is stable and the agent owns the value's
+// string form (the trace is already computed; the renderer never evaluates anything).
+export const StepperVar = z.object({ name: z.string(), value: z.string() }).strict();
+export type StepperVar = z.infer<typeof StepperVar>;
+
+export const StepperStackFrame = z
+  .object({
+    func: z.string(),
+    vars: z.array(StepperVar),
+  })
+  .strict();
+export type StepperStackFrame = z.infer<typeof StepperStackFrame>;
+
+// One heap object at a moment of execution: an id (the reference the stack vars point at by value
+// string), a kind label (e.g. "Array", "Node"), and its fields. The agent owns identity + shape; no
+// addresses, no layout.
+export const StepperHeapObject = z
+  .object({
+    id: z.string(),
+    kind: z.string().optional(),
+    fields: z.array(StepperVar),
+  })
+  .strict();
+export type StepperHeapObject = z.infer<typeof StepperHeapObject>;
+
+// One execution frame the learner pages to: the call stack (innermost last), the live heap, the
+// 1-based current source line, and an optional note/output for this step. `predict`, when present,
+// gates the reveal of this frame behind a learner prediction (study-then-predict, the engagement
+// precondition §3d) exactly as WorkedExampleStep does.
+export const ExecutionFrame = z
+  .object({
+    currentLine: z.number().int().positive(),
+    stack: z.array(StepperStackFrame),
+    heap: z.array(StepperHeapObject).optional(),
+    note: z.string().optional(),
+    output: z.string().optional(),
+    predict: z.object({ predictPrompt: z.string() }).strict().optional(),
+  })
+  .strict();
+export type ExecutionFrame = z.infer<typeof ExecutionFrame>;
+
+export const ExecutionStepperProps = z
+  .object({
+    version: z.literal(EXECUTION_STEPPER_VERSION),
+    source: z.string(),
+    language: z.string(),
+    frames: z.array(ExecutionFrame).min(1),
+    // Warm-resume restore (ADR-0013): the frame index the learner had paged to (-1 = before any
+    // frame, the base, mirroring the Scene/worked-example base-step convention) and any in-progress
+    // prediction text. Absent on a fresh mount.
+    restore: z
+      .object({
+        frame: z.number().int().min(-1).optional(),
+        prediction: z.string().optional(),
+      })
+      .optional(),
+  })
+  .strict();
+export type ExecutionStepperProps = z.infer<typeof ExecutionStepperProps>;
+
+// --- Animation transport (§4: play/pause/scrub/step over any scene via useTimeline + diff/patch) -
+// A learner-paced wrapper over a Scene's steps: the transport renders the wrapped Scene and gives
+// the learner play/pause/step/scrub controls over its authored steps (the same Scene.steps the
+// gated walkthrough already uses), folded by the interpreter via the existing sceneAtStep applier.
+// `autoplayMs`, when present, is the per-step dwell for an auto-advance the learner can pause — never
+// faster than comprehension (§3f: segmentation defeats the transient-information effect), and a gate
+// step always halts autoplay (the renderer must stop at a gate; the engagement precondition wins).
+
+export const ANIMATION_TRANSPORT_VERSION = 1;
+
+export const AnimationTransportProps = z
+  .object({
+    version: z.literal(ANIMATION_TRANSPORT_VERSION),
+    // The wrapped Scene (with its steps). The transport pages the learner through Scene.steps; the
+    // interpreter folds each step with sceneAtStep — no separate frame format, the Scene IS the data.
+    scene: Scene,
+    // Optional auto-advance dwell per step in ms. Absent = step-only (the learner pages manually).
+    // The renderer must let the learner pause and must halt at any gate step regardless of this.
+    autoplayMs: z.number().int().positive().optional(),
+    // Whether the learner may scrub backward/forward freely (default true at the renderer). A scene
+    // whose steps cross a gate disallows scrubbing PAST an unattempted gate — enforced renderer-side
+    // off the Scene's gate steps, not by this flag (the flag is only the learner-control affordance).
+    scrubbable: z.boolean().optional(),
+    restore: z
+      .object({
+        step: z.number().int().min(-1).optional(),
+        playing: z.boolean().optional(),
+      })
+      .optional(),
+  })
+  .strict();
+export type AnimationTransportProps = z.infer<typeof AnimationTransportProps>;
+
+// --- Manipulable parameter / slider (§4: the PhET/Ciechanowski "drag and watch") ----------------
+// One or more numeric parameters the learner drags, each redrawing a bound Scene. The agent supplies
+// the parameter ranges AND a base Scene; for each combination of parameter values it can author a
+// ScenePatch that redraws the Scene for that value (the bound redraw). Because the agent is out of
+// the render loop, the redraw cannot call back to the model: the patches are AUTHORED UP FRONT, keyed
+// by a discrete value on each parameter's range (continuous redraw is a later renderer upgrade; v1 is
+// discrete stops). A parameter with no matching patch leaves the Scene at its base — never a crash.
+
+export const MANIPULABLE_PARAM_VERSION = 1;
+
+// One adjustable parameter: a labeled range with a step. `value` is the initial position. The
+// renderer clamps to [min,max] and snaps to `step`; the agent never sends a position out of range.
+export const Manipulable = z
+  .object({
+    id: z.string(),
+    label: z.string(),
+    min: z.number(),
+    max: z.number(),
+    step: z.number().positive(),
+    value: z.number(),
+    unit: z.string().optional(),
+  })
+  .strict();
+export type Manipulable = z.infer<typeof Manipulable>;
+
+// A pre-authored redraw: when the named parameter reaches `at`, apply `patch` to the base Scene. The
+// renderer picks the binding whose `at` matches the snapped value; multiple parameters compose by
+// applying each matching binding's patch in array order (deterministic).
+export const ParamBinding = z
+  .object({
+    param: z.string(),
+    at: z.number(),
+    patch: ScenePatch,
+  })
+  .strict();
+export type ParamBinding = z.infer<typeof ParamBinding>;
+
+export const ManipulableParamProps = z
+  .object({
+    version: z.literal(MANIPULABLE_PARAM_VERSION),
+    scene: Scene,
+    params: z.array(Manipulable).min(1),
+    bindings: z.array(ParamBinding),
+    restore: z
+      .object({
+        // The learner's last parameter positions by id, re-seeded on re-mount.
+        values: z.array(z.object({ id: z.string(), value: z.number() }).strict()).optional(),
+      })
+      .optional(),
+  })
+  .strict();
+export type ManipulableParamProps = z.infer<typeof ManipulableParamProps>;
+
+// --- Persistent overview / map (§4: movable "you are here" + plan checklist) ---------------------
+// The persistent surface a long-running curriculum keeps pinned: a small node-link map of the
+// territory with a moving "you are here" marker, plus the plan checklist (the Syllabus rendered as
+// progress). This is the curriculum's spine made visible (§3b) — the agent updates `youAreHere` and
+// the checklist statuses as it progresses the Syllabus, via patch, so the marker moves without a
+// re-mount. The map nodes reuse the diagram vocabulary (id + label + state); the checklist mirrors
+// the SyllabusStatus the daemon already owns — re-declared as a literal union here so this module
+// does not depend on the syllabus request schema (additive, same three states).
+
+export const OVERVIEW_MAP_VERSION = 1;
+
+export const MapNode = z
+  .object({
+    id: z.string(),
+    label: z.string(),
+    state: z.enum(["normal", "highlight", "dim"]).optional(),
+  })
+  .strict();
+export type MapNode = z.infer<typeof MapNode>;
+
+export const MapEdge = z.object({ from: z.string(), to: z.string() }).strict();
+export type MapEdge = z.infer<typeof MapEdge>;
+
+// One checklist row: a Concept in the plan and its progress. The status vocabulary matches
+// SyllabusStatus exactly (untouched/in_progress/done) — the same three the daemon's Syllabus uses.
+export const PlanItem = z
+  .object({
+    concept: z.string(),
+    label: z.string(),
+    status: z.enum(["untouched", "in_progress", "done"]),
+  })
+  .strict();
+export type PlanItem = z.infer<typeof PlanItem>;
+
+export const OverviewMapProps = z
+  .object({
+    version: z.literal(OVERVIEW_MAP_VERSION),
+    title: z.string().optional(),
+    nodes: z.array(MapNode),
+    edges: z.array(MapEdge),
+    // The id of the node the learner is currently at — the moving marker. Optional (no marker before
+    // the first lesson). The agent patches THIS as it progresses, so the marker moves without re-mount.
+    youAreHere: z.string().optional(),
+    // The plan checklist (the Syllabus as progress). Optional so a bare map with no plan is valid.
+    plan: z.array(PlanItem).optional(),
+  })
+  .strict();
+export type OverviewMapProps = z.infer<typeof OverviewMapProps>;

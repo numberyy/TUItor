@@ -56,16 +56,34 @@ export {
   type PluginHostOptions,
 } from "./plugin-host";
 export { type PrefabDef, type PrefabMount, prefabManifest } from "./prefab";
+export {
+  type AnimationTransportProps,
+  animationTransportPrefab,
+  transportMarkdown,
+} from "./prefabs/animation-transport";
 export { type ComponentReviewProps, componentReviewPrefab } from "./prefabs/component-review";
 export { type EditorProps, editorPrefab } from "./prefabs/editor";
+export {
+  type ExecutionStepperProps,
+  executionStepperPrefab,
+  stepperMarkdown,
+} from "./prefabs/execution-stepper";
 export { type ExitTicketProps, exitTicketPrefab } from "./prefabs/exitticket";
 export { type ExplainBackProps, explainBackPrefab } from "./prefabs/explainback";
 export { type FlashcardProps, flashcardPrefab } from "./prefabs/flashcard";
 export { hintAffordance } from "./prefabs/hint";
+export {
+  foldBindings,
+  type ManipulableParamProps,
+  manipulableMarkdown,
+  manipulableParamPrefab,
+} from "./prefabs/manipulable-param";
 export { type MarkdownProps, markdownPrefab } from "./prefabs/markdown";
 export { type OutputProps, outputPrefab } from "./prefabs/output";
+export { mapMarkdown, type OverviewMapProps, overviewMapPrefab } from "./prefabs/overview-map";
 export { type QuizProps, quizPrefab } from "./prefabs/quiz";
 export { type RatifyProps, ratifyPrefab } from "./prefabs/ratify";
+export { type ScenePrefabProps, scenePrefab } from "./prefabs/scene-prefab";
 export { type MasteryEntry, type StatusBarProps, statusBarPrefab } from "./prefabs/statusbar";
 export {
   AsciicastWriter,

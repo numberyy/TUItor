@@ -166,6 +166,226 @@ describe("node golden frames", () => {
     };
     expect(await frameOf(s, 60)).toMatchSnapshot();
   });
+
+  test("heatmap node — truecolor density grid with row/col labels", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "heatmap",
+        id: "h",
+        rowLabels: ["x", "y", "z"],
+        colLabels: ["jan", "feb", "mar"],
+        values: [
+          [0, 3, 6],
+          [2, 5, 8],
+          [9, 1, 4],
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  test("timeline node — lanes with playhead and event labels", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "timeline",
+        id: "tl",
+        lanes: [
+          { id: "events", label: "Events" },
+          { id: "trends", label: "Trends" },
+        ],
+        events: [
+          { lane: "events", at: 1914, label: "WWI", state: "highlight" },
+          { lane: "events", at: 1939, label: "WWII" },
+          { lane: "trends", at: 1900, end: 1945, label: "industrial" },
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  test("comparison-table node — criteria rows, subject columns, emphasis", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "comparison-table",
+        id: "ct",
+        subjects: ["Array", "LinkedList"],
+        criteria: ["index", "insert head"],
+        cells: [
+          [{ text: "O(1)", emphasis: "strong" }, { text: "O(n)" }],
+          [{ text: "O(n)" }, { text: "O(1)", emphasis: "strong" }],
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  // ── slice R2: diagram family ─────────────────────────────────────────────────────────────
+  test("diagram node — layered node-link with highlight and edge labels", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "diagram",
+        id: "d",
+        layout: "layered",
+        nodes: [
+          { id: "req", label: "Request" },
+          { id: "router", label: "Router", state: "highlight" },
+          { id: "handler", label: "Handler" },
+          { id: "db", label: "DB", state: "dim" },
+        ],
+        edges: [
+          { from: "req", to: "router", label: "GET /x" },
+          { from: "router", to: "handler" },
+          { from: "handler", to: "db", label: "query", state: "highlight" },
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  test("diagram node — force layout degrades to deterministic adjacency listing", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "diagram",
+        id: "d",
+        layout: "force",
+        nodes: [
+          { id: "a", label: "Alpha", state: "highlight" },
+          { id: "b", label: "Beta" },
+          { id: "c", label: "Gamma" },
+        ],
+        edges: [
+          { from: "a", to: "b", label: "rel" },
+          { from: "a", to: "c" },
+          { from: "b", to: "c" },
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  test("tree node — ASCII tree with box-drawing branches and highlight", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "tree",
+        id: "tr",
+        root: {
+          id: "src",
+          label: "src/",
+          children: [
+            {
+              id: "scene",
+              label: "scene.ts",
+              state: "highlight",
+              children: [
+                { id: "render", label: "renderNode()" },
+                { id: "fold", label: "sceneAtStep()", state: "dim" },
+              ],
+            },
+            { id: "theme", label: "theme.ts" },
+          ],
+        },
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  test("state-diagram node — initial entry, active state, labeled transitions", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "state-diagram",
+        id: "sd",
+        initial: "idle",
+        states: [
+          { id: "idle", label: "Idle" },
+          { id: "running", label: "Running", state: "highlight" },
+          { id: "done", label: "Done" },
+        ],
+        transitions: [
+          { from: "idle", to: "running", label: "start" },
+          { from: "running", to: "done", label: "finish", state: "highlight" },
+          { from: "running", to: "idle", label: "cancel" },
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  test("causal-loop node — signed edges and R/B loop badges", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "causal-loop",
+        id: "cl",
+        nodes: [
+          { id: "births", label: "Births" },
+          { id: "pop", label: "Population" },
+          { id: "deaths", label: "Deaths" },
+        ],
+        edges: [
+          { from: "pop", to: "births", polarity: "positive", loop: "R1" },
+          { from: "births", to: "pop", polarity: "positive", loop: "R1" },
+          { from: "pop", to: "deaths", polarity: "positive", loop: "B1" },
+          { from: "deaths", to: "pop", polarity: "negative", loop: "B1", label: "drain" },
+        ],
+        loops: [
+          { id: "R1", kind: "reinforcing", label: "growth" },
+          { id: "B1", kind: "balancing", label: "death control" },
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  test("flow node — width-proportional Sankey bands", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "flow",
+        id: "fl",
+        nodes: [
+          { id: "src", label: "Coal" },
+          { id: "plant", label: "Plant" },
+          { id: "grid", label: "Grid" },
+          { id: "loss", label: "Loss" },
+        ],
+        links: [
+          { from: "src", to: "plant", value: 100 },
+          { from: "plant", to: "grid", value: 38, label: "useful", state: "highlight" },
+          { from: "plant", to: "loss", value: 62 },
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
+
+  test("sequence-diagram node — participant lifelines and ordered messages", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "sequence-diagram",
+        id: "sq",
+        participants: [
+          { id: "client", label: "Client" },
+          { id: "api", label: "API" },
+          { id: "db", label: "DB" },
+        ],
+        messages: [
+          { from: "client", to: "api", label: "POST /login", kind: "sync" },
+          { from: "api", to: "db", label: "SELECT user", kind: "async", state: "highlight" },
+          { from: "db", to: "api", label: "row", kind: "return" },
+          { from: "api", to: "client", label: "200 OK", kind: "return" },
+        ],
+      },
+    };
+    expect(await frameOf(s, 60)).toMatchSnapshot();
+  });
 });
 
 describe("step navigation frames (base -> next -> prev)", () => {
@@ -260,6 +480,162 @@ describe("degradation golden frames", () => {
     };
     expect(await frameOfFloor(s, 60)).toMatchSnapshot();
   });
+
+  test("a heatmap degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "heatmap",
+        id: "h",
+        rowLabels: ["x", "y"],
+        colLabels: ["a", "b"],
+        values: [
+          [1, 2],
+          [3, 4],
+        ],
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
+
+  test("a timeline degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "timeline",
+        id: "tl",
+        lanes: [{ id: "e", label: "Events" }],
+        events: [
+          { lane: "e", at: 2, label: "second" },
+          { lane: "e", at: 1, label: "first" },
+        ],
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
+
+  test("a comparison-table degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "comparison-table",
+        id: "ct",
+        subjects: ["A", "B"],
+        criteria: ["speed"],
+        cells: [[{ text: "fast" }, { text: "slow" }]],
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
+
+  // ── slice R2: diagram family degradation (the ladder always lands) ───────────────────────
+  test("a diagram degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "diagram",
+        id: "d",
+        layout: "layered",
+        nodes: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B", state: "highlight" },
+        ],
+        edges: [{ from: "a", to: "b", label: "rel" }],
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
+
+  test("a tree degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "tree",
+        id: "tr",
+        root: {
+          id: "r",
+          label: "root",
+          children: [
+            { id: "a", label: "a", state: "highlight" },
+            { id: "b", label: "b" },
+          ],
+        },
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
+
+  test("a state-diagram degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "state-diagram",
+        id: "sd",
+        initial: "a",
+        states: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B", state: "highlight" },
+        ],
+        transitions: [{ from: "a", to: "b", label: "go" }],
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
+
+  test("a causal-loop degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "causal-loop",
+        id: "cl",
+        nodes: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ],
+        edges: [
+          { from: "a", to: "b", polarity: "positive", loop: "R1" },
+          { from: "b", to: "a", polarity: "negative", loop: "R1" },
+        ],
+        loops: [{ id: "R1", kind: "reinforcing" }],
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
+
+  test("a flow degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "flow",
+        id: "fl",
+        nodes: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ],
+        links: [{ from: "a", to: "b", value: 5, label: "x" }],
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
+
+  test("a sequence-diagram degrades to its mechanical text outline", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "sequence-diagram",
+        id: "sq",
+        participants: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ],
+        messages: [
+          { from: "a", to: "b", label: "call", kind: "sync" },
+          { from: "b", to: "a", label: "reply", kind: "return" },
+        ],
+      },
+    };
+    expect(await frameOfFloor(s, 60)).toMatchSnapshot();
+  });
 });
 
 describe("renderer degradation (never crash mid-session)", () => {
@@ -273,8 +649,46 @@ describe("renderer degradation (never crash mid-session)", () => {
         root: { type: "table", id: "tb", columns: [{ header: "h" }], rows: [] },
       },
       { version: 1, root: { type: "chart", id: "c", kind: "line", series: [] } },
+      { version: 1, root: { type: "heatmap", id: "h", values: [] } },
+      { version: 1, root: { type: "timeline", id: "tl", lanes: [], events: [] } },
+      {
+        version: 1,
+        root: { type: "comparison-table", id: "ct", subjects: [], criteria: [], cells: [] },
+      },
+      { version: 1, root: { type: "diagram", id: "d", layout: "force", nodes: [], edges: [] } },
+      { version: 1, root: { type: "tree", id: "tr", root: { id: "r", label: "" } } },
+      {
+        version: 1,
+        root: { type: "state-diagram", id: "sd", states: [], transitions: [] },
+      },
+      { version: 1, root: { type: "causal-loop", id: "cl", nodes: [], edges: [] } },
+      { version: 1, root: { type: "flow", id: "fl", nodes: [], links: [] } },
+      {
+        version: 1,
+        root: { type: "sequence-diagram", id: "sq", participants: [], messages: [] },
+      },
     ];
     for (const s of cases) expect(typeof (await frameOf(s, 40))).toBe("string");
+  });
+
+  test("a diagram with a cycle renders without looping forever", async () => {
+    const s: Scene = {
+      version: 1,
+      root: {
+        type: "diagram",
+        id: "d",
+        layout: "layered",
+        nodes: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ],
+        edges: [
+          { from: "a", to: "b" },
+          { from: "b", to: "a" },
+        ],
+      },
+    };
+    expect(typeof (await frameOf(s, 40))).toBe("string");
   });
 
   test("a graph with a cycle renders without looping forever", async () => {

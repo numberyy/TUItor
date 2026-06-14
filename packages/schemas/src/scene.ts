@@ -129,12 +129,266 @@ export const ChartNode = z
   .strict();
 export type ChartNode = z.infer<typeof ChartNode>;
 
+// --- v2 catalog additions (adaptive-canvas scope §4): the knowledge→visual taxonomy's missing
+// shapes. Each is deterministic (structure + per-element state only, never geometry), `.strict()`
+// so a stray x/y/width is refused, and has a mechanical text-outline rule in `nodeOutline` (the T2
+// degradation rung). Appended to the discriminated union — an unknown `type` still fails parse.
+// The existing `graph` node stays the general tree/dag node-link primitive; these add the richer,
+// purpose-shaped diagrams the agent reaches for by the *question* it is answering.
+
+// diagram node: a general node-link diagram laid out by the interpreter (`force` = spring layout,
+// `layered` = Sugiyama-style ranks). Where `graph` is tree/dag, this is the free relational/network
+// shape (concept maps, dependency graphs). Reuses GraphVertex/GraphEdge — same no-geometry contract.
+export const DiagramNode = z
+  .object({
+    type: z.literal("diagram"),
+    id: z.string(),
+    layout: z.enum(["force", "layered"]),
+    nodes: z.array(GraphVertex),
+    edges: z.array(GraphEdge),
+  })
+  .strict();
+export type DiagramNode = z.infer<typeof DiagramNode>;
+
+// tree node: an explicit parent→children hierarchy (the interpreter draws the ASCII tree). Distinct
+// from `graph` layout:"tree" in that the structure is nested by construction, not edge-inferred, so
+// file trees / syntax trees / org charts are expressed directly. Recursive children are lazy; the
+// node stays discriminable for the union. `state` flags emphasis like every drawing node.
+export type TreeNodeItem = {
+  id: string;
+  label: string;
+  state?: NodeState;
+  children?: TreeNodeItem[];
+};
+
+export const TreeNodeItem: z.ZodType<TreeNodeItem> = z.lazy(() =>
+  z
+    .object({
+      id: z.string(),
+      label: z.string(),
+      state: NodeState.optional(),
+      children: z.array(TreeNodeItem).optional(),
+    })
+    .strict(),
+);
+
+export const TreeNode = z
+  .object({
+    type: z.literal("tree"),
+    id: z.string(),
+    root: TreeNodeItem,
+  })
+  .strict();
+export type TreeNode = z.infer<typeof TreeNode>;
+
+// state-diagram node: a finite-state machine. `states` are the nodes (one may be `state:"highlight"`
+// to mark the active state — the highlightable active node §4 names); `transitions` are labeled,
+// directed edges (the triggering event/condition is the label). The interpreter lays it out; the
+// agent supplies no geometry. `initial` names the start state by id (optional — drawn as an entry mark).
+export const StateNode = z
+  .object({ id: z.string(), label: z.string(), state: NodeState.optional() })
+  .strict();
+export type StateNode = z.infer<typeof StateNode>;
+
+export const StateTransition = z
+  .object({
+    from: z.string(),
+    to: z.string(),
+    label: z.string().optional(),
+    state: NodeState.optional(),
+  })
+  .strict();
+export type StateTransition = z.infer<typeof StateTransition>;
+
+export const StateDiagramNode = z
+  .object({
+    type: z.literal("state-diagram"),
+    id: z.string(),
+    initial: z.string().optional(),
+    states: z.array(StateNode),
+    transitions: z.array(StateTransition),
+  })
+  .strict();
+export type StateDiagramNode = z.infer<typeof StateDiagramNode>;
+
+// causal-loop node (systems thinking): nodes are variables, edges carry a polarity (`+` same-
+// direction, `−` opposite-direction) and optionally a loop id, and `loops` label each feedback loop
+// as Reinforcing (R) or Balancing (B). The agent describes the causal structure; the interpreter
+// draws the signed arrows and loop badges. No geometry.
+export const CausalEdge = z
+  .object({
+    from: z.string(),
+    to: z.string(),
+    // The link polarity: same-direction (+) or opposite-direction (−) influence. A required field —
+    // an unsigned causal edge is meaningless in a causal-loop diagram, so it must be stated.
+    polarity: z.enum(["positive", "negative"]),
+    // Which feedback loop this edge belongs to (matches a CausalLoop id), optional for non-loop links.
+    loop: z.string().optional(),
+    label: z.string().optional(),
+    state: NodeState.optional(),
+  })
+  .strict();
+export type CausalEdge = z.infer<typeof CausalEdge>;
+
+export const CausalLoop = z
+  .object({
+    id: z.string(),
+    // Reinforcing (R, runaway) or Balancing (B, goal-seeking) — the two feedback-loop kinds.
+    kind: z.enum(["reinforcing", "balancing"]),
+    label: z.string().optional(),
+  })
+  .strict();
+export type CausalLoop = z.infer<typeof CausalLoop>;
+
+export const CausalLoopNode = z
+  .object({
+    type: z.literal("causal-loop"),
+    id: z.string(),
+    nodes: z.array(GraphVertex),
+    edges: z.array(CausalEdge),
+    loops: z.array(CausalLoop).optional(),
+  })
+  .strict();
+export type CausalLoopNode = z.infer<typeof CausalLoopNode>;
+
+// flow node (flow / Sankey): width-proportional flows between nodes. Each link carries a `value`
+// (non-negative magnitude) the interpreter maps to band width; the agent supplies magnitudes, never
+// widths. Suits energy/material/traffic flow and proportional process diagrams.
+export const FlowLink = z
+  .object({
+    from: z.string(),
+    to: z.string(),
+    value: z.number().nonnegative(),
+    label: z.string().optional(),
+    state: NodeState.optional(),
+  })
+  .strict();
+export type FlowLink = z.infer<typeof FlowLink>;
+
+export const FlowNode = z
+  .object({
+    type: z.literal("flow"),
+    id: z.string(),
+    nodes: z.array(GraphVertex),
+    links: z.array(FlowLink),
+  })
+  .strict();
+export type FlowNode = z.infer<typeof FlowNode>;
+
+// sequence-diagram node (the codebase request-trace shape §3e): ordered messages between
+// participants (lifelines). `participants` are the columns, in order; `messages` are arrows in
+// temporal order, each `sync`/`async`/`return`. The interpreter draws the lifelines + arrows; the
+// agent supplies the ordered interaction, no geometry.
+export const SequenceParticipant = z.object({ id: z.string(), label: z.string() }).strict();
+export type SequenceParticipant = z.infer<typeof SequenceParticipant>;
+
+export const SequenceMessage = z
+  .object({
+    from: z.string(),
+    to: z.string(),
+    label: z.string(),
+    kind: z.enum(["sync", "async", "return"]).optional(),
+    state: NodeState.optional(),
+  })
+  .strict();
+export type SequenceMessage = z.infer<typeof SequenceMessage>;
+
+export const SequenceDiagramNode = z
+  .object({
+    type: z.literal("sequence-diagram"),
+    id: z.string(),
+    participants: z.array(SequenceParticipant),
+    messages: z.array(SequenceMessage),
+  })
+  .strict();
+export type SequenceDiagramNode = z.infer<typeof SequenceDiagramNode>;
+
+// timeline node: events placed in time across one or more lanes (the Events-vs-Trends lanes §3e).
+// Each event names its lane by id and carries an `at` ordinate (a unitless position the interpreter
+// scales — year, step, ms; the agent owns the scale's meaning, the interpreter owns the pixels) and
+// an optional `end` for spans/trends. The playhead/scrub is a renderer concern (animation-transport),
+// not in the data.
+export const TimelineLane = z.object({ id: z.string(), label: z.string() }).strict();
+export type TimelineLane = z.infer<typeof TimelineLane>;
+
+export const TimelineEvent = z
+  .object({
+    lane: z.string(),
+    at: z.number(),
+    end: z.number().optional(),
+    label: z.string(),
+    state: NodeState.optional(),
+  })
+  .strict();
+export type TimelineEvent = z.infer<typeof TimelineEvent>;
+
+export const TimelineNode = z
+  .object({
+    type: z.literal("timeline"),
+    id: z.string(),
+    lanes: z.array(TimelineLane),
+    events: z.array(TimelineEvent),
+  })
+  .strict();
+export type TimelineNode = z.infer<typeof TimelineNode>;
+
+// heatmap node: a dense matrix of values the interpreter renders as a truecolor grid (matrix/density
+// §3c). `values` is row-major; rows must be rectangular (the interpreter assumes a grid). Row/column
+// labels are optional. The agent supplies the numbers; the interpreter owns the color scale. No
+// geometry — the cell size is the renderer's.
+export const HeatmapNode = z
+  .object({
+    type: z.literal("heatmap"),
+    id: z.string(),
+    values: z.array(z.array(z.number())),
+    rowLabels: z.array(z.string()).optional(),
+    colLabels: z.array(z.string()).optional(),
+  })
+  .strict();
+export type HeatmapNode = z.infer<typeof HeatmapNode>;
+
+// comparison-table node: a table specialized for side-by-side comparison — the row dimensions down
+// the left, the things-compared across the top, and per-cell emphasis to mark winners/differences.
+// Distinct from the plain `table` node (free rows): here `criteria` are the row headers and `subjects`
+// the column headers, so the interpreter can align and (later) highlight the differing cells. The
+// cells grid is criteria-major: cells[i][j] is criterion i for subject j.
+export const ComparisonCell = z
+  .object({ text: z.string(), emphasis: z.enum(["strong", "dim", "code"]).optional() })
+  .strict();
+export type ComparisonCell = z.infer<typeof ComparisonCell>;
+
+export const ComparisonTableNode = z
+  .object({
+    type: z.literal("comparison-table"),
+    id: z.string(),
+    subjects: z.array(z.string()),
+    criteria: z.array(z.string()),
+    cells: z.array(z.array(ComparisonCell)),
+  })
+  .strict();
+export type ComparisonTableNode = z.infer<typeof ComparisonTableNode>;
+
 // box node: a flex container of child nodes. `children` recurses through the whole catalog
 // (a box may nest boxes), so only that field is lazy — the node itself stays a discriminable
 // object so it can sit in the `type` union below. `SceneNode` is declared above the schema so
 // the recursive type resolves; Zod's output is asserted to it. Direction/gap/border/title are
 // layout *intent* — the interpreter maps them onto Yoga; no geometry (x/y/width) ever appears.
-export type SceneNode = CodeNode | BoxNode | TextNode | GraphNode | TableNode | ChartNode;
+export type SceneNode =
+  | CodeNode
+  | BoxNode
+  | TextNode
+  | GraphNode
+  | TableNode
+  | ChartNode
+  | DiagramNode
+  | TreeNode
+  | StateDiagramNode
+  | CausalLoopNode
+  | FlowNode
+  | SequenceDiagramNode
+  | TimelineNode
+  | HeatmapNode
+  | ComparisonTableNode;
 
 export interface BoxNode {
   type: "box";
@@ -168,6 +422,15 @@ export const SceneNode = z.discriminatedUnion("type", [
   GraphNode,
   TableNode,
   ChartNode,
+  DiagramNode,
+  TreeNode,
+  StateDiagramNode,
+  CausalLoopNode,
+  FlowNode,
+  SequenceDiagramNode,
+  TimelineNode,
+  HeatmapNode,
+  ComparisonTableNode,
 ]) as unknown as z.ZodType<SceneNode>;
 
 // JSON-Patch (RFC 6902) operation against the scene tree. Scene updates are patches,
@@ -189,11 +452,18 @@ export type ScenePatch = z.infer<typeof ScenePatch>;
 // A Scene step: a named cumulative patch from the PREVIOUS step's state, optionally a `gate`
 // referencing an Item. Gate *enforcement* is the Registrar's (advancing past a gate requires
 // an attempt Signal); the schema only carries the reference. next/prev is renderer-local.
+// `reveal` (S2 engagement law, additive — SCENE_VERSION unchanged) marks a CONSEQUENTIAL reveal:
+// the step that uncovers the answer/outcome the learner should predict FIRST. The daemon's mount
+// precondition refuses a teaching scene whose `reveal` step is not guarded by a prior prediction
+// gate, so predict-then-reveal is ENFORCED, not hoped-for — a watched reveal (the weakest mode) is
+// not mountable as a lesson. Optional + default-false at the reader, so every prior Scene still
+// parses and ungated display scenes are unaffected.
 export const Step = z
   .object({
     name: z.string(),
     patch: ScenePatch,
     gate: z.object({ item: z.string() }).strict().optional(),
+    reveal: z.boolean().optional(),
   })
   .strict();
 export type Step = z.infer<typeof Step>;
@@ -495,6 +765,129 @@ function nodeOutline(node: SceneNode, depth: number): string {
           return `${pad}${name} [${node.kind}]: min ${min}, max ${max}, last ${last}`;
         })
         .join("\n");
+    }
+    case "diagram": {
+      const labelOf = new Map(node.nodes.map((n) => [n.id, n] as const));
+      const mark = (id: string): string => {
+        const v = labelOf.get(id);
+        if (!v) return id;
+        const tag = v.state === "highlight" ? " [highlighted]" : v.state === "dim" ? " [dim]" : "";
+        return `${v.label}${tag}`;
+      };
+      const rows = node.edges.map((e) => {
+        const via = e.label ? ` (${e.label})` : "";
+        const tag = e.state === "highlight" ? " [highlighted]" : e.state === "dim" ? " [dim]" : "";
+        return `${pad}${mark(e.from)} -> ${mark(e.to)}${via}${tag}`;
+      });
+      return rows.length > 0 ? rows.join("\n") : node.nodes.map((n) => pad + mark(n.id)).join("\n");
+    }
+    case "tree": {
+      const walk = (item: TreeNodeItem, depth: number): string[] => {
+        const tag =
+          item.state === "highlight" ? " [highlighted]" : item.state === "dim" ? " [dim]" : "";
+        const head = `${"  ".repeat(depth)}${item.label}${tag}`;
+        const kids = (item.children ?? []).flatMap((c) => walk(c, depth + 1));
+        return [head, ...kids];
+      };
+      return walk(node.root, depth).join("\n");
+    }
+    case "state-diagram": {
+      const labelOf = new Map(node.states.map((s) => [s.id, s] as const));
+      const mark = (id: string): string => {
+        const v = labelOf.get(id);
+        if (!v) return id;
+        const tag = v.state === "highlight" ? " [active]" : v.state === "dim" ? " [dim]" : "";
+        return `${v.label}${tag}`;
+      };
+      const lines: string[] = [];
+      if (node.initial) lines.push(`${pad}● -> ${mark(node.initial)}`);
+      for (const t of node.transitions) {
+        const via = t.label ? ` : ${t.label}` : "";
+        const tag = t.state === "highlight" ? " [highlighted]" : t.state === "dim" ? " [dim]" : "";
+        lines.push(`${pad}${mark(t.from)} -> ${mark(t.to)}${via}${tag}`);
+      }
+      return lines.length > 0
+        ? lines.join("\n")
+        : node.states.map((s) => pad + mark(s.id)).join("\n");
+    }
+    case "causal-loop": {
+      const labelOf = new Map(node.nodes.map((n) => [n.id, n] as const));
+      const mark = (id: string): string => labelOf.get(id)?.label ?? id;
+      const sign = (p: CausalEdge["polarity"]): string => (p === "positive" ? "+" : "−");
+      const lines = node.edges.map((e) => {
+        const loop = e.loop ? ` {${e.loop}}` : "";
+        return `${pad}${mark(e.from)} --${sign(e.polarity)}--> ${mark(e.to)}${loop}`;
+      });
+      for (const l of node.loops ?? []) {
+        const badge = l.kind === "reinforcing" ? "R" : "B";
+        lines.push(`${pad}loop ${l.id} [${badge}]${l.label ? `: ${l.label}` : ""}`);
+      }
+      return lines.length > 0
+        ? lines.join("\n")
+        : node.nodes.map((n) => pad + mark(n.id)).join("\n");
+    }
+    case "flow": {
+      const labelOf = new Map(node.nodes.map((n) => [n.id, n] as const));
+      const mark = (id: string): string => labelOf.get(id)?.label ?? id;
+      const rows = node.links.map((l) => {
+        const via = l.label ? ` (${l.label})` : "";
+        return `${pad}${mark(l.from)} =[${l.value}]=> ${mark(l.to)}${via}`;
+      });
+      return rows.length > 0 ? rows.join("\n") : node.nodes.map((n) => pad + mark(n.id)).join("\n");
+    }
+    case "sequence-diagram": {
+      const labelOf = new Map(node.participants.map((p) => [p.id, p.label] as const));
+      const mark = (id: string): string => labelOf.get(id) ?? id;
+      const arrow = (k: SequenceMessage["kind"]): string =>
+        k === "return" ? "-->>" : k === "async" ? "->>" : "->";
+      return node.messages
+        .map((m) => `${pad}${mark(m.from)} ${arrow(m.kind)} ${mark(m.to)}: ${m.label}`)
+        .join("\n");
+    }
+    case "timeline": {
+      const laneOf = new Map(node.lanes.map((l) => [l.id, l.label] as const));
+      const sorted = [...node.events].sort((a, b) => a.at - b.at);
+      return sorted
+        .map((e) => {
+          const span = e.end !== undefined ? `${e.at}–${e.end}` : `${e.at}`;
+          const lane = laneOf.get(e.lane) ?? e.lane;
+          return `${pad}[${lane}] ${span}: ${e.label}`;
+        })
+        .join("\n");
+    }
+    case "heatmap": {
+      const lines = node.values.map((row, r) => {
+        const label = node.rowLabels?.[r] ?? `row ${r}`;
+        return `${pad}${label}: ${row.join(" ")}`;
+      });
+      if (node.colLabels) lines.unshift(`${pad}columns: ${node.colLabels.join(" ")}`);
+      return lines.join("\n");
+    }
+    case "comparison-table": {
+      const headers = ["", ...node.subjects];
+      const body = node.criteria.map((crit, i) => [
+        crit,
+        ...(node.cells[i] ?? []).map((c) => c.text),
+      ]);
+      const widths = headers.map((h, col) =>
+        Math.max(h.length, ...body.map((r) => (r[col] ?? "").length)),
+      );
+      const fmt = (cells: string[]): string =>
+        pad +
+        cells
+          .map((c, i) => c.padEnd(widths[i] ?? 0))
+          .join("  ")
+          .trimEnd();
+      return [fmt(headers), ...body.map(fmt)].join("\n");
+    }
+    default: {
+      // Exhaustiveness guard: the catalog is explicitly appended-to, so a future SceneNode type
+      // added to the union WITHOUT a case here must be a COMPILE error — not a silent `return
+      // undefined` (a blank line at the markdown rung, eroding "degradation always lands somewhere
+      // useful, never a blank"). The never-assignment fails the build; the textual fallback keeps the
+      // floor non-empty if this is ever reached at runtime (an out-of-band node).
+      const _exhaustive: never = node;
+      return `${pad}[${(_exhaustive as { type: string }).type}]`;
     }
   }
 }

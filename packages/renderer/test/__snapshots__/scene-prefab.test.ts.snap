@@ -1,0 +1,41 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`scene prefab — data visuals mounted as a first-class form a chart Scene mounts and renders through the interpreter 1`] = `
+"┌─chart────────────────────────────────────────────────────┐
+│ bar chart                                                │
+│ count: min 2 max 8 last 8                                │
+│   a ████████ 2                                           │
+│   b ████████████████████ 5                               │
+│   c ████████████ 3                                       │
+│   d ████████████████████████████████ 8                   │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;
+
+exports[`scene prefab — data visuals mounted as a first-class form a heatmap Scene mounts as a prefab and renders 1`] = `
+"┌─heatmap──────────────────────────────────────────────────┐
+│    0    5                                                │
+│    5   10                                                │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+"
+`;

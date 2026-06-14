@@ -1,4 +1,4 @@
-import type { Digest } from "@tuitor/schemas";
+import type { Digest, ToolHistoryEntry } from "@tuitor/schemas";
 
 // The ContextAssembler (CONTEXT: ContextAssembler; doc 6 §6, ADR-0011). Session state in → the
 // exact message array out. It owns every cache-discipline invariant: Anthropic prompt caching
@@ -8,8 +8,8 @@ import type { Digest } from "@tuitor/schemas";
 // are unit-testable without a model, a process, or a token.
 //
 // The load-bearing order (doc 6 §6):
-//   1. Global frozen prefix: system prompt (the pedagogy draft, ≤2k tokens — the rules live in
-//      the Registrar's protocol, not here) + tool definitions. Frozen for the session.
+//   1. Global frozen prefix: system prompt (the pedagogy draft — the rules live in the Registrar's
+//      protocol, not here) + tool definitions. Frozen for the session.
 //   2. Session-stable region: the learner-profile snapshot, frozen at session start. Mastery
 //      changes do NOT edit it (that would bust the cache); they arrive as appended Digest
 //      entries and the model reconstructs snapshot + deltas (ADR-0011).
@@ -42,10 +42,19 @@ export type FrozenContext = {
 
 // A turn the assembler has already absorbed into the append-only conversation. Digests render
 // as `system` injections (the cache-safe path); learner and tutor text render as user/assistant.
+// A `tool` entry is the agent's OWN prior move + outcome (bug H1): the assembled context carried
+// only digest/learner/tutor, so on each wake the agent never saw the tool calls it already made
+// and re-bootstrapped from zero (placeTrack×3, upsertConcept×26, proposeSyllabus×7 over three
+// turns). Carrying a COMPACT ToolHistoryEntry per call — method + outcome + short summary, never
+// the full params/result blob — lets the agent reconstruct "I already placed this Track / ratified
+// this Syllabus / am here in the plan" the same way it reconstructs mastery from snapshot + Digest
+// deltas. It renders as a `system` injection on the append-only path, so the frozen prefix stays
+// byte-identical (ADR-0011) — the entry rides the append region, never the cached prefix.
 export type ConversationEntry =
   | { kind: "digest"; digest: Digest }
   | { kind: "learner"; text: string }
-  | { kind: "tutor"; text: string };
+  | { kind: "tutor"; text: string }
+  | { kind: "tool"; entry: ToolHistoryEntry };
 
 // A loud token-budget failure (doc 6 §6 decision 2): the assembler tracks an explicit budget
 // and fails *loud* rather than silently truncating. The message names compact() — the v0.2
@@ -104,6 +113,11 @@ function foldSummary(folded: ConversationEntry[]): string {
       }
     } else if (entry.kind === "learner") {
       lines.push(`- learner: ${entry.text}`);
+    } else if (entry.kind === "tool") {
+      // A folded tool move keeps its method + outcome verbatim, so the agent still reads "I already
+      // did this" after the head is summarized — rewind-and-summarize, never rewind-and-forget (H1).
+      const e = entry.entry;
+      lines.push(`- tool ${e.method} → ${e.outcome}: ${e.summary}`);
     } else {
       lines.push(`- tutor: ${entry.text}`);
     }
@@ -190,9 +204,20 @@ export function renderDigest(digest: Digest): string {
   return lines.join("\n");
 }
 
+// Render one recorded tool call as a cache-safe `system` injection (bug H1): a single compact line
+// the agent reads to know what it already did, e.g. `placeTrack → ok: under Subject "Rust"`. The
+// optional argsDigest is appended in parens so repeat calls are distinguishable without the full
+// params blob. Deterministic text (no clock, no ambient state) so the appended entry is byte-stable
+// and the frozen prefix never shifts (ADR-0011).
+export function renderToolHistory(entry: ToolHistoryEntry): string {
+  const args = entry.argsDigest ? ` (${entry.argsDigest})` : "";
+  return `## Tool ${entry.method} → ${entry.outcome}: ${entry.summary}${args}`;
+}
+
 function renderEntry(entry: ConversationEntry): AssembledMessage {
   if (entry.kind === "digest") return { role: "system", text: renderDigest(entry.digest) };
   if (entry.kind === "learner") return { role: "user", text: entry.text };
+  if (entry.kind === "tool") return { role: "system", text: renderToolHistory(entry.entry) };
   return { role: "assistant", text: entry.text };
 }
 

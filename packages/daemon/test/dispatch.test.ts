@@ -592,7 +592,8 @@ describe("placeTrack groups a Track under a Subject and returns sibling Concepts
     const r = ctx("placeTrack", { subject: "Rust", session: S }, 1002, "2");
     expect(r.result.outcome).toBe("ok");
     if (r.result.outcome === "ok") {
-      const v = r.result.value as { subject: string; siblings: unknown[] };
+      const v = r.result.value as { handle: string; subject: string; siblings: unknown[] };
+      expect(v.handle).toBe("t"); // the stable opaque TrackHandle = the session's Track id (bug H2)
       expect(v.subject).toBe("subject:rust"); // label slugged to a stable id
       expect(v.siblings).toEqual([]); // no sibling Tracks yet
     }
@@ -629,6 +630,122 @@ describe("placeTrack surfaces a sibling Track's Concepts once two Tracks share a
       expect(sibs.map((s) => s.concept)).toEqual(["c_move"]);
       expect(sibs[0]?.label).toBe("Move semantics");
     }
+  });
+});
+
+describe("stable TrackHandle threads through the curriculum routes (bug H2)", () => {
+  // placeTrack hands back the opaque handle (the Track id); the agent threads THAT exact token into
+  // every later curriculum route instead of re-inventing a prose `track` the FK rejects. Here the
+  // handle returned by placeTrack drives proposeSyllabus/ratifySyllabus/progressSyllabus — the path
+  // that, before H2, produced 15 FK errors and ML→Math subject drift.
+  test("the handle from placeTrack drives proposeSyllabus → ratify → progress with no FK churn", () => {
+    const { d } = mk();
+    const S = "sh";
+    const ctx = (m: string, p: unknown, t: number, id: string) => d.handle(req(m, p, t, id, S));
+    ctx("openTrack", { id: "trk-rust", topic: "Rust", session: S }, 1000, "0");
+    ctx("openSession", { id: S, track: "trk-rust" }, 1001, "1");
+    ctx("upsertConcept", { id: "c1", label: "Ownership", prereqs: [], session: S }, 1002, "2");
+    ctx("upsertConcept", { id: "c2", label: "Borrows", prereqs: [], session: S }, 1003, "3");
+    const placed = ctx("placeTrack", { subject: "Rust", session: S }, 1004, "4");
+    expect(placed.result.outcome).toBe("ok");
+    const handle =
+      placed.result.outcome === "ok" ? (placed.result.value as { handle: string }).handle : "";
+    expect(handle).toBe("trk-rust");
+    // Thread the handle (not prose) through the curriculum routes — each succeeds against the real Track.
+    expect(
+      ctx("proposeSyllabus", { track: handle, concepts: ["c1", "c2"], session: S }, 1005, "5")
+        .result.outcome,
+    ).toBe("ok");
+    expect(
+      ctx("ratifySyllabus", { track: handle, approved: ["c1", "c2"] }, 1006, "6").result.outcome,
+    ).toBe("ok");
+    expect(
+      ctx("progressSyllabus", { track: handle, concept: "c1", status: "in_progress" }, 1007, "7")
+        .result.outcome,
+    ).toBe("ok");
+  });
+});
+
+describe("mintMisconception closes the propose-refusal loop with a daemon-owned slug (bugs H3/H4)", () => {
+  // Before H3 the first propose was always refused for an invented tag the agent had no tool to create
+  // (15 refusals → retry latency tax). The mintMisconception route IS that tool; H4 makes the daemon own
+  // the slug so a typo never forks the vocabulary, and the route echoes the canonical tag back.
+  function setup() {
+    const { d } = mk();
+    const S = "sm";
+    const ctx = (m: string, p: unknown, t: number, id: string) => d.handle(req(m, p, t, id, S));
+    ctx("openTrack", { id: "t", topic: "Rust", session: S }, 1000, "0");
+    ctx("openSession", { id: S, track: "t" }, 1001, "1");
+    ctx("upsertConcept", { id: "c1", label: "Move", prereqs: [], session: S }, 1002, "2");
+    ctx("openActivity", { id: "a1", session: S, kind: "quiz" }, 1003, "3");
+    return { d, S, ctx };
+  }
+  const proposeWith = (tags: string[], S: string) => ({
+    proposal: {
+      id: "i",
+      graderType: "deterministic",
+      prompt: "Which?",
+      body: MCQ,
+      hints: HINTS,
+      artifactRef: REF,
+      conceptLinks: ["c1"],
+      activityId: "a1",
+      difficultyEstimate: "struggled",
+      suggestedMisconceptions: tags,
+    },
+    session: S,
+  });
+
+  test("H4: mint canonicalizes the agent's label to a stable tag and reports created", () => {
+    const { ctx, S } = setup();
+    const r = ctx(
+      "mintMisconception",
+      { track: "t", label: "Borrow vs Move!", description: "conflated", session: S },
+      1004,
+      "4",
+    );
+    expect(r.result.outcome).toBe("ok");
+    if (r.result.outcome === "ok") {
+      const v = r.result.value as { track: string; tag: string; created: boolean };
+      expect(v.tag).toBe("borrow_vs_move"); // typed prose normalized to a canonical tag, not stored raw
+      expect(v.created).toBe(true);
+    }
+    // A re-mint of the SAME idea (different casing/spacing) resolves to the same tag and is idempotent.
+    const again = ctx(
+      "mintMisconception",
+      { track: "t", label: "borrow vs move", description: "x", session: S },
+      1005,
+      "5",
+    );
+    expect(
+      again.result.outcome === "ok" ? (again.result.value as { created: boolean }).created : null,
+    ).toBe(false);
+  });
+
+  test("H3: mint-then-propose succeeds in ONE round-trip; the agent references the canonical tag", () => {
+    const { ctx, S } = setup();
+    ctx(
+      "mintMisconception",
+      { track: "t", label: "borrow vs move", description: "conflated", session: S },
+      1004,
+      "4",
+    );
+    // Propose referencing the human label — the propose seam slugs it the SAME way, so it resolves to the
+    // minted tag and is accepted (no failed first round-trip).
+    const ok = ctx("propose", proposeWith(["Borrow vs Move"], S), 1005, "5");
+    expect(ok.result.outcome).toBe("ok");
+  });
+
+  test("the route resolves the session's Track when given any handle (no FK wedge on a wrong guess)", () => {
+    const { ctx, S } = setup();
+    const r = ctx(
+      "mintMisconception",
+      { track: "not-a-real-track", label: "alias confusion", description: "x", session: S },
+      1004,
+      "4",
+    );
+    expect(r.result.outcome).toBe("ok");
+    if (r.result.outcome === "ok") expect((r.result.value as { track: string }).track).toBe("t");
   });
 });
 

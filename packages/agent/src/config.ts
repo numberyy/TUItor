@@ -24,12 +24,15 @@ export const CODEX_PROVIDER = "openai-codex";
 // under the API-key `openai` provider, not this OAuth one. Override with TUITOR_AGENT_MODEL.
 export const DEFAULT_CODEX_MODEL = "gpt-5.5";
 
-// Reasoning effort (pi's "thinking level") for reasoning-capable models. Default `low` keeps the
-// first teaching turn fast during development/dogfooding; the pedagogy work (composing scenes,
-// judging struggle, choosing the next move) can be raised to `high` for depth over latency via
-// TUITOR_AGENT_REASONING_EFFORT. pi clamps it to the model's supported levels and maps it to the
-// provider's reasoning-effort param (gpt-5.x → OpenAI reasoning effort).
-export const DEFAULT_REASONING_EFFORT = "low";
+// Reasoning effort (pi's "thinking level") for reasoning-capable models. Default `medium`: the
+// teaching task — classify the knowledge type, pick the EXACT visual node, author its scene JSON,
+// and gate it — needs real deliberation. Live dogfood showed `low` collapses to the reflexive
+// prefab (a prose worked-example / markdown box even when explicitly asked to "graph it"); raising
+// to `medium` made the agent reach for a real chart-bearing visual on the same prompt. Set `low`
+// for fast dev iteration or `high` for maximum depth via TUITOR_AGENT_REASONING_EFFORT. pi clamps
+// it to the model's supported levels and maps it to the provider's reasoning-effort param
+// (gpt-5.x → OpenAI reasoning effort).
+export const DEFAULT_REASONING_EFFORT = "medium";
 const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high"] as const;
 
 // The fixed-rubric judge model (v0.2; prerequisites §3). A haiku-class model — the judge grades

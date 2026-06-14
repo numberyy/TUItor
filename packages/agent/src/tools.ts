@@ -5,14 +5,17 @@ import {
   HintLadder,
   ItemBody,
   Manifest,
+  MintMisconceptionParams,
   MountArtifact,
   Placement,
   ProgressSyllabusParams,
   ProposeSyllabusParams,
   RatifySyllabusParams,
+  ScaffoldParams,
   ScenePatch,
   SetWakePolicyParams,
   Signal,
+  SyllabusStateParams,
 } from "@tuitor/schemas";
 import { z } from "zod";
 import type { DispatchMove } from "./port";
@@ -111,7 +114,7 @@ export const TUTORING_TOOLS: TutoringTool[] = [
   tool({
     method: "placeTrack",
     description:
-      "Place THIS lesson's Track under a Subject — the durable domain that groups related Tracks (e.g. Track 'Rust testing' under Subject 'Rust'). On a fresh Track, do this FIRST: pick a Subject from the ones in your profile, or name a new one. The result lists what your sibling Tracks already taught in this Subject (their Concepts + mastery) — plan against it: reuse what the learner already knows, do not re-teach it, and resurface decaying old Concepts to test. This is how you know the learner across topics over time.",
+      "Place THIS lesson's Track under a Subject — the durable domain that groups related Tracks (e.g. Track 'Rust testing' under Subject 'Rust'). On a fresh Track, do this FIRST: pick a Subject from the ones in your profile, or name a new one. The result gives you a stable `handle` (an opaque Track id) — KEEP IT and pass it as `track` to every later curriculum move this session (proposeSyllabus, ratifySyllabus, progressSyllabus, mintMisconception). The result also lists what your sibling Tracks already taught in this Subject (their Concepts + mastery) — plan against it: reuse what the learner already knows, do not re-teach it, and resurface decaying old Concepts to test. This is how you know the learner across topics over time.",
     params: z.object({ subject: z.string() }),
     toMove: (a) => move("placeTrack", { ...a }),
   }),
@@ -121,6 +124,20 @@ export const TUTORING_TOOLS: TutoringTool[] = [
       "Propose a reviewable Item. It stays a proposal until ratified; it never schedules unratified.",
     params: z.object({ proposal: ItemProposal }),
     toMove: (a) => move("propose", { ...a }),
+  }),
+  // mintMisconception (bug H3/H4): the tool the propose-refusal already names. When you author an
+  // Item that diagnoses a wrong mental model (suggestedMisconceptions), the tag must already live in
+  // the Track's vocabulary — mint it FIRST with this tool, then reference the canonical `tag` it
+  // returns. The daemon owns the slug: it canonicalizes your `label` into a stable tag, so a re-mint
+  // of the same idea is idempotent (`created:false`) and a typo never forks the vocabulary. `track`
+  // is the handle from placeTrack (resolved from your session if you have not placed yet); `session`
+  // is filled by the client from the connection.
+  tool({
+    method: "mintMisconception",
+    description:
+      "Mint a misconception tag into this Track's vocabulary BEFORE proposing an Item that references it. `label` is the wrong mental model's short name (e.g. 'borrow vs move'); `description` is one plain sentence of the error. Returns the canonical `tag` — reference THAT exact string in the Item's suggestedMisconceptions. `track` is the handle from placeTrack (or omit-the-guess: any value resolves to your session's Track).",
+    params: MintMisconceptionParams.omit({ session: true }),
+    toMove: (a) => move("mintMisconception", { ...a }),
   }),
   // --- Syllabus tools (audit P0-3; pre-v1 audit §2b/§5; plans/11 §1). The lesson-ARC layer: the agent
   // commits to a planned sequence of Concepts (worked example → faded completion → independent retrieval)
@@ -133,33 +150,85 @@ export const TUTORING_TOOLS: TutoringTool[] = [
   tool({
     method: "proposeSyllabus",
     description:
-      "Author the planned lesson arc for this Track: an ORDERED list of Concept ids the learner will walk (anchor/worked-example → faded practice → independent retrieval). Do this FIRST on a cold open, before the first activity — it is the learner's consent point. The Concept ids MUST already exist: upsertConcept each one FIRST, then list those SAME ids here. `track` is resolved from your session — you do not know its slug and never need to; pass the topic as `track` (any value is accepted; the daemon uses your session's Track). A re-propose is a revision (per-Concept upsert: prior consent/progress survive, only the order moves). You still mount exactly ONE step per turn.",
+      "Author the planned lesson arc for this Track: an ORDERED list of Concept ids the learner will walk (anchor/worked-example → faded practice → independent retrieval). Plan the arc SIZED TO THE TOPIC — a big subject gets many Concepts, a small one a few; there is no cap. Do this FIRST on a cold open, before the first activity — it is the learner's consent point. The Concept ids MUST already exist: upsertConcept each one FIRST, then list those SAME ids here. `track` is the stable handle placeTrack returned (or, before you have placed, any value — the daemon resolves your session's Track); thread the same handle every turn so the plan is ONE durable curriculum, not re-invented prose. A re-propose is a revision (per-Concept upsert: prior consent/progress survive, only the order moves). You still mount exactly ONE step per turn, then KEEP TEACHING lesson by lesson until the arc is done.",
     params: ProposeSyllabusParams.omit({ session: true }),
     toMove: (a) => move("proposeSyllabus", { ...a }),
   }),
   tool({
     method: "ratifySyllabus",
     description:
-      "Record the learner's consent to the plan: the Concept ids they approved, in the order they kept. Only ratified entries count as the committed arc. `track` is resolved from your session (pass the topic; the daemon uses your session's Track).",
+      "Record the learner's consent to the plan: the Concept ids they approved, in the order they kept. Only ratified entries count as the committed arc. `track` is the stable handle from placeTrack (or any value before you have placed — the daemon resolves your session's Track).",
     params: RatifySyllabusParams,
     toMove: (a) => move("ratifySyllabus", { ...a }),
   }),
   tool({
     method: "progressSyllabus",
     description:
-      "Mark one Concept's position in the arc as you move through it (untouched → in_progress → done). Where the learner is in the Track is the first entry that is not done. `track` is resolved from your session (pass the topic; the daemon uses your session's Track).",
+      "Mark one Concept's position in the arc as you move through it (untouched → in_progress → done). Where the learner is in the Track is the first entry that is not done — advance it each turn so you (and the next wake) know exactly where teaching stands. `track` is the stable handle from placeTrack (or any value before you have placed — the daemon resolves your session's Track).",
     params: ProgressSyllabusParams,
     toMove: (a) => move("progressSyllabus", { ...a }),
+  }),
+  // syllabusState (S2 keep-teaching): the READ that lets you teach a topic-sized curriculum across many
+  // turns without re-bootstrapping. Call it at the start of a teaching turn to recover the AUTHORITATIVE
+  // plan and your position — the entries (ordered, with their real Concept labels), `current` (the first
+  // ratified Concept not yet done = where to teach next), and done/total. KEEP TEACHING while `current`
+  // is non-null; when it is null the arc is complete (propose more, or wrap up). Feed `entries` + the
+  // statuses straight into an overview-map prefab's `plan` and set `youAreHere` to `current` so the
+  // learner sees a moving "you are here". `track` is the stable handle (or any value — it resolves to
+  // your session's Track).
+  tool({
+    method: "syllabusState",
+    description:
+      "Read your planned arc and your position in it: the ordered Concepts (with labels + status), `current` (the next Concept to teach = first ratified entry not done), and done/total. Call this when you wake into an ongoing topic so you pick up exactly where you left off instead of re-planning. KEEP TEACHING while `current` is set; a null `current` means the curriculum is complete. This is also the data an overview-map prefab's `plan`/`youAreHere` want.",
+    params: SyllabusStateParams,
+    toMove: (a) => move("syllabusState", { ...a }),
+  }),
+  // scaffold (S2 fade): the READ that tells you HOW MUCH to scaffold a Concept, as server-side state, so
+  // you do not re-guess it each turn. The level is derived from the learner's real FSRS mastery
+  // (expertise reversal): full-worked (cold/low mastery — give the full worked example), faded (some
+  // mastery — remove some steps, leave gaps the learner fills), bare (high mastery — a bare problem or
+  // Socratic prompt, no worked steps). Author the move at the level it returns; cite the mastery number
+  // it gives you rather than vibes.
+  tool({
+    method: "scaffold",
+    description:
+      "Read the scaffolding level for a Concept — full-worked, faded, or bare — derived from the learner's FSRS mastery (it also returns the mastery number). Use it to decide how much to scaffold the next move: full-worked = give the whole worked example (cold/low mastery), faded = remove some steps and leave gaps to fill, bare = a bare problem or Socratic prompt (high mastery). Let this drive the fade, not your guess.",
+    params: ScaffoldParams,
+    toMove: (a) => move("scaffold", { ...a }),
   }),
   tool({
     method: "mount",
     description:
-      "Mount an Artifact on the Canvas — what the learner sees. Two kinds matter. A `scene` is a PASSIVE display (boxes, styled text, annotated code, tables — read-only; nothing to answer). A `prefab` is an INTERACTIVE widget the learner acts on. To make the learner ANSWER, you MUST mount a prefab — a scene that says 'choose an answer' shows no options, so nothing is selectable. Interactive prefabs and their props: " +
+      "Mount an Artifact on the Canvas — what the learner sees. Teach by DRAWING: a `scene` renders a real VISUAL (a chart, diagram, tree, timeline, heatmap, sequence/state/causal diagram, comparison table, annotated code) — this is how you SHOW an idea instead of describing it in prose, and it is a first-class, encouraged move whenever the idea has a shape (the full visual catalog with concrete props is below). A `prefab` is an INTERACTIVE widget the learner acts on. The split is display-vs-act, not good-vs-lesser: a scene SHOWS (the learner reads/studies it); to make the learner ANSWER you add an interactive prefab — a scene that says 'choose an answer' shows no options, so a question needs a prefab. The strongest teaching move is usually BOTH — draw the visual scene, then mount one interactive prefab against it (predict/manipulate/construct). Reach for a scene-visual the moment the learner asks you to 'graph/draw/show/visualize' or whenever what you are teaching has a trend, structure, process, comparison, or cause — never answer those with a prose markdown box. Interactive prefabs and their props: " +
       'worked-example → {kind:"prefab",name:"worked-example",props:{item,activity,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}],version:1,prompt:"…",steps:[{content:"the orient/anchor, shown first"},{content:"the next step\'s reasoning",predict:{predictPrompt:"what do you think happens next?"}},…]}} — a guided study-then-predict walkthrough; each step\'s `predict` gates its reveal behind the learner\'s prediction. Mount THIS first on cold/new material (it is the anchor + worked model the science wants before any test), and it satisfies the encode-before-test gate so a quiz on the same Concept is then allowed. ' +
       'quiz → {kind:"prefab",name:"quiz",props:{item,activity,prompt,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}],mode:{format:"mcq",options:["…","…"],answerIndex:0}}} (use mode:{format:"short"} for a typed answer); ' +
       'flashcard → {kind:"prefab",name:"flashcard",props:{item,activity,front,back,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}]}}; ' +
       'editor → {kind:"prefab",name:"editor",props:{item,activity,context:"lesson",hints:[{level:1,text:"…"},{level:2,text:"…"},{level:3,text:"…"}],prompt:"…",shape:"fix_this"|"predict_output"|"fill_in_blank",source:"the starter code",language:"js"|"ts",region:{start:0,end:0}}} — a live code pane the learner edits and RUNS; the daemon runs the source in a sandbox and grades it (run/grade fire from the learner\'s keypress, not from you). Its three shapes: `fix_this` makes the whole `source` editable and the learner repairs it (active construction); `predict_output` shows `source` read-only and the learner predicts its output before running (a study-then-predict code shape — it encodes); `fill_in_blank` makes only the `region:{start,end}` character span of `source` editable (a scaffolded fill). The editor Item is a `code_task` body (graderType:"deterministic") whose `executionCheck`/`starter`/`activity`/`region` you set in propose; `shape` here must match the Item\'s `activity`. A code exercise is an ENCODING-then-practice shape: mounting one encodes its Concept, so it satisfies the encode-before-test gate (do NOT mark it coupledPretest — it is not a bare cold quiz, and it is never refused by the gate). ' +
-      "Pass `concept` (the Concept id this mount teaches/tests) so the encode-before-test gate is scoped right; set `coupledPretest:true` ONLY when a QUIZ is authored together with its answer-bearing instruction and corrective feedback as one unit (the only cold-question shape allowed without prior encoding). hints MUST be the full 3-level ladder (levels 1,2,3) — reuse the exact id, activity, prompt, options AND hints you gave the Item in propose. Once the learner has something to attempt, your turn is done: stop.",
+      "Pass `concept` (the Concept id this mount teaches/tests) so the encode-before-test gate is scoped right; set `coupledPretest:true` ONLY when a QUIZ is authored together with its answer-bearing instruction and corrective feedback as one unit (the only cold-question shape allowed without prior encoding). hints MUST be the full 3-level ladder (levels 1,2,3) — reuse the exact id, activity, prompt, options AND hints you gave the Item in propose. Once the learner has something to attempt, your turn is done: stop. " +
+      // The VISUAL CATALOG (S2): teach by DRAWING, not by prose-in-a-box. Pick the visual by the QUESTION you
+      // are answering, then mount it as a `scene` (read-only display) whose root is the matching node, or as one
+      // of the interactive visual prefabs. A real visual is the path of least resistance — reach for one whenever
+      // the right shape is not already a prefab. Every node below is `{kind:"scene",scene:{version:1,root:<node>}}`;
+      // the interpreter owns ALL geometry, so you never send x/y/width — only structure + per-element `state`
+      // ("highlight"/"dim"/"normal"). The degradation ladder always lands (visual → text outline → markdown), so
+      // a rich shape never risks a blank pane.
+      'VISUALS — classify the knowledge type by the question the learner needs answered, pick the EXACT terminal form below (not just "a diagram"), and animate (animation-transport/manipulable-param) ONLY when the point IS change-over-time; otherwise a static labeled scene with `state` signaling teaches as well and costs less. No fit anywhere → generate (T3). Pick by the question: ' +
+      'trend/series → chart {type:"chart",id:"c",kind:"line",series:[{name:"loss",points:[9,6,4,3,2.4]}],xLabels:["e1","e2","e3","e4","e5"]} (kind:"bar" for magnitude). ' +
+      'matrix/density → heatmap {type:"heatmap",id:"h",values:[[0.1,0.8],[0.5,0.2]],rowLabels:["a","b"],colLabels:["x","y"]}. ' +
+      'relational/network → diagram {type:"diagram",id:"d",layout:"layered",nodes:[{id:"a",label:"A"},{id:"b",label:"B",state:"highlight"}],edges:[{from:"a",to:"b",label:"calls"}]} (layout:"force" for a free graph). ' +
+      'hierarchy/file-tree/AST → tree {type:"tree",id:"t",root:{id:"r",label:"root",children:[{id:"c1",label:"child"}]}}. ' +
+      'procedure/algorithm → execution-stepper prefab {kind:"prefab",name:"execution-stepper",props:{version:1,language:"py",source:"def f(n): ...",frames:[{currentLine:1,stack:[{func:"f",vars:[{name:"n",value:"3"}]}],note:"enter",predict:{predictPrompt:"what returns?"}}]}} — the learner pages the trace; a frame\'s `predict` gates its reveal. ' +
+      'state machine → state-diagram {type:"state-diagram",id:"s",initial:"idle",states:[{id:"idle",label:"Idle"},{id:"run",label:"Running",state:"highlight"}],transitions:[{from:"idle",to:"run",label:"start"}]}. ' +
+      'temporal → timeline {type:"timeline",id:"tl",lanes:[{id:"e",label:"Events"}],events:[{lane:"e",at:1914,label:"WWI"},{lane:"e",at:1939,end:1945,label:"WWII"}]}. ' +
+      'causal/feedback → causal-loop {type:"causal-loop",id:"cl",nodes:[{id:"p",label:"Pop"},{id:"r",label:"Resource"}],edges:[{from:"p",to:"r",polarity:"negative"},{from:"r",to:"p",polarity:"positive",loop:"l1"}],loops:[{id:"l1",kind:"balancing"}]}. ' +
+      'flow/proportion → flow {type:"flow",id:"f",nodes:[{id:"a",label:"In"},{id:"b",label:"Out"}],links:[{from:"a",to:"b",value:80,label:"80%"}]}. ' +
+      'request-trace/interaction → sequence-diagram {type:"sequence-diagram",id:"sq",participants:[{id:"c",label:"Client"},{id:"s",label:"Server"}],messages:[{from:"c",to:"s",label:"GET /x",kind:"sync"},{from:"s",to:"c",label:"200",kind:"return"}]}. ' +
+      'side-by-side → comparison-table {type:"comparison-table",id:"ct",subjects:["Stack","Queue"],criteria:["order","use"],cells:[[{text:"LIFO"},{text:"FIFO"}],[{text:"undo"},{text:"jobs"}]]} (cells criteria-major: cells[i][j] = criterion i for subject j). ' +
+      'animate any scene → animation-transport prefab {kind:"prefab",name:"animation-transport",props:{version:1,scene:{version:1,root:<node>,steps:[{name:"reveal",patch:[{op:"replace",path:"/root/nodes/1/state",value:"highlight"}]}]},autoplayMs:1200}} — learner-paced play/pause/scrub over the scene\'s steps; a gate step halts autoplay. ' +
+      'drag-and-watch → manipulable-param prefab {kind:"prefab",name:"manipulable-param",props:{version:1,scene:{version:1,root:<node>},params:[{id:"k",label:"slope",min:0,max:5,step:1,value:1}],bindings:[{param:"k",at:2,patch:[{op:"replace",path:"/root/series/0/points",value:[0,2,4,6]}]}]}} — the learner drags a slider; the bound patch redraws at each stop. ' +
+      'persistent map → overview-map prefab {kind:"prefab",name:"overview-map",props:{version:1,title:"Calculus",nodes:[{id:"lim",label:"Limits"},{id:"der",label:"Derivatives",state:"highlight"}],edges:[{from:"lim",to:"der"}],youAreHere:"der",plan:[{concept:"lim",label:"Limits",status:"done"},{concept:"der",label:"Derivatives",status:"in_progress"}]}} — the curriculum spine; feed it syllabusState\'s entries + current, and patch `youAreHere`/`plan` as you progress so the marker moves without re-mounting. ' +
+      "When no catalog shape fits, generate one (searchComponents first, then generateComponent) — T3 is a normal reach, not a last resort. " +
+      "ENGAGEMENT LAW: a teaching scene that UNCOVERS an answer must make the learner predict it first. Mark the consequential reveal step `reveal:true` and put a gate step (gate:{item}) BEFORE it — a scene with a reveal but no preceding prediction gate is REFUSED (a watched reveal is the weakest mode). Then drive it with advanceStep; the protocol holds the learner at the gate until they attempt the Item.",
     params: z.object({
       handle: z.string(),
       artifact: MountArtifact,

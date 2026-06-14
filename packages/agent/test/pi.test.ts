@@ -34,6 +34,7 @@ import {
   ensureContextFits,
   inTurnToolTail,
   toolActivityExtension,
+  toolHistoryOf,
   traceForwardExtension,
 } from "../src/index";
 
@@ -689,6 +690,118 @@ describe("inTurnToolTail — the current wake's tool calls/results ride along so
   test("is empty on the first LLM call of a wake (no tool calls yet)", () => {
     const msgs = [m("user")] as Parameters<typeof inTurnToolTail>[0];
     expect(inTurnToolTail(msgs)).toEqual([]);
+  });
+});
+
+describe("toolHistoryOf — a tutoring move becomes a compact tool-history entry (bug H1)", () => {
+  const okResp = (value: unknown): DispatchResponse =>
+    ({ protocolVersion: 1, callId: "c", elapsedMs: 0, result: { outcome: "ok", value } }) as never;
+  const refusalResp = (reason: string): DispatchResponse =>
+    ({
+      protocolVersion: 1,
+      callId: "c",
+      elapsedMs: 0,
+      result: { outcome: "refusal", refusal: { refused: "x", reason, permitted: [] } },
+    }) as never;
+
+  test("an ok move carries its salient id; a placeTrack carries the Subject", () => {
+    const e = toolHistoryOf(
+      { method: "placeTrack", params: { subject: "Rust" } },
+      okResp({ handle: "track:rust" }),
+    );
+    expect(e).toEqual({
+      version: 1,
+      method: "placeTrack",
+      outcome: "ok",
+      summary: "Rust",
+      argsDigest: "Rust",
+    });
+  });
+
+  test("a syllabus move summarizes the Concept list (size + head) so a re-propose reads differently", () => {
+    const e = toolHistoryOf(
+      {
+        method: "proposeSyllabus",
+        params: { concepts: ["ownership", "borrows", "lifetimes", "drop"] },
+      },
+      okResp({}),
+    );
+    expect(e.outcome).toBe("ok");
+    expect(e.summary).toContain("4 concepts");
+    expect(e.summary).toContain("ownership, borrows, lifetimes");
+  });
+
+  test("a refusal entry carries the reason verbatim (what the agent must act on)", () => {
+    const e = toolHistoryOf(
+      { method: "propose", params: { proposal: { id: "i1" } } },
+      refusalResp("mint the misconception first"),
+    );
+    expect(e).toEqual({
+      version: 1,
+      method: "propose",
+      outcome: "refusal",
+      summary: "mint the misconception first",
+      argsDigest: "i1",
+    });
+  });
+});
+
+describe("pi adapter — the agent SEES its own prior wake's moves (bug H1 end-to-end)", () => {
+  // The HIGHEST-leverage fix proven through the REAL PiAgent + shared wake loop: wake 1 places a Track
+  // and proposes a Syllabus; wake 2's context (what the provider actually receives) must carry those
+  // moves, so the agent stops re-bootstrapping (placeTrack×3 / proposeSyllabus×7 over three turns).
+  test("turn 2's assembled context contains turn 1's placeTrack + proposeSyllabus moves", async () => {
+    let wake2Context: string | null = null;
+    // Wake 1: place a Track, propose a Syllabus, then stop with prose. Wake 2: a factory captures the
+    // exact messages the provider receives, then stops.
+    reg.setResponses([
+      fauxAssistantMessage([
+        fauxToolCall("placeTrack", { subject: "Rust" }),
+        fauxToolCall("proposeSyllabus", {
+          track: "track:rust",
+          concepts: ["ownership", "borrows"],
+        }),
+      ]),
+      fauxAssistantMessage([fauxText("planned the arc")]),
+      (ctx) => {
+        wake2Context = ctx.messages
+          .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+          .join("\n");
+        return fauxText("continuing") as never;
+      },
+    ]);
+
+    const port = await createPiAgent({
+      config: CONFIG,
+      dataDir: dir,
+      profileSnapshot: "learner: fresh",
+      emitters: recordingEmitters({
+        respond: (call) =>
+          call.method === "placeTrack"
+            ? { outcome: "ok", value: { handle: "track:rust" } }
+            : { outcome: "ok", value: null },
+      }),
+      model: reg.getModel(MODEL),
+    });
+    const emit: EmitTurnMove = async () =>
+      ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      }) as DispatchResponse;
+    await pumpWakes(
+      port,
+      [digest({ summaries: ["teach me Rust"] }), digest({ summaries: ["go on"] })],
+      emit,
+    );
+    port.dispose();
+
+    expect(wake2Context).not.toBeNull();
+    const text = wake2Context as unknown as string;
+    // Wake 2 reads wake 1's recorded moves — the re-bootstrap churn cannot happen.
+    expect(text).toContain("placeTrack → ok");
+    expect(text).toContain("proposeSyllabus → ok");
   });
 });
 

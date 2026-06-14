@@ -11,7 +11,13 @@ import {
   type OffloadingMetrics,
   type Provenance,
   type Refusal,
+  type ScaffoldLevel,
+  type ScaffoldState,
+  type Scene,
   type Signal,
+  type SyllabusState,
+  type SyllabusStateEntry,
+  type SyllabusStatus,
 } from "@tuitor/schemas";
 import {
   curveRetrievability,
@@ -129,6 +135,15 @@ type ItemRow = {
 };
 
 const COVERAGE_TARGET_N = 3;
+
+// Fade thresholds (S2; expertise reversal). Scaffolding fades as the FSRS mastery estimate (coverage ×
+// retention) rises: below FADED_AT the learner still needs the full worked example; in [FADED_AT,
+// BARE_AT) they get faded steps (some scaffolding removed); at/above BARE_AT they get a bare problem /
+// Socratic prompt. Constants, not config — one place, diffable, so the fade is the same for the screen
+// and the agent's planner. A never-seen Concept (undefined mastery) floors to full-worked: cold
+// material always gets the worked model first (the encode-before-test posture, in the fade vocabulary).
+const FADED_AT = 0.4;
+const BARE_AT = 0.75;
 
 export class Registrar {
   constructor(
@@ -1130,6 +1145,46 @@ export class Registrar {
     return ok(true);
   }
 
+  // --- Engagement law (S2; ADR-0005 extended) -------------------------------------------------------
+  // A WATCHED reveal is the weakest teaching mode (Hundhausen): a scene that simply uncovers the answer
+  // the learner should have PREDICTED first teaches little. So predict-then-reveal is a PRECONDITION of
+  // mounting a teaching scene, not a prompt habit: a step the agent marked `reveal:true` (the
+  // consequential uncovering) must be GUARDED by a prediction gate the learner has to attempt before
+  // they can reach it. The rule, structurally: for each `reveal` step at index r, SOME step at index
+  // STRICTLY LESS than r must carry a `gate` (the prediction). The strict-less is load-bearing and
+  // matches what advanceStep can actually enforce: advanceStep checks gates with `from <= g < to`, so
+  // a gate at index g only fires when the learner crosses OUT of g — landing ON the reveal step r
+  // (advanceStep to=r) only enforces gates at indices < r. A gate co-located on the reveal step itself
+  // is NEVER enforced (it would only fire on a later advance past r), so it does NOT count — accepting
+  // it at mount would green-light a watched reveal the protocol cannot gate. A reveal step with no gate
+  // on any EARLIER step is an un-predicted reveal — refused, naming the fix (add a gate step before the
+  // reveal). Pure structural check (no DB): a property of the authored scene, like the patch-tree
+  // integrity check. Display scenes (no steps, or steps with no `reveal`) are untouched — this only
+  // bites a scene that declares a consequential reveal, exactly the lesson shape the engagement law governs.
+  mayMountTeachingScene(scene: Scene): Result<true> {
+    const steps = scene.steps ?? [];
+    let gateSeen = false;
+    for (const step of steps) {
+      // Check the reveal against gates on STRICTLY EARLIER steps BEFORE folding this step's own gate:
+      // a gate co-located on the reveal step is not enforceable by advanceStep, so it must not count.
+      if (step.reveal && !gateSeen) {
+        return refuse(
+          "mount",
+          `step "${step.name}" is a reveal but no prediction gate precedes it; a watched reveal is the weakest teaching mode — gate the reveal behind a prediction (add a step with a gate Item the learner must attempt) before uncovering the answer`,
+          [
+            {
+              method: "mount",
+              description:
+                "add a gate step (gate.item) before the reveal step so predict-then-reveal is enforced",
+            },
+          ],
+        );
+      }
+      if (step.gate) gateSeen = true;
+    }
+    return ok(true);
+  }
+
   // --- Syllabus (plans/11 §1; CONTEXT) ----------------------------------------------
 
   // The agent proposes the plan; the Registrar stores it. A re-propose is a revision (the
@@ -1189,6 +1244,56 @@ export class Registrar {
       .run(status, track, concept);
   }
 
+  // The authoritative plan + cursor the agent reads each turn so multi-lesson teaching survives a
+  // context fold and never re-bootstraps (S2 keep-teaching). H1's tool-history carries what the agent
+  // DID; this carries the durable arc the daemon OWNS — ordered by position, each entry's Concept LABEL
+  // joined in (so the agent and the OverviewMap show real names, not opaque ids). `current` is the
+  // CONTEXT rule "where you are is the first entry that isn't done", resolved over the RATIFIED arc only
+  // (an un-ratified proposal is not yet the committed plan); null when the arc is empty or fully done —
+  // the curriculum is complete, so the agent stops or proposes more. The Concept labels are text-bearing
+  // learner memory, so the route over this propagates restriction by Concept id (ADR-0027).
+  syllabusState(track: string): SyllabusState {
+    const rows = this.db
+      .query<
+        { concept_id: string; label: string; position: number; status: string; ratified: number },
+        [string]
+      >(
+        `SELECT s.concept_id, c.label, s.position, s.status, s.ratified
+         FROM syllabus_entries s JOIN concepts c ON c.id = s.concept_id
+         WHERE s.track_id = ?
+         ORDER BY s.position, s.concept_id`,
+      )
+      .all(track);
+    const entries: SyllabusStateEntry[] = rows.map((r) => ({
+      concept: r.concept_id,
+      label: r.label,
+      position: r.position,
+      status: r.status as SyllabusStatus,
+      ratified: r.ratified === 1,
+    }));
+    const ratified = entries.filter((e) => e.ratified);
+    const current = ratified.find((e) => e.status !== "done")?.concept ?? null;
+    const done = ratified.filter((e) => e.status === "done").length;
+    return {
+      track: track as SyllabusState["track"],
+      entries,
+      current,
+      done,
+      total: ratified.length,
+    };
+  }
+
+  // The scaffolding level for a Concept, derived from its FSRS mastery (S2 fade; expertise reversal).
+  // Server-side state, not a per-prompt choice: the SAME mastery() the screen and planner read drives
+  // the level through fixed thresholds, so "full-worked → faded → bare" is a property of what the
+  // learner has actually mastered. Undefined mastery (never-seen Concept) floors to full-worked — cold
+  // material always gets the worked model first. The numbers ride the result so the agent cites the
+  // real mastery, not vibes (mirroring decayForecast). No text/label, so no taint seam (like mastery).
+  scaffold(concept: string, nowMs = this.clock()): ScaffoldState {
+    const mastery = this.mastery(concept, nowMs).mastery;
+    return { concept, level: scaffoldLevel(mastery), mastery };
+  }
+
   // --- Misconception vocabulary (plans/11 §5) ---------------------------------------
 
   // Does a misconception tag exist in a Track's controlled vocabulary (plans/11 §5)? The propose
@@ -1231,13 +1336,22 @@ export class Registrar {
     );
   }
 
+  // Mint a misconception tag into a Track's controlled vocabulary (plans/11 §5; bugs H3/H4). The
+  // daemon owns the slug (H4): the agent's chosen `label` is canonicalized into a stable `tag`
+  // (slugMisconception) so a typo or a stray space never becomes a second tag-as-identity — the same
+  // label always resolves to the same tag, and that tag is what the propose seam validates against.
+  // Returns the canonical tag + whether the row was freshly inserted (false on an idempotent re-mint,
+  // since ON CONFLICT upserts the description), so the agent references exactly what it got and can
+  // tell a fresh mint from a no-op (the loop the refusal opened closes here).
   mintMisconception(
     track: string,
     label: string,
     description: string,
     session: string,
     tainted: boolean,
-  ): void {
+  ): { track: string; tag: string; created: boolean } {
+    const tag = slugMisconception(label);
+    const created = !this.misconceptionExists(track, tag);
     this.db
       .query(
         `INSERT INTO misconceptions (track_id, label, description, birth_session, tainted)
@@ -1246,7 +1360,8 @@ export class Registrar {
       )
       // Tainted if asked OR the session is tainted, so a misconception minted from ingested material
       // re-taints a later reader (ADR-0020), consistent with the other text-bearing writes.
-      .run(track, label, description, session, tainted || this.sessionRestricted(session) ? 1 : 0);
+      .run(track, tag, description, session, tainted || this.sessionRestricted(session) ? 1 : 0);
+    return { track, tag, created };
   }
 
   // --- record(signal): one transaction per Signal -----------------------------------
@@ -1688,4 +1803,30 @@ export class Registrar {
 // 1:1 is structural and an Item proposed in a session can find its Episode without a lookup.
 function episodeIdOf(session: string): string {
   return `episode:${session}`;
+}
+
+// Canonicalize a misconception tag from the agent's chosen label (bug H4): lowercase, with each run
+// of characters that are NOT alphanumerics-or-separators collapsed to a single `_`, then any leading/
+// trailing separator trimmed. `-` and `_` are already valid tag separators, so an already-canonical
+// tag (`borrow_vs_move`, `alias-vs-copy`) is a fixed point — only typos, spaces, and stray punctuation
+// are normalized. The daemon — not the agent's raw keystrokes — owns the identity, so a slip never
+// mints a second tag for the same misconception. Exported so the propose seam slugs the agent's
+// references the SAME way before validating them, closing the mint→reference loop on one canonical form.
+export function slugMisconception(label: string): string {
+  return (
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "_")
+      .replace(/^[_-]+|[_-]+$/g, "") || "untagged"
+  );
+}
+
+// The fade rule (S2; expertise reversal), in one place so the screen and the agent's planner agree.
+// Monotone in mastery: undefined (never seen) or below FADED_AT → full-worked; [FADED_AT, BARE_AT) →
+// faded; at/above BARE_AT → bare. Pure — no clock, no DB — so it is unit-testable as a function of one
+// number and the thresholds can be tuned in one edit.
+export function scaffoldLevel(mastery: number | undefined): ScaffoldLevel {
+  if (mastery === undefined || mastery < FADED_AT) return "full-worked";
+  if (mastery < BARE_AT) return "faded";
+  return "bare";
 }

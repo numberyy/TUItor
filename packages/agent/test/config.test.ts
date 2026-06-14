@@ -99,8 +99,9 @@ describe("readProviderConfig — Codex OAuth provider needs no API key", () => {
     expect(cfg.provider).toBe(CODEX_PROVIDER);
     expect(cfg.model).toBe(DEFAULT_CODEX_MODEL);
     expect(cfg.contextBudget).toBe(DEFAULT_CONTEXT_BUDGET);
-    // The Codex tutor loop defaults to low reasoning effort (fast turns); raise via env.
-    expect(cfg.reasoningEffort).toBe("low");
+    // The tutor loop defaults to medium reasoning effort — the visual-authoring task needs the
+    // deliberation (low collapses to a reflexive prose box even when asked to graph it); tune via env.
+    expect(cfg.reasoningEffort).toBe("medium");
     // The oauth shape carries no apiKey field — no secret lives in the config object.
     expect(Object.keys(cfg).sort()).toEqual([
       "auth",
