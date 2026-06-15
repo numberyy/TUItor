@@ -1,6 +1,12 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import type { Provenance } from "@tuitor/schemas";
 import { Sandbox } from "../src/sandbox";
+
+// The resource-limit tests (memory cap, cycle budget) run a real WASM worker to a hard limit; under
+// full-suite CPU contention that wall-clock can exceed bun's 5s DEFAULT per-test timeout, which would
+// kill the test before the in-guest limit reports (it died at 5090ms in a stress run). Lift the file's
+// default well above that — the happy path still returns in milliseconds; this only widens the ceiling.
+setDefaultTimeout(30_000);
 
 // run_code sandbox tests (v0.2). The Worker + WASM is the boundary; these assert the daemon never
 // crashes and the limits are real. Escape-attempt fixtures are the ACCIDENT class (CONTEXT: the
@@ -9,7 +15,11 @@ import { Sandbox } from "../src/sandbox";
 // security claim. Determinism is load-bearing for replay (ADR-0010): the same source twice must
 // produce byte-identical output, with Date/Math.random frozen from the seed.
 
-const sb = new Sandbox();
+// A generous worker deadline (vs the 10s production default): the resource-limit tests below assert
+// the IN-GUEST cutoff ("interrupted" / "out of memory"), which under full-suite CPU contention can
+// take longer in wall-clock to report than a starved 10s wait allows — widening the backstop lets the
+// in-guest limit win the race deterministically without weakening what is asserted.
+const sb = new Sandbox(60_000);
 afterAll(() => sb.dispose());
 
 const PROV: Provenance = { sessionId: "s", tainted: false };

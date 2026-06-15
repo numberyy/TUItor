@@ -36,6 +36,12 @@ const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 export class Sandbox {
   private worker: Worker | undefined;
 
+  // The wall-clock ceiling for a worker reply (default WORKER_TIMEOUT_MS). Injectable so a test under
+  // heavy full-suite CPU contention can widen it: the in-guest cycle/memory limits still win the race
+  // and report the structured outcome ("interrupted" / "out of memory"), they just need wall-clock
+  // slack to do so before this crash backstop fires. Production constructs it with the default.
+  constructor(private readonly workerTimeoutMs: number = WORKER_TIMEOUT_MS) {}
+
   // Lazily spawn the worker on first run; reused for the session's lifetime. The worker owns
   // the QuickJS WASM module (loaded once), so the spawn cost is paid once.
   private ensureWorker(): Worker {
@@ -76,7 +82,7 @@ export class Sandbox {
 
     // Block synchronously until the worker stores the ready flag or the timeout elapses. A
     // timed-out wait means the worker never replied — a crash — so the run fails structurally.
-    const waited = Atomics.wait(header, 0, 0, WORKER_TIMEOUT_MS);
+    const waited = Atomics.wait(header, 0, 0, this.workerTimeoutMs);
     if (waited === "timed-out") {
       // The worker is in an unknown state (it may have crashed mid-run); drop it so the next run
       // spawns a fresh one rather than racing a possibly-dead worker.

@@ -28,7 +28,9 @@ beforeEach(async () => {
   scriptPath = join(dir, "script.json");
   writeFileSync(scriptPath, JSON.stringify(SCRIPT));
   daemon = await runDaemon(env);
-});
+  // runDaemon spawns a real daemon process; under full-suite contention the bind can outrun the
+  // default 5s hook timeout, so the setup gets a generous ceiling like the test bodies.
+}, 30_000);
 
 afterEach(async () => {
   await supervisor?.stop();
@@ -105,7 +107,9 @@ describe("real-process scripted-agent session", () => {
     await waitUntil(async () => (await itemStatus(r, clock)) === "scheduled");
 
     expect(await itemStatus(r, clock)).toBe("scheduled");
-  });
+    // Generous: three sequential cross-process wakes (the first gated on the agent subprocess spawn),
+    // each polled by waitUntil's load-tolerant ceiling — above their sum so contention never trips it.
+  }, 150_000);
 
   test("agent killed mid-session -> tuitord respawns it -> the session continues from Registrar state", async () => {
     const socketPath = resolvePaths(env).socketPath;
@@ -143,5 +147,7 @@ describe("real-process scripted-agent session", () => {
     // the Item is still present and the session is alive after the respawn.
     await waitUntil(async () => (await itemStatus(r, clock)) !== null);
     expect(await itemStatus(r, clock)).not.toBeNull();
-  });
+    // Generous: a cold agent spawn, a wake, a SIGKILL + respawn (another cold spawn), then a resume
+    // wake — TWO cold spawns on waitUntil's ceiling, so the timeout sits above their combined worst case.
+  }, 240_000);
 });

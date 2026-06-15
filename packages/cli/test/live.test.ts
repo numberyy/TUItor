@@ -140,7 +140,9 @@ beforeEach(async () => {
   process.env.TUITOR_AGENT_SCRIPT = scriptPath;
   env = { ...process.env, TUITOR_DATA_DIR: dir };
   daemon = await runDaemon(env);
-});
+  // runDaemon spawns a real daemon process; under full-suite CPU contention the bind can outrun the
+  // default 5s hook timeout, so the setup gets the same generous ceiling as the test body.
+}, 30_000);
 
 afterEach(async () => {
   await daemon.stop();
@@ -151,10 +153,19 @@ afterEach(async () => {
   else process.env.TUITOR_AGENT_SCRIPT = priorScript;
 }, 15_000);
 
+// Real-process integration budgets. The agent is a REAL spawned subprocess over the REAL socket, so
+// under full-suite CPU contention a wake → mount → canvas-push → render round-trip can take many
+// seconds. These poll loops EXIT EARLY on success, so a generous ceiling never slows the happy path —
+// it only stops the deadline from racing the (load-starved) subprocess. COLD covers the first frame,
+// which waits on the agent subprocess cold start (Bun + adapter load); WARM covers a round-trip once
+// the agent is already running. Sized at 25ms/try (≈30s / ≈15s); the test timeout sits above their sum.
+const COLD_POLL = 1800; // ≈45s — the first frame, gated on the agent subprocess spawn
+const WARM_POLL = 1000; // ≈25s — a round-trip to an already-running agent (slow under heavy load)
+
 async function waitForFrame(
   setup: { renderOnce: () => Promise<void>; captureCharFrame: () => string },
   needle: string,
-  tries = 400,
+  tries = WARM_POLL,
 ): Promise<string> {
   for (let i = 0; i < tries; i++) {
     await setup.renderOnce();
@@ -213,7 +224,7 @@ test("a scripted-agent live session: seed wakes the agent, the quiz push renders
         event: { kind: "learner_message", atMs: clock(), text: "Teach me move semantics" },
       },
     });
-    const f1 = await waitForFrame(setup, QUIZ_PROPS.prompt);
+    const f1 = await waitForFrame(setup, QUIZ_PROPS.prompt, COLD_POLL);
     expect(f1).toContain(QUIZ_PROPS.prompt);
 
     // The cells round-trip end-to-end through the REAL socket (v0.3 prereqs §3/§7): the live renderer
@@ -295,7 +306,9 @@ test("a scripted-agent live session: seed wakes the agent, the quiz push renders
     // The live session ends cleanly on stop() — the driver loop resolves and the renderer is destroyed.
     await live.done;
   }
-}, 30_000);
+  // Above the sum of the internal poll budgets (COLD + 2×WARM ≈ 95s) so a load-starved subprocess
+  // trips a clear per-wait error, never a bare test-timeout — and the happy path exits in ~seconds.
+}, 120_000);
 
 // The attempt landed iff mayReveal stops refusing (reveal requires a prior attempt, ADR-0005). It
 // reads the server-side record, so this asserts the attempt Signal actually reached the Registrar —
@@ -303,7 +316,7 @@ test("a scripted-agent live session: seed wakes the agent, the quiz push renders
 async function waitForAttempt(
   conn: Awaited<ReturnType<typeof connectOrSpawn>>,
   clock: () => number,
-  tries = 400,
+  tries = WARM_POLL,
 ): Promise<void> {
   for (let i = 0; i < tries; i++) {
     const res = await call(conn, {
