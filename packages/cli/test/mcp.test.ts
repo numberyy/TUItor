@@ -18,15 +18,18 @@ import {
   createReviewItem,
   getDueReviews,
   getLearnerProfile,
+  MCP_SURFACE,
+  MCP_SURFACE_VERSION,
   type McpCaller,
   recordOutcome,
 } from "../src/mcp";
 
-// The learner-model MCP server (v0.2; roadmap 02 D-8). Tool-level tests against a REAL daemon socket
-// (runDaemon, an in-process daemon bound to a Unix socket): get_due_reviews shape, record_outcome ->
-// an attempt Signal -> FSRS state moves, the judged-outcome refusal at the tool boundary, and the
-// experimental marker on every tool description. The handlers run over an McpCaller seam, so they
-// exercise the real Dispatch front door as the `mcp` caller, exactly as the stdio server would.
+// The learner-model MCP server (v0.2; STABLE since v1.0, roadmap 06 surface freeze). Tool-level tests
+// against a REAL daemon socket (runDaemon, an in-process daemon bound to a Unix socket):
+// get_due_reviews shape, record_outcome -> an attempt Signal -> FSRS state moves, the judged-outcome
+// refusal at the tool boundary, the graduated STABLE marker on every tool description, and the
+// additive deprecation round-trip. The handlers run over an McpCaller seam, so they exercise the real
+// Dispatch front door as the `mcp` caller, exactly as the stdio server would.
 
 let daemon: DaemonRunHandle;
 let env: Record<string, string | undefined>;
@@ -435,23 +438,68 @@ describe("MCP create_review_item", () => {
 });
 
 describe("MCP server build", () => {
-  test("every tool description carries the EXPERIMENTAL marker", async () => {
-    const caller = await mcpCaller();
-    const server = buildMcpServer(
-      caller,
-      () => 0,
-      async () => ({ session: "s", activity: "a" }),
-    );
-    // Reach into the registered tools to assert the marker (the SDK keeps them on the server).
-    const tools = (
-      server as unknown as { _registeredTools: Record<string, { description?: string }> }
-    )._registeredTools;
+  function registeredTools(
+    overrides?: Partial<typeof MCP_SURFACE>,
+  ): Record<string, { description?: string }> {
+    const saved = { ...MCP_SURFACE };
+    if (overrides) Object.assign(MCP_SURFACE, overrides);
+    // A no-op caller: buildMcpServer only registers tool handlers, it never sends until a tool runs.
+    const noopCaller: McpCaller = { send: () => Promise.reject(new Error("not called")) };
+    try {
+      const server = buildMcpServer(
+        noopCaller,
+        () => 0,
+        async () => ({ session: "s", activity: "a" }),
+      );
+      // Reach into the registered tools to read each description (the SDK keeps them on the server).
+      return (server as unknown as { _registeredTools: Record<string, { description?: string }> })
+        ._registeredTools;
+    } finally {
+      Object.assign(MCP_SURFACE, saved);
+    }
+  }
+
+  test("the surface has graduated: every tool description carries the STABLE marker, none EXPERIMENTAL", () => {
+    const tools = registeredTools();
     const names = Object.keys(tools);
     expect(names).toEqual(
-      expect.arrayContaining(["get_due_reviews", "get_learner_profile", "record_outcome"]),
+      expect.arrayContaining([
+        "get_due_reviews",
+        "get_learner_profile",
+        "record_outcome",
+        "create_review_item",
+      ]),
     );
     for (const name of names) {
-      expect(tools[name]?.description ?? "").toContain("EXPERIMENTAL");
+      const desc = tools[name]?.description ?? "";
+      // STABLE (MCP surface v1). — the graduated, frozen marker; the experimental wording is gone.
+      expect(desc).toContain(`STABLE (MCP surface v${MCP_SURFACE_VERSION})`);
+      expect(desc).not.toContain("EXPERIMENTAL");
     }
+  });
+
+  test("a deprecation marker round-trips into the tool description (additive, never silent)", () => {
+    // Mark one tool deprecated via the surface table (the additive deprecation mechanism). The
+    // description must then carry the DEPRECATED marker with since/removeAfter/replacement/reason —
+    // a host client (and the changelog) reads the deprecation uniformly, at the tool boundary.
+    const tools = registeredTools({
+      record_outcome: {
+        tier: "deprecated",
+        since: 1,
+        deprecated: {
+          deprecated: true,
+          since: "1.0",
+          removeAfter: "2.0",
+          replacement: "submit_outcome",
+          reason: "renamed for clarity",
+        },
+      },
+    });
+    const desc = tools.record_outcome?.description ?? "";
+    expect(desc).toContain("DEPRECATED (since 1.0, removed after 2.0; use submit_outcome)");
+    expect(desc).toContain("renamed for clarity");
+    // The other tools are untouched — the deprecation is scoped to the one marked surface entry.
+    expect(tools.get_due_reviews?.description ?? "").toContain("STABLE");
+    expect(tools.get_due_reviews?.description ?? "").not.toContain("DEPRECATED");
   });
 });

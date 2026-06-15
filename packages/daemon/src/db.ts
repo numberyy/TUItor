@@ -323,6 +323,32 @@ const MIGRATIONS: { id: number; up: string }[] = [
       ALTER TABLE sessions ADD COLUMN restriction_source_path TEXT;
     `,
   },
+  {
+    id: 11,
+    up: `
+      -- The extension install ledger (roadmap 06 "The installed rung"; ADR-0014/0019/0021). TRUST
+      -- LIVES IN THIS TABLE, NOT THE FILESYSTEM: a row here means a human ran 'tuitor install <dir>'
+      -- and vouched for the code (like bless), so startup re-registration reads already-installed
+      -- rows from here and never promotes a dir it merely finds on disk. id is name@version (a new
+      -- version is a distinct install, like the components table). manifest is the parsed
+      -- ExtensionManifest stored as JSON data (no module ever executed to read it). source_path is the
+      -- absolute install dir, kept so re-registration can resolve the contribution modules. installed_ms
+      -- is the injected-clock stamp at the install ceremony (no ambient clock). enabled is RESERVED for
+      -- a future enable/disable toggle (the loader already skips a disabled row; nothing flips it yet,
+      -- so every installed extension is enabled today). The capability artifacts (graders, scene nodes,
+      -- prefabs) live as 'installed'-rung rows in the components table (ext:<name>@<version>), stamped
+      -- from this ledger at install time and re-registered from it at startup.
+      CREATE TABLE extensions (
+        id            TEXT PRIMARY KEY,
+        name          TEXT NOT NULL,
+        version       TEXT NOT NULL,
+        manifest      TEXT NOT NULL,
+        source_path   TEXT NOT NULL,
+        installed_ms  INTEGER NOT NULL,
+        enabled       INTEGER NOT NULL DEFAULT 1
+      );
+    `,
+  },
 ];
 
 // Load the sqlite-vec extension and assert its ABI with SELECT vec_version() (v0.3 prereqs §5: a

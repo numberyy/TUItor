@@ -5,9 +5,11 @@ quizzes, flashcards, annotated code, walkthrough scenes — and the harness rend
 terminal speed. Your learner memory (FSRS scheduling on local SQLite) brings each thing back right
 before you'd forget it. Everything stays on your machine except the model call itself.
 
-> **Status: v0.5 — pre-release.** The full loop works (teach → record → review resurfaces), runs on
-> ChatGPT/Codex or an Anthropic key, and review runs **offline with zero tokens**. The MCP surface is
-> marked experimental. Versions are phases, not dates — see [`docs/roadmap/`](docs/roadmap/).
+> **Status: v0.5 shipped; v1.0 ("the contract") in progress.** The full loop works (teach → record →
+> review resurfaces), runs on ChatGPT/Codex or an Anthropic key, and review runs **offline with zero
+> tokens**. The v1.0 surface freeze is underway: the learner-model MCP surface has now graduated to
+> **stable** under a published [stability & deprecation policy](docs/STABILITY.md). Versions are
+> phases, not dates — see [`docs/roadmap/`](docs/roadmap/).
 
 ## Why
 
@@ -74,15 +76,18 @@ tuitor --help
 
 ## Trust & privacy
 
+The honest, public version of the security posture — what is a real boundary and what is only
+accident-containment — lives in [`SECURITY.md`](SECURITY.md). In short:
+
 - **Local-first.** Learner data leaves the machine only as the LLM API call. The OAuth token is read
   from your data dir and never printed.
-- **Tainted sessions are sandboxed.** When you teach from outside material (a file you point it at),
-  that session is treated as untrusted: it caps at reusable scenes and runs **no** unreviewed
-  generated code. The taint propagates through memory — loading a record born in a tainted session
-  taints the session that reads it. The posture is honest about what is a real boundary (only your uid
-  can open the socket — a filesystem-permission boundary the kernel enforces, *not* a per-connection
-  credential check, which Bun can't do; and fresh generated code requires review before it mounts) and
-  what is only accident-containment (the static import scan).
+- **Restricted sessions run no unreviewed code.** When you teach from outside material (a file you
+  point it at), that session becomes **Restricted**: it caps at reusable scenes and runs **no**
+  unreviewed generated code. Restriction propagates through memory — loading a record born in a
+  Restricted session Restricts the session that reads it. The posture is honest about what is a real
+  boundary (only your uid can open the socket — a filesystem-permission boundary the kernel enforces,
+  *not* a per-connection credential check, which Bun can't do; and fresh generated code requires
+  review before it mounts) and what is only accident-containment (the static import scan).
 
 ## Project layout
 
@@ -98,6 +103,14 @@ A Bun + TypeScript monorepo:
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) to build and test, and [`docs/roadmap/`](docs/roadmap/) for the
 version plan. (Design notes, ADRs, and learner data stay local and are not part of the published tree.)
+
+## Extensions
+
+You can extend TUItor with your own Graders and scene nodes. An extension is a
+directory you deliberately install (`tuitor install <dir>`) — the install act is
+the trust act, exactly like `npm i`. See [`docs/extensions.md`](docs/extensions.md)
+for the authoring guide and [`examples/external-extension/`](examples/external-extension/)
+for a complete working example built outside the package workspace, against the published API.
 
 ## What TUItor refuses to be
 

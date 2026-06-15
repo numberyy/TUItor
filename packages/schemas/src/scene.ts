@@ -678,14 +678,23 @@ export function sceneAtStep(scene: Scene, index: number): PatchResult {
 // or for an unknown Item, the gate degrades to its Item id placeholder.
 export function sceneTextOutline(
   scene: Scene,
-  opts?: { throughStep?: number; gatePrompt?: (item: string) => string | undefined },
+  opts?: {
+    throughStep?: number;
+    gatePrompt?: (item: string) => string | undefined;
+    // An EXTENSION-node outline resolver (roadmap 06 "The installed rung"). The frozen catalog has no
+    // case for an installed extension's node type, so the schema cannot know its real outline — the
+    // renderer, which carries the registered extension renderers, supplies this hook so a DEGRADED
+    // extension node lands on its OWN outline text (`venn: a ∩ b`) instead of the bare `[type]` floor.
+    // Pure (this package never reaches the renderer): absent, or undefined for a type, falls to `[type]`.
+    extensionOutline?: (node: SceneNode) => string | undefined;
+  },
 ): string {
   const through = opts?.throughStep ?? -1;
   const at = sceneAtStep(scene, through);
   // A non-folding base/through index can fail (a malformed step); degrade honestly to the
   // base outline rather than crash — the floor must always produce something.
   const folded = at.ok ? at.value : { version: scene.version, root: scene.root };
-  const lines = [nodeOutline(folded.root, 0)];
+  const lines = [nodeOutline(folded.root, 0, opts?.extensionOutline)];
 
   const steps = scene.steps ?? [];
   for (let i = through + 1; i < steps.length; i++) {
@@ -708,7 +717,11 @@ const EMPHASIS_MARK: Record<NonNullable<TextSpan["emphasis"]>, [string, string]>
 
 // One node's mechanical outline at the given indent depth. Box recurses under its title;
 // drawing nodes (graph/table/chart) summarize their data structure in plain text.
-function nodeOutline(node: SceneNode, depth: number): string {
+function nodeOutline(
+  node: SceneNode,
+  depth: number,
+  extensionOutline?: (node: SceneNode) => string | undefined,
+): string {
   const pad = "  ".repeat(depth);
   switch (node.type) {
     case "code": {
@@ -733,7 +746,7 @@ function nodeOutline(node: SceneNode, depth: number): string {
       );
     case "box": {
       const head = `${pad}${node.title ?? "box"}`;
-      const kids = node.children.map((c) => nodeOutline(c, depth + 1));
+      const kids = node.children.map((c) => nodeOutline(c, depth + 1, extensionOutline));
       return [head, ...kids].join("\n");
     }
     case "graph": {
@@ -896,11 +909,19 @@ function nodeOutline(node: SceneNode, depth: number): string {
       return [fmt(headers), ...body.map(fmt)].join("\n");
     }
     default: {
-      // Exhaustiveness guard: the catalog is explicitly appended-to, so a future SceneNode type
-      // added to the union WITHOUT a case here must be a COMPILE error — not a silent `return
+      // An out-of-catalog node type — an INSTALLED extension's node (the daemon validated the type
+      // against the installed allowlist; the renderer trusts that). Ask the renderer-supplied resolver
+      // for the extension's own outline first, so a degraded extension node lands on its real text
+      // (`venn: a ∩ b`), not a bare `[type]`. Absent/undefined falls to the mechanical `[type]` floor —
+      // degradation still lands, never a blank.
+      const ext = extensionOutline?.(node);
+      if (ext !== undefined) return pad + ext;
+      // Exhaustiveness guard: the FROZEN catalog is explicitly appended-to, so a future built-in
+      // SceneNode type added to the union WITHOUT a case here is a COMPILE error — not a silent `return
       // undefined` (a blank line at the markdown rung, eroding "degradation always lands somewhere
-      // useful, never a blank"). The never-assignment fails the build; the textual fallback keeps the
-      // floor non-empty if this is ever reached at runtime (an out-of-band node).
+      // useful, never a blank"). At the type level the union is exhausted here, so `node` is `never`;
+      // the only way to reach this at RUNTIME is an out-of-catalog extension node cast in (handled
+      // above), whose `[type]` keeps the floor non-empty.
       const _exhaustive: never = node;
       return `${pad}[${(_exhaustive as { type: string }).type}]`;
     }

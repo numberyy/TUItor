@@ -99,7 +99,11 @@ export { PREFAB_NAMES, type Resolved, resolveArtifact } from "./registry";
 export {
   buildGateAffordance,
   codeSegments,
+  type ExtensionRenderChunk,
+  type ExtensionSceneNodeRenderer,
+  extensionNodeOutline,
   mountScene,
+  registerExtensionSceneNodes,
   type SceneGate,
   SceneRenderable,
   type StyledSegment,

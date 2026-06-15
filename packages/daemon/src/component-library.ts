@@ -307,6 +307,28 @@ export class ComponentLibrary {
     return { passed: true };
   }
 
+  // Promote to the installed rung — the deliberate-install trust act (roadmap 06 "The installed rung";
+  // ADR-0014/0019). Reached ONLY from the ExtensionRegistry's install path, which itself is reached
+  // ONLY through the renderer-only `installExtension` route (a human running `tuitor install` =
+  // vouching for the code, like bless). The agent has no path here. Mirrors markBlessed: it stamps the
+  // bless clock (so mayMountRestricted's blessed||installed branch substitutes the STORED reviewed
+  // source) and zeroes the counters. No admission gate is re-run — the human's install IS the review
+  // (the extension ships its own code reviewed at install time, not authored by the agent in-session).
+  // A no-op for an unknown id (the install path stores the row first, then promotes it).
+  markInstalled(id: string): void {
+    if (!this.get(id)) return;
+    this.db.transaction(() => {
+      this.db
+        .query("UPDATE components SET rung = 'installed', blessed_ms = ? WHERE id = ?")
+        .run(this.clock(), id);
+      this.db
+        .query(
+          "UPDATE component_stats SET usage_count = 0, crash_count = 0, last_used_ms = NULL WHERE component_id = ?",
+        )
+        .run(id);
+    })();
+  }
+
   private markBlessed(id: string, snapshot?: CellsDetail): void {
     this.db.transaction(() => {
       // Keep the supplied thumbnail, or preserve the one a prior admission stored (COALESCE) rather than

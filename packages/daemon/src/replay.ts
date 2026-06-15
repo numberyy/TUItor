@@ -61,6 +61,19 @@ function verifyInto(
     // diffing it would be a spurious divergence. Re-drive for its (no-op) effect, never diff it. The
     // canvas pushes it would not produce are irrelevant — pushes are delivery, never response state.
     if (entry.request.method === "startAgent") return;
+    // installExtension/previewExtension READ the filesystem (the extension dir's manifest + every
+    // contributed module) to build their response — an install-ceremony side effect, not a byte-stable
+    // state transition. The dir may be gone (or edited) at replay time, so re-driving and diffing the
+    // response is a spurious divergence (the response embeds disk-derived manifest+scan). Re-drive for
+    // its (idempotent) effect — the durable landing is the install-ledger + installed-rung component
+    // rows, which DO replay from the journaled request — but never diff its own response, same posture
+    // as startAgent (a non-replayable side effect, ADR-0010).
+    if (
+      entry.request.method === "installExtension" ||
+      entry.request.method === "previewExtension"
+    ) {
+      return;
+    }
     // A thinned row's recorded response was dropped by rotation and replaced with a
     // re-derivable placeholder ({outcome:"ok",value:null}); there is nothing recorded to diff
     // against, so re-drive it (to keep the request stream's effects in place for later rows) but

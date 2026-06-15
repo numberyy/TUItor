@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createCliRenderer } from "@opentui/core";
 import {
   type CanvasSource,
@@ -10,6 +13,7 @@ import {
   type RecorderClock,
   type ReviewableComponent,
   recordingsDir,
+  registerExtensionSceneNodes,
   rendererRequest,
   SessionRecorder,
   Shell,
@@ -198,6 +202,14 @@ export async function startLiveSession(
   // Digest) and runs the bless admission gates, submitting the verdict via recordAdmission.
   const componentLoad = (source: string) =>
     import(`data:text/tsx;charset=utf-8,${encodeURIComponent(source)}`);
+  // Register the enabled extensions' scene nodes BEFORE the first canvas op can mount one (roadmap 06
+  // "The installed rung"). The renderer is a separate process from the daemon, so it cannot share the
+  // daemon's in-process render/outline closures: it pulls the installed-rung SOURCE + export names from
+  // the renderer-only enabledSceneNodes route and imports each, then registers the named exports. An
+  // extension that no longer loads is logged and skipped — its node type degrades to the outline floor
+  // (the ladder always lands), never a crashed session. A daemon with no extensions registers an empty
+  // set (see registerLiveSceneNodes for why this load path differs from the component data:-URL one).
+  await registerLiveSceneNodes(client);
   // After each applied op, drive the two read-side producers the audit named as half-wired (P1-5/P1-8):
   //  - usage op → refresh the DURABLE cost-meter footer (the transient header already mirrored the
   //    in-flight number; this reads `sessionUsage` for the cumulative total and re-mounts the pinned
@@ -295,4 +307,52 @@ export async function startLiveSession(
   const reviewComponent = (component: ReviewableComponent, onApproved?: () => void): void =>
     driver.reviewComponent(component, onApproved);
   return { shell, client, done, pushCells, reviewComponent, stop };
+}
+
+// Pull the enabled extensions' scene-node SOURCE from the daemon (renderer-only enabledSceneNodes
+// route) and register the named render/outline exports in the renderer process (roadmap 06 "The
+// installed rung"). An installed extension's node then renders in a real `tuitor` session exactly as
+// it does in the renderer tests. The source is the INSTALLED-rung row the install ceremony already
+// reviewed (as trusted as a blessed component); we materialize it to a private temp module and import
+// it. (We cannot reuse the Generated-Component `data:`-URL load seam here: a `data:` ESM import
+// collapses NAMED exports under Bun, and scene nodes export `render`/`outline` BY NAME — a temp-file
+// import surfaces them, matching the daemon's own filesystem import.) An extension whose module won't
+// load, or whose named exports aren't functions, is skipped (registerExtensionSceneNodes drops a
+// non-callable) — its node type degrades to the outline floor, never a crash. A failed route read
+// leaves the registry empty (no extensions) — the session runs, unknown types floor.
+async function registerLiveSceneNodes(client: DispatchClient): Promise<void> {
+  const res = (await client.call({ method: "enabledSceneNodes", params: {} })).result;
+  if (res.outcome !== "ok") return;
+  const decls = (
+    res.value as {
+      sceneNodes: {
+        type: string;
+        source: string;
+        moduleExt: string;
+        rendererExport: string;
+        outlineExport: string;
+      }[];
+    }
+  ).sceneNodes;
+  if (decls.length === 0) {
+    registerExtensionSceneNodes([]);
+    return;
+  }
+  const modRoot = mkdtempSync(join(tmpdir(), "tuitor-ext-nodes-"));
+  const nodes: { type: string; render: unknown; outline: unknown }[] = [];
+  for (const d of decls) {
+    try {
+      // Materialize under the module's REAL extension (.js/.ts/.mjs), not a forced .mjs: a TS-authored
+      // scene node then imports through Bun's TS path exactly as the daemon's own filesystem import does.
+      const file = join(modRoot, `${d.type}-${Date.now()}${d.moduleExt}`);
+      writeFileSync(file, d.source);
+      const mod = (await import(file)) as Record<string, unknown>;
+      nodes.push({ type: d.type, render: mod[d.rendererExport], outline: mod[d.outlineExport] });
+    } catch (e) {
+      process.stderr.write(
+        `extension scene node "${d.type}" failed to load (degrades to outline): ${String(e)}\n`,
+      );
+    }
+  }
+  registerExtensionSceneNodes(nodes);
 }

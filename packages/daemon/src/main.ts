@@ -129,6 +129,13 @@ export async function runDaemon(
     const tickRaw = env.TUITOR_TICK_INTERVAL_MS;
     const tickIntervalMs = tickRaw ? Number.parseInt(tickRaw, 10) : 1_000;
     wakeTimer = setInterval(() => dispatch.tickSessions(Date.now()), tickIntervalMs);
+    // Re-register every already-installed extension's in-process capability callables BEFORE the socket
+    // accepts traffic (roadmap 06 "The installed rung"). The constructor fires loadInstalled()
+    // fire-and-forget so the daemon object is usable, but a gradeExtensionAttempt arriving before that
+    // async import resolves would Refuse with "no installed extension grader" — a startup race. Awaiting
+    // loadExtensions() here closes the window: installed graders are ready before the first grade. Idempotent
+    // (loadInstalled clears + re-registers), so the redundant re-run over the constructor's fire is safe.
+    await dispatch.loadExtensions();
     // Bind FIRST, then claim the pid file — the bound socket is the real readiness marker, and we
     // only reach here holding the startup lock with the socket confirmed absent/dead, so this
     // process is the one true binder. Refuse to clobber a still-live daemon's pid file (defence in

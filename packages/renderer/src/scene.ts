@@ -363,6 +363,68 @@ export class SceneRenderable extends BoxRenderable {
 // Each returns a Renderable for one node; box recurses. The interpreter owns all geometry —
 // every drawing node is laid out here from the data alone, deterministically.
 
+// ── extension scene nodes (roadmap 06 "The installed rung") ──────────────────────────────
+// An INSTALLED extension contributes a scene-node renderer for a `type` outside the frozen catalog.
+// It rides the SAME degradation discipline as the built-ins: a render fn returns deterministic styled
+// text (chunks, never a raw color — the role picks the color), and an outline fn is the floor rule the
+// degradation ladder lands on. Both are required (an extension node with no outline would break
+// "degradation always lands"). The registry is module-level — exactly like the prefab REGISTRY — and
+// the live driver populates it at session start from the daemon's ENABLED extension set; an absent
+// type falls through renderNode's default to the schema outline, so a disabled/missing extension
+// degrades cleanly rather than crashing.
+
+// One styled run an extension's render fn emits: the text plus an optional theme ROLE (never a raw
+// color — the renderer maps the role to the active theme, honoring the "no raw color" invariant). This
+// is the published contract a third party codes against (documented in docs/extensions.md); it is
+// deliberately opentui-free so an extension author never imports renderer internals.
+export type ExtensionRenderChunk = { text: string; role?: ThemeRole };
+// The render + outline contract an extension scene-node registers. `render` returns deterministic
+// styled runs (no async, no geometry — same discipline as the built-in nodes); `outline` returns the
+// mechanical floor text. `node` is the validated SceneNode (its extra `type`), handed opaquely.
+export type ExtensionSceneNodeRenderer = {
+  render: (node: SceneNode) => ExtensionRenderChunk[];
+  outline: (node: SceneNode) => string;
+};
+
+const EXTENSION_NODES = new Map<string, ExtensionSceneNodeRenderer>();
+
+// Register the ENABLED installed extensions' scene-node renderers (called by the live driver at session
+// start). Replaces the whole set so a re-register after an enable/disable never leaves a stale node.
+export function registerExtensionSceneNodes(
+  nodes: { type: string; render: unknown; outline: unknown }[],
+): void {
+  EXTENSION_NODES.clear();
+  for (const n of nodes) {
+    if (typeof n.render !== "function" || typeof n.outline !== "function") continue;
+    EXTENSION_NODES.set(n.type, {
+      render: n.render as ExtensionSceneNodeRenderer["render"],
+      outline: n.outline as ExtensionSceneNodeRenderer["outline"],
+    });
+  }
+}
+
+// The schema's nodeOutline cannot reach an extension type (the frozen catalog has no case for it), so
+// the renderer carries the extension outline rule. Passed to sceneTextOutline by outlineBody as its
+// `extensionOutline` resolver, so a degraded extension node lands on its OWN registered outline (e.g.
+// `venn: a ∩ b`) rather than the schema's bare `[type]` floor. Undefined for an unregistered type, so
+// the floor falls back to `[type]` — degradation still always lands.
+export function extensionNodeOutline(node: SceneNode): string | undefined {
+  return EXTENSION_NODES.get((node as { type: string }).type)?.outline(node);
+}
+
+// Render one extension node's styled runs into the shared no-wrap TextRenderable. A run's role picks
+// the color through the same ROLE_FG table the built-in spans use (never a raw color); an unknown role
+// falls back to the base text color. An empty render degrades to the node's outline text, so the
+// learner never sees a blank — the degradation mandate holds even inside a contributed node.
+function renderExtensionNode(
+  ctx: RenderContext,
+  entry: ExtensionSceneNodeRenderer,
+  node: SceneNode,
+): TextRenderable {
+  const chunks = entry.render(node).map((c) => (c.role ? ROLE_FG[c.role] : plain)(c.text));
+  return chunksText(ctx, chunks, entry.outline(node));
+}
+
 function renderNode(ctx: RenderContext, node: SceneNode): Renderable {
   switch (node.type) {
     case "code":
@@ -395,11 +457,18 @@ function renderNode(ctx: RenderContext, node: SceneNode): Renderable {
       return renderFlow(ctx, node);
     case "sequence-diagram":
       return renderSequenceDiagram(ctx, node);
-    default:
-      // No remaining catalog nodes lack a renderer in this slice. Throwing here makes redraw's
-      // try/catch land on the mechanical text outline (the T2 rung) rather than render a wrong
-      // shape — every node type has an outline rule in nodeOutline, so the ladder always lands.
+    default: {
+      // An INSTALLED extension's scene-node type is outside the frozen catalog: consult the
+      // extension registry before giving up. A registered renderer renders the node (degrading to its
+      // own outline on an empty render); an UNregistered type (no extension contributes it, or it is
+      // disabled) throws, so redraw's try/catch lands on the mechanical text outline (the T2 rung) —
+      // every type still has SOME outline (the extension's, or the schema's `[type]` floor), so the
+      // ladder always lands. The agent can never reach this branch with a capability: an extension
+      // node type only renders here because a human installed the extension that contributes it.
+      const ext = EXTENSION_NODES.get((node as { type: string }).type);
+      if (ext) return renderExtensionNode(ctx, ext, node);
       throw new Error(`scene node "${(node as SceneNode).type}" has no renderer in this slice`);
+    }
   }
 }
 
@@ -1195,7 +1264,17 @@ function outlineBody(
   gatePrompt?: (item: string) => string | undefined,
 ): TextRenderable {
   const chunks: TextChunk[] = [];
-  for (const line of sceneTextOutline(scene, { throughStep, gatePrompt }).split("\n")) {
+  // Supply the extension-outline resolver so a degraded INSTALLED-extension node lands on its OWN
+  // registered outline (e.g. `venn: a ∩ b`) rather than the schema's bare `[type]` floor (roadmap 06).
+  // The schema can't reach an extension type; the renderer carries the registered renderers, so it
+  // bridges the two here. An unregistered/missing type returns undefined and falls to `[type]` — the
+  // ladder still always lands.
+  const outline = sceneTextOutline(scene, {
+    throughStep,
+    gatePrompt,
+    extensionOutline: extensionNodeOutline,
+  });
+  for (const line of outline.split("\n")) {
     chunks.push(fg(theme.text)(line), plain("\n"));
   }
   return new TextRenderable(ctx, { wrapMode: "none", content: { chunks } as StyledText });

@@ -2,28 +2,64 @@ import { createHash } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
+  type Deprecated,
   type DispatchResponse,
   type HintLadder,
   type Item,
   Item as ItemSchema,
   PROTOCOL_VERSION,
   type Signal,
+  type StabilityTier,
 } from "@tuitor/schemas";
 import { z } from "zod";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 
 // The learner-model MCP server (v0.2; roadmap 02 D-8, prerequisites "MCP-lite transport"). The first
-// PUBLIC protocol surface: a stdio MCP server exposing three tools — get_due_reviews,
-// get_learner_profile, record_outcome — each a thin 1:1 proxy over the daemon socket as the `mcp`
-// caller. EXPERIMENTAL (marked in every tool description). Nobody bypasses the Registrar: a write is
-// an ordinary attempt Signal through the `record` route, and the tool boundary refuses anything an
+// PUBLIC protocol surface: a stdio MCP server exposing four tools — get_due_reviews,
+// get_learner_profile, record_outcome, create_review_item — each a thin 1:1 proxy over the daemon
+// socket as the `mcp` caller. STABLE as of v1.0 (the surface freeze, roadmap 06): the tool names,
+// their input shapes, and their output JSON are frozen under the additive-evolution guarantee
+// (docs/STABILITY.md) — new tools/fields APPEND, nothing is repurposed, and removal of any frozen
+// surface requires a published deprecation cycle. Nobody bypasses the Registrar: a write is an
+// ordinary attempt Signal through the `record` route, and the tool boundary refuses anything an
 // external agent must not submit (a judged GradeReport). Zero-token by construction — it never wakes
 // the tutor or the judge, it only reads and records.
 //
 // Auth/transport: stdio (the host MCP client spawns `tuitor mcp` and speaks JSON-RPC over its
 // stdin/stdout). The daemon is auto-spawned like every other CLI path (connectOrSpawn). The MCP
-// server is an ordinary unprivileged Dispatch client; the socket's peer-credential check is the
-// real boundary, the same one the renderer and agent cross.
+// server is an ordinary unprivileged Dispatch client; the socket's filesystem-permission boundary is
+// the real boundary, the same one the renderer and agent cross.
+
+// The MCP surface version (the versioned changelog contract, docs/STABILITY.md). This is the
+// learner-model MCP surface's OWN version, separate from the CLI package version and the wire
+// PROTOCOL_VERSION: it bumps when a tool is added, a field is added, or a deprecation cycle
+// completes — never silently, and every bump lands in CHANGELOG.md under the MCP heading. v1 is the
+// frozen surface graduated at TUItor v1.0.
+export const MCP_SURFACE_VERSION = 1;
+
+// One tool's stability declaration on the frozen surface (roadmap 06 surface freeze). `tier` is the
+// stability tier the host client can trust (`stable` since v1.0); `since` is the surface version the
+// tool was introduced (the changelog contract); `deprecated`, when present, is the additive
+// deprecation marker — a tool is NEVER removed silently, it is first marked here, surfaced in its
+// description, and removed only after the stated cycle (docs/STABILITY.md). The marker is data, so a
+// host client (and the changelog) reads the deprecation uniformly. A field-level deprecation works
+// the same way: the marker lives in the field's description, additive to the input schema.
+type ToolStability = { tier: StabilityTier; since: number; deprecated?: Deprecated };
+
+// Render a tool's stability declaration into a one-line prefix the host client sees on the
+// description (the SDK ships descriptions verbatim to the client). A stable tool reads "STABLE (MCP
+// surface vN)."; a deprecated tool reads "DEPRECATED (since X, removed after Y; use Z): reason" so an
+// external agent migrates BEFORE the surface changes under it — the deprecation is visible at the
+// tool boundary, not buried in a changelog. Additive: marking a tool deprecated changes only this
+// prefix string, never the tool's input/output shape.
+function stabilityPrefix(s: ToolStability): string {
+  if (s.deprecated) {
+    const use = s.deprecated.replacement ? `; use ${s.deprecated.replacement}` : "";
+    const why = s.deprecated.reason ? `: ${s.deprecated.reason}` : ".";
+    return `DEPRECATED (since ${s.deprecated.since}, removed after ${s.deprecated.removeAfter}${use})${why}`;
+  }
+  return `${s.tier.toUpperCase()} (MCP surface v${MCP_SURFACE_VERSION}).`;
+}
 
 // The Dispatch seam the tool handlers run over — send a method + params, get a response. The socket
 // client satisfies it in production; a recording stub satisfies it in tests, so the handlers are
@@ -31,6 +67,22 @@ import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 export interface McpCaller {
   send(method: string, params: Record<string, unknown>, nowMs: number): Promise<DispatchResponse>;
 }
+
+// The frozen MCP surface: one ToolStability declaration per tool (the versioned changelog contract,
+// docs/STABILITY.md). All four tools are STABLE since surface v1 (the v1.0 freeze). To deprecate a
+// tool additively, set its `deprecated` marker here — `stabilityPrefix` then surfaces it at the tool
+// boundary, and the tool keeps working through the stated removal cycle. A NEW tool appends a row
+// with `since: 2` (and bumps MCP_SURFACE_VERSION) — never repurposing an existing one. Exported so
+// the surface contract is testable (the graduated-surface + deprecation-round-trip tests read it).
+export const MCP_SURFACE: Record<
+  "get_due_reviews" | "get_learner_profile" | "record_outcome" | "create_review_item",
+  ToolStability
+> = {
+  get_due_reviews: { tier: "stable", since: 1 },
+  get_learner_profile: { tier: "stable", since: 1 },
+  record_outcome: { tier: "stable", since: 1 },
+  create_review_item: { tier: "stable", since: 1 },
+};
 
 // The MCP server's own review session (the external agent's review sitting maps to one server run).
 // Created lazily on the first record_outcome so a read-only client (get_due_reviews only) never
@@ -299,13 +351,17 @@ export function buildMcpServer(
   clock: () => number,
   ensureSession: () => Promise<{ session: string; activity: string }>,
 ): McpServer {
-  const server = new McpServer({ name: "tuitor-learner-model", version: "0.2.0-dev" });
+  const server = new McpServer({
+    name: "tuitor-learner-model",
+    version: `${MCP_SURFACE_VERSION}.0.0`,
+  });
   server.registerTool(
     "get_due_reviews",
     {
       description:
-        "EXPERIMENTAL. The learner's due review queue: scheduled Items whose spaced-repetition due " +
-        "time has arrived, as { item, prompt, concepts }. Read-only; zero tokens.",
+        `${stabilityPrefix(MCP_SURFACE.get_due_reviews)} The learner's due review queue: scheduled ` +
+        "Items whose spaced-repetition due time has arrived, as { item, prompt, concepts }. " +
+        "Read-only; zero tokens.",
       inputSchema: {},
     },
     async () => getDueReviews(caller, clock()),
@@ -314,8 +370,9 @@ export function buildMcpServer(
     "get_learner_profile",
     {
       description:
-        "EXPERIMENTAL. The learner-model snapshot: due-review count plus per-Concept mastery " +
-        "(coverage × retention; null mastery means unexplored, never failing). Read-only; zero tokens.",
+        `${stabilityPrefix(MCP_SURFACE.get_learner_profile)} The learner-model snapshot: due-review ` +
+        "count plus per-Concept mastery (coverage × retention; null mastery means unexplored, never " +
+        "failing). Read-only; zero tokens.",
       inputSchema: {},
     },
     async () => getLearnerProfile(caller, clock()),
@@ -324,10 +381,10 @@ export function buildMcpServer(
     "record_outcome",
     {
       description:
-        "EXPERIMENTAL. Record a review attempt for an Item. Provide exactly one of `selfGrade` " +
-        "(again|hard|good|easy) or `correct` (true|false). Recorded as an ordinary review attempt " +
-        "through the Registrar — a judged GradeReport is NOT accepted here (that is the daemon " +
-        "judge's job). Zero tokens.",
+        `${stabilityPrefix(MCP_SURFACE.record_outcome)} Record a review attempt for an Item. Provide ` +
+        "exactly one of `selfGrade` (again|hard|good|easy) or `correct` (true|false). Recorded as an " +
+        "ordinary review attempt through the Registrar — a judged GradeReport is NOT accepted here " +
+        "(that is the daemon judge's job). Zero tokens.",
       inputSchema: RecordOutcomeInput,
     },
     async (input) => recordOutcome(caller, ensureSession, input, clock()),
@@ -336,11 +393,12 @@ export function buildMcpServer(
     "create_review_item",
     {
       description:
-        "EXPERIMENTAL. Turn 'what you just did' into a real reviewable flashcard Item that enters the " +
-        "spaced-repetition queue and surfaces in native review. Give a `concept` label, a `front` " +
-        "(the prompt/question) and `back` (the answer); optional `hints` (a progressive ladder — if " +
-        "omitted, a simple 3-level ladder is synthesized from `back`). Authors the Item the same way " +
-        "the tutor does (propose → ratify → schedule), as the learner's own pedagogy. Zero tokens.",
+        `${stabilityPrefix(MCP_SURFACE.create_review_item)} Turn 'what you just did' into a real ` +
+        "reviewable flashcard Item that enters the spaced-repetition queue and surfaces in native " +
+        "review. Give a `concept` label, a `front` (the prompt/question) and `back` (the answer); " +
+        "optional `hints` (a progressive ladder — if omitted, a simple 3-level ladder is synthesized " +
+        "from `back`). Authors the Item the same way the tutor does (propose → ratify → schedule), " +
+        "as the learner's own pedagogy. Zero tokens.",
       inputSchema: CreateReviewItemInput,
     },
     async (input) => createReviewItem(caller, ensureSession, input, clock()),
@@ -369,7 +427,7 @@ function socketMcpCaller(conn: Conn, sessionRef: () => string | undefined): McpC
   };
 }
 
-// `tuitor mcp`: run the experimental learner-model MCP server over stdio. Auto-spawns the daemon
+// `tuitor mcp`: run the learner-model MCP server over stdio. Auto-spawns the daemon
 // (connectOrSpawn) like every other CLI path, then serves JSON-RPC on stdin/stdout until the host
 // client closes the transport. The review session+activity bootstrap is lazy (first write only), so
 // a host that only reads never opens a session.

@@ -71,7 +71,28 @@ export type GradeInput =
       hintsUsed: number;
     }
   | { graderType: "self_asserted"; selfGrade: FsrsGrade }
-  | { graderType: "judged"; verdict: JudgeVerdict; rubric: JudgeRubric | undefined };
+  | { graderType: "judged"; verdict: JudgeVerdict; rubric: JudgeRubric | undefined }
+  | {
+      // An installed-extension grader (roadmap 06 "The installed rung"). `type` is the extension's
+      // graderType variant id (e.g. "regex") — a graderType no built-in strategy handles — and routes
+      // to the extension's pure callable, which reads the learner's `response` against the Item `body`.
+      // The extension grader returns the SAME GradeOutcome contract the built-ins do, so the daemon's
+      // record path downstream is unchanged. The extension callables are supplied to grade() as the
+      // second argument (the loader's in-memory map); a graderType with no registered grader is a
+      // programming error (the route validated the graderType before calling), surfaced not swallowed.
+      graderType: "extension";
+      type: string;
+      response: string;
+      body: unknown;
+    };
+
+// The extension-grader lookup grade() consults for the `extension` variant: an extension's pure
+// callable keyed by its graderType id. Supplied by the loader's in-memory table (ExtensionRegistry).
+// PURE callables only — no clock, no DB — exactly the contract the built-in strategies honor, validated
+// at install. Absent (or no match) for an `extension` input is a programming error, never a silent pass.
+export type ExtensionGraderLookup = (
+  type: string,
+) => ((input: { response: string; body: unknown }) => GradeOutcome) | undefined;
 
 // What the Grader returns. A graded attempt carries the GradeReport ready for the Registrar. A judged
 // attempt below the confidence floor (or with no rubric to grade against) is NOT graded — it `defer`s,
@@ -122,8 +143,12 @@ function gradedReport(outcome: GradeOutcome): GradeReport {
   return outcome.report;
 }
 
-// The single callable. graderType + raw answer in, GradeOutcome out — the seam ADR-0012 names.
-export function grade(input: GradeInput): GradeOutcome {
+// The single callable. graderType + raw answer in, GradeOutcome out — the seam ADR-0012 names. An
+// installed extension's grader rides the SAME seam: an `extension` input routes through `graders` (the
+// loader's in-memory lookup) to the extension's pure callable, which returns the same GradeOutcome the
+// built-in strategies do — so nothing downstream of the Grader knows or cares the grade came from an
+// extension. The lookup is undefined for every built-in call (the three core strategies never need it).
+export function grade(input: GradeInput, graders?: ExtensionGraderLookup): GradeOutcome {
   switch (input.graderType) {
     case "deterministic": {
       const correct =
@@ -149,6 +174,16 @@ export function grade(input: GradeInput): GradeOutcome {
           rationale: input.verdict.rationale,
         },
       };
+    }
+    case "extension": {
+      // Route to the installed extension's pure callable. No registered grader for the type means the
+      // route called grade() with an extension graderType the loader never registered — a programming
+      // bug (the route is meant to validate the graderType first), surfaced rather than silently passed.
+      const fn = graders?.(input.type);
+      if (!fn) {
+        throw new Error(`grader: no installed extension grader for type "${input.type}"`);
+      }
+      return fn({ response: input.response, body: input.body });
     }
   }
 }

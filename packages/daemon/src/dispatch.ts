@@ -34,6 +34,7 @@ import {
   type Refusal,
   RequestCellsParams,
   RestrictionCause,
+  type Rung,
   RunRequest,
   type RunResult,
   restrictionNotice,
@@ -64,7 +65,8 @@ import { ComponentLibrary } from "./component-library";
 import { Conductor } from "./conductor";
 import { loadVec } from "./db";
 import { type DigestRecords, EventDigest } from "./eventdigest";
-import { grade } from "./grader";
+import { ExtensionRegistry } from "./extensions";
+import { grade, gradeOfOutcome } from "./grader";
 import { Journal } from "./journal";
 import { type ItemProposal, Registrar, type Result, slugMisconception } from "./registrar";
 import { Sandbox } from "./sandbox";
@@ -212,6 +214,9 @@ type RouteCtx = {
   // The Trust module (ADR-0027): the mount route consults it for the Restricted-session mount gate.
   // Passed into the ctx so the trust decision stays in one module, not inlined in the route handler.
   trust: Trust;
+  // The extension loader + installed rung (roadmap 06). The renderer-only installExtension route
+  // drives install() through it; the read routes list installed extensions.
+  extensions: ExtensionRegistry;
 };
 type Route<P> = {
   params: z.ZodType<P>;
@@ -374,6 +379,22 @@ const GradeCodeAttemptParams = z.object({
   context: AttemptContext,
 });
 
+// gradeExtensionAttempt params (roadmap 06 "The installed rung"). An attempt graded by an INSTALLED
+// extension's Grader (a graderType no built-in strategy handles, e.g. "regex"). `graderType` travels
+// as a route param, NOT the Item's frozen `graderType` enum field — the schema enum stays frozen
+// (deterministic|self_asserted|judged); the extension type is resolved at the seam against the loader's
+// in-memory grader table. The extension grader reads `response` against the Item body and returns the
+// same GradeOutcome the built-ins do; the attempt then rides the ordinary `attempted` Signal through
+// the Registrar, exactly like gradeCodeAttempt — nobody bypasses it.
+const GradeExtensionAttemptParams = z.object({
+  item: z.string(),
+  graderType: z.string().min(1),
+  activity: z.string(),
+  response: z.string(),
+  hintsUsed: z.number().int().nonnegative(),
+  context: AttemptContext,
+});
+
 // Build the sandbox run for a code Item attempt: the source to execute, its language, and the
 // run's birth provenance. precomputeRun and gradeCodeAttempt share this so the run is constructed
 // once (no duplication, no drift between the precomputed run and the graded one).
@@ -425,12 +446,17 @@ function scanImports(source: string): { ok: true } | { ok: false; reason: string
   return { ok: true };
 }
 
-// Capability-vs-rung gate (M3; manifest.ts §: "capabilities beyond `none` require installed").
-// `installed` is OUT in v0.3, so ANY capability other than "none" (an empty list is also fine) must
-// be Refused — a component that requests tools/prefabs/graders/etc. is asking for a rung that does not
-// exist yet. Called in generateComponent (before store) AND in the rung-aware mount path, so a manifest
-// smuggled past one door is still stopped at the other. Returns the first offending capability to name.
-function disallowedCapability(manifest: Manifest): Capability | undefined {
+// Capability-vs-rung gate (M3; manifest.ts §: "capabilities beyond `none` require installed";
+// roadmap 06 "The installed rung"). A capability beyond "none" requires the `installed` rung — and
+// that rung is granted ONLY by the deliberate-install trust act (the renderer-only installExtension
+// route via the ExtensionRegistry), NEVER by an agent-authored generated component. So the gate KEYS
+// ON RUNG: an installed-rung artifact's caps were human-approved at install and pass; any other rung
+// (quarantined/approved/blessed — the agent's path) is still Refused for any cap !== "none". The agent
+// can never self-grant a capability: generateComponent stores at the quarantined rung, and a manifest
+// smuggled onto a mount artifact is checked against the artifact's stored rung, not its self-claim.
+// Returns the first offending capability to name, or undefined when allowed.
+function disallowedCapability(manifest: Manifest, rung: Rung | undefined): Capability | undefined {
+  if (rung === "installed") return undefined;
   return manifest.capabilities.find((c) => c !== "none");
 }
 
@@ -926,6 +952,79 @@ const ROUTES = {
       return ok({ correct, run });
     },
   }),
+  // gradeExtensionAttempt (roadmap 06 "The installed rung"): an attempt graded by an INSTALLED
+  // extension's Grader. Mirrors gradeCodeAttempt exactly — resolve the Item, grade through the ONE
+  // Grader seam (here the `extension` strategy, routed by graderType to the loader's pure callable),
+  // record the result through the Registrar as an ordinary `attempted` Signal, and wake the agent — so
+  // an extension grade is indistinguishable downstream from a built-in one. The extension graderType
+  // is a route PARAM (the Item's frozen graderType enum is untouched); it is resolved against the
+  // loader's grader table, and the Item body.format must be one the extension grader admits, else
+  // Refused. The extension grader is deterministic by contract, so its result records under the
+  // DETERMINISTIC adapter (collapsed to correctness, with the server-side hint cap applied) — exactly
+  // like gradeCodeAttempt, NOT the judged adapter (which would defer the wake and skip the hint cap).
+  // Renderer-callable: a learner's attempt, the same answer-wake economy as a quiz.
+  gradeExtensionAttempt: route({
+    params: GradeExtensionAttemptParams,
+    handle: ({ reg, extensions, daemon }, p, session, req) => {
+      if (!session) {
+        return refuseResult("gradeExtensionAttempt", "an extension attempt must name its session");
+      }
+      const item = reg.itemState(p.item);
+      if (!item) return refuseResult("gradeExtensionAttempt", `no such item ${p.item}`);
+      const registered = extensions.graderFor(p.graderType);
+      if (!registered) {
+        return refuseResult(
+          "gradeExtensionAttempt",
+          `no installed extension grader "${p.graderType}"; install the extension that contributes it`,
+        );
+      }
+      // The extension grader binds the body formats it declared (the same graderType↔format coupling the
+      // built-ins honor): a format the grader does not admit is an incoherent attempt, Refused at the seam.
+      if (!registered.bodyFormats.includes(item.body.format)) {
+        return refuseResult(
+          "gradeExtensionAttempt",
+          `extension grader "${p.graderType}" does not admit a ${item.body.format} item`,
+        );
+      }
+      const outcome = grade(
+        { graderType: "extension", type: p.graderType, response: p.response, body: item.body },
+        extensions.graderLookup(),
+      );
+      // An extension grader is deterministic by contract (validated at install) — it never defers; a
+      // defer here means the extension returned a judged-style defer it is not entitled to, surfaced.
+      if (!outcome.graded) {
+        throw new Error(`gradeExtensionAttempt: extension grader "${p.graderType}" must not defer`);
+      }
+      // The extension grader is deterministic, so its result records under the DETERMINISTIC adapter,
+      // exactly like gradeCodeAttempt — NOT the judged adapter (judged carries a model verdict and
+      // DEFERS the wake to grade-on-reconnect; an extension grade is final, so labeling it judged both
+      // dropped the answer-wake and bypassed the hint cap that every built-in deterministic grade
+      // applies). We collapse the extension's report to correctness (again ⇔ wrong) and let the
+      // Registrar re-derive the grade through the one deterministic policy — which applies the hint cap
+      // server-side (a learner who burned hints then matched cannot earn a clean Good). Reported back is
+      // that capped grade, so the renderer sees what was actually scheduled.
+      const correct = outcome.report.fsrsGrade !== "again";
+      const signal: Signal = {
+        kind: "attempted",
+        item: p.item,
+        activity: p.activity,
+        response: p.response,
+        outcome: { adapter: "deterministic", correct },
+        hintsUsed: p.hintsUsed,
+        context: p.context,
+      };
+      const recorded = reg.record(signal, session);
+      if (!recorded.ok) return recorded;
+      // Same wake as a prefab quiz / a code attempt: a learner who just answered wakes the agent. The
+      // deterministic adapter is the one emitAnswerWake ingests (judged defers), so an extension grade
+      // is now indistinguishable downstream from a built-in one — the same answer-wake economy as a quiz.
+      daemon.emitAnswerWake(session, req.caller, signal);
+      // Report the SAME grade the Registrar scheduled: gradeOfOutcome runs the deterministic outcome
+      // through the one hint-cap policy, so the renderer sees exactly what was recorded (never an
+      // un-capped grade the schedule disagrees with).
+      return ok({ grade: gradeOfOutcome(signal.outcome, p.hintsUsed) });
+    },
+  }),
   mayReveal: route({
     params: z.object({ item: z.string() }),
     handle: ({ reg }, p) => reg.mayReveal(p.item),
@@ -1313,16 +1412,19 @@ const ROUTES = {
           if (!engage.ok) return engage;
         }
       }
-      // Capability-vs-rung gate at mount too (M3): a generated_component artifact carrying a manifest
-      // that requests a capability beyond "none" is Refused — `installed` is OUT in v0.3, so no rung
-      // grants a capability. Guards the path where a manifest is supplied straight on the mount artifact
-      // (not via generateComponent), so the gate cannot be smuggled past the generate door.
+      // Capability-vs-rung gate at mount too (M3; roadmap 06 "The installed rung"): a
+      // generated_component artifact carrying a manifest that requests a capability beyond "none" is
+      // Refused UNLESS the artifact is at the `installed` rung — the only rung that grants a capability,
+      // and only through the deliberate-install trust act. The check keys on the artifact's STORED rung
+      // (by its name@version id), not the manifest's self-claim, so a manifest smuggled onto the mount
+      // artifact can never grant itself a capability the agent's stored row does not hold.
       if (artifact.kind === "generated_component" && artifact.manifest) {
-        const cap = disallowedCapability(artifact.manifest);
+        const rung = library.rungOf(`${artifact.name}@${artifact.version}`);
+        const cap = disallowedCapability(artifact.manifest, rung);
         if (cap) {
           return refuseResult(
             "mount",
-            `the component manifest requests capability "${cap}", which requires the installed rung (OUT in v0.3); only capabilities:["none"] or [] may mount`,
+            `the component manifest requests capability "${cap}", which requires the installed rung; only an installed-rung extension (deliberately installed, ADR-0014/0019) may carry capabilities — a generated component may mount only capabilities:["none"] or []`,
           );
         }
       }
@@ -1460,6 +1562,17 @@ const ROUTES = {
   generateComponent: route({
     params: z.object({ source: z.string(), manifest: Manifest }),
     handle: ({ reg, library }, p, session) => {
+      // The `ext:` name namespace is RESERVED for the install ceremony's capability artifacts (an
+      // installed extension's grader/scene-node/prefab rows are `ext:<name>@<version>`). The agent may
+      // never author into it: a collision would let an agent pre-create a quarantined `ext:venn@1.0.0`
+      // so a later `tuitor install` of that extension serves the agent's source as installed-rung code
+      // (a trust bypass). Refuse the reserved prefix before anything is stored.
+      if (p.manifest.name.startsWith("ext:")) {
+        return refuseResult(
+          "generateComponent",
+          `component name "${p.manifest.name}" uses the reserved "ext:" prefix — that namespace belongs to deliberately-installed extensions (tuitor install), never to an agent-authored component; choose a different name`,
+        );
+      }
       const id = `${p.manifest.name}@${p.manifest.version}`;
       if (library.get(id)) {
         return refuseResult(
@@ -1473,18 +1586,21 @@ const ROUTES = {
           ],
         );
       }
-      // Capability-vs-rung gate (M3): a manifest requesting any capability beyond "none" asks for the
-      // `installed` rung, which is OUT in v0.3 — Refuse before storing, naming the capability.
-      const cap = disallowedCapability(p.manifest);
+      // Capability-vs-rung gate (M3; roadmap 06 "The installed rung"): a manifest requesting any
+      // capability beyond "none" asks for the `installed` rung — granted ONLY by the deliberate-install
+      // trust act, NEVER by an agent-authored component. generateComponent stores at the quarantined
+      // rung (rung `undefined` here — the row does not exist yet), so the gate Refuses: the agent can
+      // never self-grant a capability. An extension contributes capabilities through `tuitor install`.
+      const cap = disallowedCapability(p.manifest, undefined);
       if (cap) {
         return refuseResult(
           "generateComponent",
-          `manifest requests capability "${cap}", which requires the installed rung (OUT in v0.3); a Generated Component may declare only capabilities:["none"] or []`,
+          `manifest requests capability "${cap}", which requires the installed rung; a Generated Component (authored by the agent) may declare only capabilities:["none"] or [] — capabilities come from a deliberately-installed extension, never self-granted`,
           [
             {
               method: "generateComponent",
               description:
-                "re-author with capabilities:[] (a component cannot add tools/prefabs/etc. yet)",
+                "re-author with capabilities:[] (a component cannot add tools/prefabs/etc. — that is an extension)",
             },
           ],
         );
@@ -1595,6 +1711,67 @@ const ROUTES = {
       library.recordAdmission(p.id, p.result, p.snapshot);
       return ok({ recorded: p.id, passed: p.result.passed });
     },
+  }),
+  // installExtension (roadmap 06 "The installed rung"; ADR-0014/0019/0021): the deliberate-install
+  // trust act. RENDERER-ONLY — installing an extension is a human act exactly like bless (the human ran
+  // `tuitor install <dir>`, the CLI showed the manifest + accident-scan summary, the human confirmed),
+  // so the agent can NEVER reach this route even with a hand-crafted envelope. The handler validates +
+  // accident-scans + persists the install-ledger row and the capability artifacts at the installed rung
+  // synchronously (the durable trust landing); the confirm is satisfied by the renderer caller (the
+  // human's y already happened in the CLI). It then warms the in-process capability callables off the
+  // transaction (loadInstalled, fire-and-forget — degradation lands if a module no longer loads). A
+  // malformed/out-of-api-range manifest Refuses loudly. Trust lives in the ledger this writes, NEVER in
+  // a dir on disk: there is no auto-discovery path.
+  // previewExtension (roadmap 06 "The installed rung"): the NON-MUTATING review payload the install
+  // ceremony shows the human BEFORE the trust act. RENDERER-ONLY like installExtension (it reads a
+  // human-supplied dir; the agent never reaches it). Validates the manifest + runs the SAME accident
+  // scan the install gates on, persisting and importing nothing — so the manifest + scan the CLI shows
+  // at the y/N prompt is exactly what installExtension will act on. A malformed/out-of-range/already-
+  // installed extension Refuses loudly here, before the human is ever asked to confirm.
+  previewExtension: route({
+    callers: ["renderer"],
+    params: z.object({ path: z.string().min(1) }),
+    handle: ({ extensions }, p) => {
+      const pre = extensions.preview(p.path);
+      if (!pre.ok) return refuseResult("previewExtension", pre.reason);
+      return ok({ manifest: pre.manifest, scan: pre.scan });
+    },
+  }),
+  installExtension: route({
+    callers: ["renderer"],
+    params: z.object({ path: z.string().min(1) }),
+    handle: ({ extensions }, p) => {
+      // The renderer caller IS the human's deliberate confirm (the CLI showed + asked y/N first), so the
+      // daemon-side confirm accepts. The accident-scan summary still flows back in the result for the
+      // record. The route gate (callers:['renderer']) is what makes this a human-only act structurally.
+      const result = extensions.installSync(p.path, () => true);
+      if (!result.ok) {
+        return refuseResult("installExtension", result.reason);
+      }
+      // Warm the just-installed extension's in-process capability callables off the transaction; the
+      // durable installed-rung rows are already written, so a slow/failed import never blocks or rolls
+      // back the install (degradation lands — a module that won't load is logged, not fatal).
+      void extensions.warm(result.extension.id);
+      return ok({ extension: result.extension });
+    },
+  }),
+  // listExtensions (roadmap 06): the install ledger for `tuitor extensions --list`. A read of the
+  // human's prior install trust acts; any caller may read it (it carries no source, only the ledger).
+  listExtensions: route({
+    params: z.object({}),
+    handle: ({ extensions }) => ok({ extensions: extensions.list() }),
+  }),
+  // enabledSceneNodes (roadmap 06 "The installed rung"): the enabled extensions' scene-node SOURCE +
+  // export names, so the renderer PROCESS can register them at session start (registerExtensionSceneNodes).
+  // RENDERER-ONLY — it returns installed-rung SOURCE (the human's reviewed, vouched-for code), so it is
+  // restricted exactly like componentSource: an agent envelope can never read an extension's source by
+  // this route. The renderer imports each via the same `data:`-URL load path a Generated Component
+  // crosses; an absent/disabled extension simply isn't in the list, so its node type degrades to the
+  // outline floor (the ladder always lands). Carries no live state — a plain read of the install ledger.
+  enabledSceneNodes: route({
+    callers: ["renderer"],
+    params: z.object({}),
+    handle: ({ extensions }) => ok({ sceneNodes: extensions.enabledSceneNodeSources() }),
   }),
   patch: route({
     params: z.object({ handle: z.string(), patch: ScenePatch }),
@@ -1777,6 +1954,10 @@ export class Dispatch {
   private readonly conductor: Conductor;
   private readonly sessions: Sessions;
   private readonly library: ComponentLibrary;
+  // The extension loader + installed rung (roadmap 06): discovers + validates + (on the human's
+  // confirm at the renderer-only installExtension route) registers extension capabilities at the
+  // `installed` rung. loadInstalled() re-registers already-installed ledger rows at startup.
+  private readonly extensions: ExtensionRegistry;
   readonly journal: Journal;
   // The Trust module (ADR-0027): the single home for session restriction — provenance resolution,
   // memory-out propagation, the restrictSession apply, and the mount-gate restriction check.
@@ -1881,6 +2062,13 @@ export class Dispatch {
     // absent (a keyless/extension-less dev box keeps the daemon up; vector search disabled, substring
     // search stands in — no embedding egress regardless, population deferred, local-first).
     this.library = new ComponentLibrary(db, () => this.now, loadVec(db));
+    // The extension loader (roadmap 06 "The installed rung"). Re-registers already-installed ledger
+    // rows' capabilities at startup — it reads the human's prior install trust acts from the DB, never
+    // a dir it finds on disk. Fire-and-forget with logged errors: a missing/broken extension module is
+    // skipped (degradation lands — the daemon never crashes on a since-moved extension dir), and the
+    // re-registration touches only in-memory tables, so the daemon is usable before it resolves.
+    this.extensions = new ExtensionRegistry(db, this.library, () => this.now);
+    void this.extensions.loadInstalled();
     this.journal = new Journal(db);
     // The Trust module owns session restriction over the same DB + Registrar + Journal + injected
     // clock — the apply nests as a savepoint inside handle()'s outer transaction (ADR-0027 atomicity).
@@ -1907,6 +2095,15 @@ export class Dispatch {
         );
       },
     );
+  }
+
+  // Await the in-process re-registration of every enabled installed extension's capability callables
+  // (roadmap 06). The constructor fires loadInstalled() fire-and-forget so the daemon is usable before
+  // extension modules import; this lets a caller that needs the callables READY first — the daemon
+  // startup before it accepts grade traffic, or a test — await them. Idempotent (loadInstalled clears
+  // and re-registers), so a redundant await is safe.
+  async loadExtensions(): Promise<void> {
+    await this.extensions.loadInstalled();
   }
 
   // The session's in-memory component-approval map (id → reviewed source), created lazily. The
@@ -2155,6 +2352,7 @@ export class Dispatch {
           pushReviewComponent: (s, name, version, source, trustPath) =>
             this.pushReviewComponent(s, name, version, source, trustPath),
           trust: this.trust,
+          extensions: this.extensions,
         },
         p.data,
         session ?? "",

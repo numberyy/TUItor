@@ -65,3 +65,6 @@ are gitignored — they're not part of what you'd send in a PR.
 
 Use the issue templates. For a TUI rendering bug, include the output of `tuitor doctor` (your terminal
 caps + provider status — it never prints any secret) and, if you can, the steps that reproduce it.
+
+**Security issues go privately**, not in a public issue — see [`SECURITY.md`](SECURITY.md) for the
+posture and how to report.

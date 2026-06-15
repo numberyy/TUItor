@@ -25,6 +25,7 @@ import { runDoctor } from "./doctor";
 import { buildAnkiRows, toAnkiTsv, toJsonl } from "./export";
 import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
 import { buildLearnPlan } from "./ingestion";
+import { runExtensions, runInstall } from "./install";
 import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
 import { startReviewSession } from "./review";
@@ -747,20 +748,22 @@ usage:
   tuitor export json [track] [outfile]  back up your durable learner state to JSONL (local file, no upload)
   tuitor forget <track> [--yes]  delete a Track and everything under it (dry-run preview without --yes)
   tuitor bless <id>        review a Generated Component's source and bless it into the library
+  tuitor install <dir>     review an extension's manifest + import scan and install it (the trust act)
+  tuitor extensions --list list the extensions you've installed (the install ledger)
   tuitor login             sign in to Codex (ChatGPT) for the agent loop (browser approval)
   tuitor login --from-codex import the Codex CLI's own login (~/.codex/auth.json)
   tuitor logout            remove the stored Codex credential
   tuitor whoami            show whether a Codex credential is present (never the token)
   tuitor doctor            check your terminal + tutor setup, and what to fix if anything's off
-  tuitor mcp               run the experimental learner-model MCP server (stdio)
+  tuitor mcp               run the learner-model MCP server (stdio; stable surface — see docs/STABILITY.md)
   tuitor ping              check that the daemon is up
   tuitor --version         print the version
   tuitor --help            show this message
 
 This is a pre-release build: the loop exists (teach → record → review resurfaces), quizzes,
 flashcards, code annotations and live Scenes render, an editor pane + run_code grade code by
-execution, and review runs offline with zero tokens. The MCP surface is experimental. See
-docs/roadmap for what each version adds.
+execution, and review runs offline with zero tokens. The learner-model MCP surface is stable (see
+docs/STABILITY.md). See docs/roadmap for what each version adds.
 `;
 
 if (import.meta.main) {
@@ -787,6 +790,15 @@ if (import.meta.main) {
       process.exit(2);
     }
     await runBless(id);
+  } else if (cmd === "install") {
+    const dir = process.argv[3];
+    if (!dir || dir.startsWith("--")) {
+      process.stderr.write("usage: tuitor install <extension-dir>\n");
+      process.exit(2);
+    }
+    await runInstall(dir);
+  } else if (cmd === "extensions") {
+    await runExtensions(process.argv.slice(3));
   } else if (cmd === "login") {
     if (process.argv[3] === "--from-codex") {
       await runLoginFromCodex();

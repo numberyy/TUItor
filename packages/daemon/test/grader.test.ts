@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AttemptOutcome, JudgeRubric, JudgeVerdict, RunResult } from "@tuitor/schemas";
+import type { ExtensionGraderLookup, GradeOutcome } from "../src/grader";
 import { grade, gradeOfOutcome } from "../src/grader";
 
 // The Grader is the ONE seam (ADR-0012; audit §4 candidate C): graderType + raw answer in, a
@@ -214,5 +215,47 @@ describe("gradeOfOutcome — the rung the Registrar records, off a final Attempt
   test("judged carries its already-decided grade directly, uncapped by hints", () => {
     expect(gradeOfOutcome(judged("good"), 3)).toBe("good");
     expect(gradeOfOutcome(judged("again"), 0)).toBe("again");
+  });
+});
+
+describe("extension strategy — an installed extension's grader rides the one seam (roadmap 06)", () => {
+  // A pure extension grader (the regex-cloze shape the reference extension ships): match the blank
+  // against a pattern carried on the Item body. Same GradeOutcome contract as the built-ins — no
+  // clock, no DB — so nothing downstream of grade() knows the grade came from an extension.
+  const regexGrader = ({ response, body }: { response: string; body: unknown }): GradeOutcome => {
+    const pattern = (body as { blanks?: string[] }).blanks?.[0] ?? "";
+    return {
+      graded: true,
+      report: { fsrsGrade: new RegExp(`^${pattern}$`).test(response) ? "good" : "again" },
+    };
+  };
+  const lookup: ExtensionGraderLookup = (type) => (type === "regex" ? regexGrader : undefined);
+
+  test("an extension grader grades an attempt to a correct GradeReport (matching → Good)", () => {
+    const out = grade(
+      { graderType: "extension", type: "regex", response: "42", body: { blanks: ["\\d+"] } },
+      lookup,
+    );
+    expect(out.graded && out.report.fsrsGrade).toBe("good");
+  });
+
+  test("a non-matching attempt grades Again (the extension owns the correctness decision)", () => {
+    const out = grade(
+      { graderType: "extension", type: "regex", response: "nope", body: { blanks: ["\\d+"] } },
+      lookup,
+    );
+    expect(out.graded && out.report.fsrsGrade).toBe("again");
+  });
+
+  test("an unregistered extension type throws (a route bug, never a silent pass)", () => {
+    expect(() =>
+      grade({ graderType: "extension", type: "unknown", response: "x", body: {} }, lookup),
+    ).toThrow(/no installed extension grader/);
+  });
+
+  test("an extension input with no lookup at all throws (the seam was misused)", () => {
+    expect(() =>
+      grade({ graderType: "extension", type: "regex", response: "x", body: {} }),
+    ).toThrow(/no installed extension grader/);
   });
 });

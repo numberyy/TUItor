@@ -5,6 +5,50 @@ All notable changes to TUItor are recorded here. The format is loosely
 (see `docs/roadmap/`). This file is born with v0.2 — the first version to expose a
 public protocol surface worth tracking.
 
+Public surfaces follow a [stability & deprecation policy](docs/STABILITY.md):
+once a surface is **stable**, evolution is additive (new tools/fields/variants are
+appended, never repurposed) and removal requires a published deprecation cycle. The
+learner-model **MCP surface is versioned** (`MCP surface vN`); every change to it lands
+under a `### MCP surface vN` heading below.
+
+## [1.0.0-dev] — The contract (in progress)
+
+### Changed
+
+- **The learner-model MCP surface graduates to stable.** `get_due_reviews`,
+  `get_learner_profile`, `record_outcome`, and `create_review_item` are no longer marked
+  experimental — they are **MCP surface v1**, frozen under the additive-evolution
+  guarantee ([stability policy](docs/STABILITY.md)). Each tool description now carries its
+  stability tier (`STABLE (MCP surface v1).`) instead of `EXPERIMENTAL.`. The surface still
+  rides 1:1 over the daemon as the `mcp` caller — nothing bypasses the Registrar.
+
+### Added
+
+- **A deprecation mechanism for the frozen surfaces.** Schema-level deprecation metadata
+  (`Deprecated` marker + a `StabilityTier`) lets a tool or field be retired *additively*: it
+  is first marked deprecated (the marker surfaces at the tool boundary —
+  `DEPRECATED (since X, removed after Y; use Z): reason`), then removed only after the stated
+  cycle. No public surface is ever removed silently.
+- **The installed rung — extensions.** The fourth trust rung activates: an extension you
+  deliberately install (`tuitor install <dir>`) registers its Graders and scene nodes at the
+  **installed** rung, mounting in Restricted sessions for the same reason blessed components do
+  (the install act was your review). `tuitor extensions --list` is the install ledger. Trust
+  lives in that ledger, never in a directory on disk — nothing is auto-trusted, and the agent can
+  never install or self-grant a capability. The contribution manifest (`ExtensionManifest`) and
+  the extension API version are frozen under the additive guarantee. See
+  [`docs/extensions.md`](docs/extensions.md) and a reference extension built outside the package
+  workspace, against the published API, in
+  [`examples/external-extension/`](examples/external-extension/) (the v1.0 exit-criterion example).
+- **A public security posture** ([`SECURITY.md`](SECURITY.md)): the honest version — what is a
+  real boundary (human review before generated code runs; the socket's filesystem-permission
+  boundary), what is only accident-containment (the static import scan, the PluginHost), and how
+  restriction propagates through learner memory.
+
+### MCP surface v1
+
+- Introduced `get_due_reviews`, `get_learner_profile`, `record_outcome` (v0.2) and
+  `create_review_item` (v0.4); graduated experimental → stable at v1.0.
+
 ## [0.5.0-dev] — It ships (in progress)
 
 ### Added

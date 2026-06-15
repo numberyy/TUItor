@@ -89,6 +89,12 @@ export const ItemBody = z.discriminatedUnion("format", [
 ]);
 export type ItemBody = z.infer<typeof ItemBody>;
 
+// The closed set of body formats, named so other schemas (the extension manifest's grader
+// declaration) can bind to it without re-listing the literals. Additive: a new body variant
+// appends here; nothing repurposes a format string.
+export const BodyFormat = z.enum(["mcq", "cloze", "code_task", "flashcard", "explain_back"]);
+export type BodyFormat = z.infer<typeof BodyFormat>;
+
 // Pre-authored hint ladder (plans/11 §4): levels 1–3, delivered instantly and offline,
 // escalation state server-side. Required for review-eligible Items — all v0.1 Items
 // are review-eligible, so the schema requires exactly levels 1, 2, 3.
