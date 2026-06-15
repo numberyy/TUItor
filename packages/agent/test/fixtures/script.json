@@ -64,9 +64,34 @@
             "artifact": {
               "kind": "prefab",
               "name": "quiz",
-              "props": {}
+              "props": {
+                "item": "scr-i1",
+                "activity": "scr-a1",
+                "prompt": "Explain borrowing",
+                "context": "lesson",
+                "hints": [
+                  {
+                    "level": 1,
+                    "text": "h1"
+                  },
+                  {
+                    "level": 2,
+                    "text": "h2"
+                  },
+                  {
+                    "level": 3,
+                    "text": "h3"
+                  }
+                ],
+                "mode": {
+                  "format": "mcq",
+                  "options": ["a", "b"],
+                  "answerIndex": 0
+                }
+              }
             },
-            "placement": "flow"
+            "placement": "flow",
+            "coupledPretest": true
           }
         }
       }

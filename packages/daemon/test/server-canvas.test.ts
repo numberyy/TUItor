@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { type DispatchResponse, HandshakeReply, PROTOCOL_VERSION } from "@tuitor/schemas";
 import { type DaemonRunHandle, runDaemon } from "../src/main";
+import { VALID_QUIZ_PROPS } from "./helpers";
 import { cleanup, type RawClient, rawConnect, socketPathOf, tempEnv } from "./server-helpers";
 
 // The subscribe_canvas frame over the real socket front (live-session loop design §1): a live
@@ -35,7 +36,7 @@ async function handshaken(): Promise<RawClient> {
 }
 
 const S = "cs";
-const QUIZ = { kind: "prefab" as const, name: "quiz", props: { item: "i1" } };
+const QUIZ = { kind: "prefab" as const, name: "quiz", props: VALID_QUIZ_PROPS };
 
 // Drive a Dispatch call over a raw connection and await its response.
 function call(c: RawClient, method: string, params: unknown, nowMs: number, callId: string) {

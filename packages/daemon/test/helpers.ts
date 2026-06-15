@@ -20,6 +20,18 @@ export const HINTS = [
 export const MCQ: ItemBody = { format: "mcq", options: ["a", "b"], answerIndex: 0 };
 export const REF: ArtifactRef = { artifact: "prefab", name: "quiz", props: {} };
 
+// A schema-valid quiz-prefab props record. The daemon validates a prefab's props against its schema at
+// mount (mount-props validation), so a bare `{item}` no longer mounts — tests that mount a quiz as a
+// stand-in (for snapshot/push/lifecycle, not props content) use this so the mount actually succeeds.
+export const VALID_QUIZ_PROPS = {
+  item: "i1",
+  activity: "a1",
+  prompt: "p",
+  context: "lesson" as const,
+  hints: HINTS,
+  mode: { format: "mcq" as const, options: ["a", "b"], answerIndex: 0 },
+};
+
 // A predict-output code-task body: the read-only starter prints "42"; the learner predicts stdout.
 export const PREDICT_BODY: ItemBody = {
   format: "code_task",
@@ -405,10 +417,22 @@ export function recordCanvasSession(d: Dispatch, session = "canvas-fix"): void {
     concept: "canvas-c1",
   });
   // A prefab mount → push a mount op. The quiz tests gate-i1 (linked to canvas-c1), which the scene
-  // above just encoded, so the encode-before-test gate passes.
+  // above just encoded, so the encode-before-test gate passes. The props are schema-valid (the daemon
+  // validates a prefab's props at mount), so the mount commits and re-drives identically.
   call("mount", {
     handle: "q",
-    artifact: { kind: "prefab", name: "quiz", props: { item: "gate-i1" } },
+    artifact: {
+      kind: "prefab",
+      name: "quiz",
+      props: {
+        item: "gate-i1",
+        activity: "canvas-a1",
+        prompt: "After `let t = s;`, using `s` is?",
+        context: "lesson" as const,
+        hints: HINTS,
+        mode: MCQ,
+      },
+    },
   });
   call("patch", {
     handle: "sc",

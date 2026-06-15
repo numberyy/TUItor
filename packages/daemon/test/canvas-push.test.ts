@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CanvasOp, Scene } from "@tuitor/schemas";
 import { Dispatch, openDb, Registrar } from "../src/index";
-import { req } from "./helpers";
+import { req, VALID_QUIZ_PROPS } from "./helpers";
 
 // The Canvas-push seam (live-session loop design §1): after an authoritative Canvas-mutating route
 // (mount/patch/unmount/advanceStep) commits, the matching CanvasOp is pushed to the session's
@@ -28,7 +28,7 @@ const SCENE: Scene = {
   root: { type: "text", id: "t", spans: [{ text: "intro" }] },
 };
 
-const QUIZ = { kind: "prefab" as const, name: "quiz", props: { item: "i1" } };
+const QUIZ = { kind: "prefab" as const, name: "quiz", props: VALID_QUIZ_PROPS };
 
 describe("Canvas push delivery", () => {
   test("a mount pushes a mount op carrying the live artifact + placement", () => {

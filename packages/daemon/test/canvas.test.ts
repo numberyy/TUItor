@@ -33,6 +33,23 @@ const CODE_SCENE: Scene = {
   },
 };
 
+// A schema-valid quiz props record (mount-props validation: the daemon now validates a prefab's props
+// against its schema at mount, so a bare `{}`/`{item}` no longer mounts). These lifecycle tests are
+// about mount/snapshot/unmount/patch, not props content, so they use a real valid quiz; the
+// props-validation Refusal itself is exercised in its own describe block below.
+const QUIZ_PROPS = {
+  item: "i1",
+  activity: "a1",
+  prompt: "Where does the next midpoint land?",
+  context: "lesson" as const,
+  hints: [
+    { level: 1, text: "h1" },
+    { level: 2, text: "h2" },
+    { level: 3, text: "h3" },
+  ],
+  mode: { format: "mcq" as const, options: ["a", "b"], answerIndex: 0 },
+};
+
 function ok(r: DispatchResponse): unknown {
   expect(r.result.outcome).toBe("ok");
   if (r.result.outcome !== "ok") throw new Error("expected ok");
@@ -54,7 +71,7 @@ describe("Mount / patch / unmount / snapshot lifecycle", () => {
           "mount",
           {
             handle: "h1",
-            artifact: { kind: "prefab", name: "quiz", props: { item: "i1" } },
+            artifact: { kind: "prefab", name: "quiz", props: QUIZ_PROPS },
             placement: "flow",
           },
           10,
@@ -74,7 +91,7 @@ describe("Mount / patch / unmount / snapshot lifecycle", () => {
     expect(snap.mounts[0]?.artifact).toEqual({
       kind: "prefab",
       name: "quiz",
-      props: { item: "i1" },
+      props: QUIZ_PROPS,
     });
 
     ok(d.handle(req("unmount", { handle: "h1" }, 12, "c2", "s")));
@@ -224,7 +241,7 @@ describe("Mount Refusal paths (each named)", () => {
       d.handle(
         req(
           "mount",
-          { handle: "p", artifact: { kind: "prefab", name: "quiz", props: {} } },
+          { handle: "p", artifact: { kind: "prefab", name: "quiz", props: QUIZ_PROPS } },
           10,
           "c0",
           "s",
@@ -280,6 +297,102 @@ describe("Mount Refusal paths (each named)", () => {
       d.handle(req("mount", { handle: "h", artifact: { kind: "bogus" } }, 10, "c0", "s")),
     );
     expect(r.refused).toBe("mount");
+  });
+});
+
+// Prefab props validation at mount (mount-props deepening). MountArtifact carries props as an opaque
+// record, so before this the daemon never validated a prefab's OWN props — a schema-invalid mount
+// returned `ok` and then floored at the renderer, breaking the agent's feedback loop. The daemon now
+// validates the props against the SAME schema the renderer binds (PREFAB_PROPS_SCHEMAS), FIRST in the
+// mount route, and Refuses with a reason naming the offending field — the agent can self-correct.
+describe("Mount prefab-props validation (the daemon validates a prefab's own props)", () => {
+  test("a known prefab with INVALID props is Refused with a reason naming the field, not floored", () => {
+    const { db, d } = mk();
+    openSession(db, "s", false);
+    // animation-transport with a NEGATIVE autoplayMs — schema-invalid (the field is .nonnegative()).
+    const r = refusal(
+      d.handle(
+        req(
+          "mount",
+          {
+            handle: "h",
+            artifact: {
+              kind: "prefab",
+              name: "animation-transport",
+              props: {
+                version: 1,
+                scene: { version: 1, root: { type: "text", id: "t", spans: [{ text: "x" }] } },
+                autoplayMs: -1,
+              },
+            },
+          },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    expect(r.refused).toBe("mount");
+    expect(r.reason).toContain("animation-transport");
+    expect(r.reason).toContain("props invalid");
+    expect(r.reason).toContain("autoplayMs");
+  });
+
+  test("a quiz missing its required prompt is Refused (the field is named) before the encode gate runs", () => {
+    const { db, d } = mk();
+    openSession(db, "s", false);
+    // A quiz with no prompt and no mode — invalid against QuizProps. This Refusal is the PROPS check,
+    // which runs BEFORE the encode-before-test gate (so the reason is about props, not encoding).
+    const r = refusal(
+      d.handle(
+        req(
+          "mount",
+          { handle: "q", artifact: { kind: "prefab", name: "quiz", props: { item: "i1" } } },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    expect(r.refused).toBe("mount");
+    expect(r.reason).toContain('prefab "quiz" props invalid');
+    expect(r.reason).toContain("prompt");
+  });
+
+  test("an unknown prefab name is Refused, naming the known prefabs", () => {
+    const { db, d } = mk();
+    openSession(db, "s", false);
+    const r = refusal(
+      d.handle(
+        req(
+          "mount",
+          { handle: "h", artifact: { kind: "prefab", name: "not-a-prefab", props: {} } },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    expect(r.refused).toBe("mount");
+    expect(r.reason).toContain('unknown prefab "not-a-prefab"');
+    expect(r.reason).toContain("quiz"); // names the known prefabs
+  });
+
+  test("a VALID prefab mount falls through the props check and mounts ok", () => {
+    const { db, d } = mk();
+    openSession(db, "s", false);
+    const m = ok(
+      d.handle(
+        req(
+          "mount",
+          { handle: "h", artifact: { kind: "prefab", name: "quiz", props: QUIZ_PROPS } },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    ) as MountState;
+    expect(m.kind).toBe("prefab");
   });
 });
 
@@ -358,7 +471,7 @@ describe("Patch Refusal paths (each named)", () => {
       d.handle(
         req(
           "mount",
-          { handle: "p", artifact: { kind: "prefab", name: "quiz", props: {} } },
+          { handle: "p", artifact: { kind: "prefab", name: "quiz", props: QUIZ_PROPS } },
           10,
           "c0",
           "s",

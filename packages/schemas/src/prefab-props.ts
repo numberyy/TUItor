@@ -1,6 +1,10 @@
 import { z } from "zod";
+import { CodeActivity, HintLadder, Item } from "./item";
+import { RunResult } from "./runcode";
 import { NodeState, Scene, ScenePatch } from "./scene";
+import { AttemptContext } from "./signal";
 import { SyllabusStatus } from "./syllabus";
+import { WorkedExampleProps as WorkedExampleBody } from "./worked-example";
 
 // The learner-facing advancement cue (G10) carried by an EXPLORATORY prefab: the one consistent line the
 // renderer shows so the learner always knows how to proceed and that talking to the tutor stays reachable
@@ -112,9 +116,12 @@ export const AnimationTransportProps = z
     // The wrapped Scene (with its steps). The transport pages the learner through Scene.steps; the
     // interpreter folds each step with sceneAtStep — no separate frame format, the Scene IS the data.
     scene: Scene,
-    // Optional auto-advance dwell per step in ms. Absent = step-only (the learner pages manually).
-    // The renderer must let the learner pause and must halt at any gate step regardless of this.
-    autoplayMs: z.number().int().positive().optional(),
+    // Optional auto-advance dwell per step in ms. Absent or 0 = step-only (the learner pages
+    // manually). 0 is accepted as "off": the transport already treats it that way (a falsy dwell
+    // never schedules a tick), and the agent naturally passes 0 to mean "no autoplay" — rejecting it
+    // only floored the whole widget at the renderer (the daemon mounts props opaquely). A negative
+    // dwell is still refused. The renderer must let the learner pause and halt at any gate regardless.
+    autoplayMs: z.number().int().nonnegative().optional(),
     // Whether the learner may scrub backward/forward freely (default true at the renderer). A scene
     // whose steps cross a gate disallows scrubbing PAST an unattempted gate — enforced renderer-side
     // off the Scene's gate steps, not by this flag (the flag is only the learner-control affordance).
@@ -238,3 +245,115 @@ export const OverviewMapProps = z
   })
   .strict();
 export type OverviewMapProps = z.infer<typeof OverviewMapProps>;
+
+// --- The v0.1 prefab props (the assessment/display widgets) ---------------------------------------
+// The remaining prefab prop bodies, defined here so the SAME schema object validates a mount on both
+// sides of the seam: the daemon validates a `{kind:"prefab"}` mount's props against PREFAB_PROPS_SCHEMAS
+// before any pedagogy precondition runs (a schema-invalid mount is Refused with a named field, not
+// silently floored at the renderer), and the renderer's registry sources its props column from this same
+// map (object-identity), so the wire validation and the prefab's TS types cannot drift. Each schema
+// reuses the package's component schemas (HintLadder/AttemptContext/Item/CodeActivity/RunResult/Scene)
+// so the validation and the types stay one source. The R3 prefab props above are part of the map too.
+
+const HintsField = { hints: HintLadder };
+const AttemptFields = {
+  item: z.string(),
+  activity: z.string(),
+  context: AttemptContext,
+  ...HintsField,
+};
+
+export const MarkdownProps = z.object({ text: z.string() });
+export const QuizProps = z.object({
+  ...AttemptFields,
+  prompt: z.string(),
+  mode: z.discriminatedUnion("format", [
+    z.object({
+      format: z.literal("mcq"),
+      options: z.array(z.string()),
+      answerIndex: z.number().int(),
+    }),
+    z.object({ format: z.literal("short") }),
+  ]),
+  restore: z
+    .object({ selected: z.number().int().optional(), typed: z.string().optional() })
+    .optional(),
+});
+export const FlashcardProps = z.object({
+  ...AttemptFields,
+  front: z.string(),
+  back: z.string(),
+});
+export const EditorProps = z.object({
+  ...AttemptFields,
+  prompt: z.string(),
+  shape: CodeActivity,
+  source: z.string(),
+  language: z.enum(["js", "ts"]),
+  region: z.object({ start: z.number().int(), end: z.number().int() }).optional(),
+  restore: z.object({ text: z.string().optional() }).optional(),
+});
+export const RatifyProps = z.object({
+  item: z.string(),
+  prompt: z.string(),
+  preview: z.string(),
+  full: Item.optional(),
+});
+export const StatusBarProps = z.object({
+  mastery: z.array(z.object({ concept: z.string(), mastery: z.number().optional() })),
+  reviewDebt: z.number(),
+  usage: z.object({ totalTokens: z.number(), costUsd: z.number().optional() }).optional(),
+});
+export const ExitTicketProps = z.object({
+  session: z.string(),
+  items: z.array(z.object({ item: z.string(), prompt: z.string() })),
+});
+export const OutputProps = z.object({
+  source: z.string(),
+  language: z.enum(["js", "ts"]),
+  result: RunResult,
+});
+// The Scene prefab's props = a single Scene (adaptive-canvas R1: a data visual mounted as a
+// first-class prefab). Reuses the package's Scene so the validation and the interpreter's types cannot
+// drift.
+export const SceneProps = z.object({ scene: Scene });
+export const ExplainBackProps = z.object({
+  verdictId: z.number().int(),
+  prompt: z.string(),
+  response: z.string(),
+  notes: z.string(),
+  misconceptions: z.array(z.string()),
+});
+// The worked-example wire shape = the shared body (version/prompt/steps/restore) composed with the
+// standard attempt fields. `version` is the wire round-trip guard, not a render prop, so the transform
+// validates it then strips it — the prefab's prop type carries no `version` (mirroring the renderer's
+// historical shape, kept identical so the same object validates both sides).
+export const WorkedExampleComposedProps = z
+  .object({ ...AttemptFields, ...WorkedExampleBody.shape })
+  .transform(({ version: _version, ...rest }) => rest);
+
+// The single source of truth for prefab props (mount-props validation deepening). Keyed by the wire
+// name a `{kind:"prefab"}` MountArtifact carries (the same keys as the renderer's PREFAB_NAMES). The
+// daemon mount route looks a mount's props up here and Refuses an unknown name or a parse failure; the
+// renderer's REGISTRY sources its props column from the SAME objects. A future prefab MUST be added on
+// both sides (a coverage test asserts the keys match the renderer's PREFAB_NAMES), so the daemon and
+// renderer can never silently diverge on what a mount's props must be.
+export const PREFAB_PROPS_SCHEMAS: Record<string, z.ZodTypeAny> = {
+  markdown: MarkdownProps,
+  quiz: QuizProps,
+  flashcard: FlashcardProps,
+  editor: EditorProps,
+  ratify: RatifyProps,
+  statusbar: StatusBarProps,
+  exitticket: ExitTicketProps,
+  output: OutputProps,
+  scene: SceneProps,
+  // The hint card reuses the markdown shape (a hint is a markdown card) — same object the renderer binds.
+  hint: MarkdownProps,
+  "explain-back": ExplainBackProps,
+  "worked-example": WorkedExampleComposedProps,
+  "execution-stepper": ExecutionStepperProps,
+  "animation-transport": AnimationTransportProps,
+  "manipulable-param": ManipulableParamProps,
+  "overview-map": OverviewMapProps,
+};

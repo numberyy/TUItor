@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CanvasOp } from "@tuitor/schemas";
 import { Dispatch, openDb, Registrar } from "../src/index";
-import { req } from "./helpers";
+import { req, VALID_QUIZ_PROPS } from "./helpers";
 
 // Transient progress-chrome CanvasOps (progress-UX design §4): agentTool / agentText, and the
 // daemon-pushed `usage` mirror from the reportUsage fold. The transport invariant: each rides the
@@ -21,7 +21,7 @@ function openSession(db: ReturnType<typeof openDb>, session: string) {
   reg.openSession(session, "t", false);
 }
 
-const QUIZ = { kind: "prefab" as const, name: "quiz", props: { item: "i1" } };
+const QUIZ = { kind: "prefab" as const, name: "quiz", props: VALID_QUIZ_PROPS };
 
 describe("transient progress-chrome CanvasOps", () => {
   test("agentTool / agentText / usage push to the LIVE sink", () => {

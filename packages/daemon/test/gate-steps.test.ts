@@ -250,7 +250,21 @@ describe("advanceStep route — gate enforcement through Dispatch", () => {
       d.handle(
         req(
           "mount",
-          { handle: "p", artifact: { kind: "prefab", name: "quiz", props: {} } },
+          {
+            handle: "p",
+            artifact: {
+              kind: "prefab",
+              name: "quiz",
+              props: {
+                item: "i1",
+                activity: "a",
+                prompt: "p",
+                context: "lesson",
+                hints: HINTS,
+                mode: MCQ,
+              },
+            },
+          },
           9001,
           "m",
           S,

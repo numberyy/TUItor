@@ -25,7 +25,26 @@ const SCENE: Scene = {
   root: { type: "text", id: "t", spans: [{ text: "binary search checks the middle" }] },
   steps: [],
 };
-const quiz = (item: string) => ({ kind: "prefab" as const, name: "quiz", props: { item } });
+// A schema-valid quiz props record. The daemon validates a prefab's props at mount (mount-props
+// validation) BEFORE the encode-before-test gate, so an invalid `{item}` would Refuse on props and
+// never reach the gate — these tests must trip the GATE, and the post-encoding/coupled-pretest mounts
+// must clear the props check to reach `ok`, so the quiz carries real props.
+const quiz = (item: string) => ({
+  kind: "prefab" as const,
+  name: "quiz",
+  props: {
+    item,
+    activity: "a",
+    prompt: "Where does the next midpoint land?",
+    context: "lesson" as const,
+    hints: [
+      { level: 1, text: "h1" },
+      { level: 2, text: "h2" },
+      { level: 3, text: "h3" },
+    ],
+    mode: { format: "mcq" as const, options: ["a", "b"], answerIndex: 0 },
+  },
+});
 
 // Drive the mount the way the live agent client does: callTool builds the move, then the client
 // fills the session into params + context before handing it to the daemon (client.ts emitMove).

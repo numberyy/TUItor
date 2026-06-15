@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { MountArtifact, RunResult } from "@tuitor/schemas";
-import { PREFAB_NAMES, resolveArtifact } from "../src/registry";
+import { type MountArtifact, PREFAB_PROPS_SCHEMAS, type RunResult } from "@tuitor/schemas";
+import { PREFAB_NAMES, prefabPropsSchema, resolveArtifact } from "../src/registry";
 import { Shell } from "../src/shell";
 import { ScriptedClient, setupRenderer } from "./helpers";
 
@@ -187,6 +187,26 @@ test("a known prefab with invalid props resolves to a Floor (props validated, no
   }
 });
 
+test("animation-transport with autoplayMs: 0 mounts (step-only), it does not Floor", async () => {
+  // Regression: the agent passes autoplayMs:0 to mean "no autoplay". The daemon mounts props opaquely
+  // (canvas.ts), so the value only meets its schema here — a `.positive()` constraint floored the whole
+  // animation with "props invalid". The transport already treats 0 as off, so the schema accepts it.
+  const artifact: MountArtifact = {
+    kind: "prefab",
+    name: "animation-transport",
+    props: { ...(VALID["animation-transport"] ?? {}), autoplayMs: 0 },
+  };
+  const resolved = resolveArtifact(artifact);
+  expect(resolved.floored).toBe(false);
+  const { shell, dispose } = await freshShell();
+  try {
+    const { renderable } = resolved.mountOn(shell, "flow");
+    expect(renderable.id).toBeTruthy();
+  } finally {
+    dispose();
+  }
+});
+
 test("a non-prefab artifact (a scene) resolves to a Floor — resolveArtifact is the prefab door", async () => {
   const scene: MountArtifact = {
     kind: "scene",
@@ -201,4 +221,19 @@ test("a generated_component resolves to a Floor (v0.1 has no def for it, never a
   const resolved = resolveArtifact({ kind: "generated_component", name: "Foo", version: "1.0.0" });
   expect(resolved.floored).toBe(true);
   expect(resolved.reason).toContain("generated_component");
+});
+
+// Single source of truth (mount-props deepening): the daemon validates a mount's props against
+// PREFAB_PROPS_SCHEMAS before any pedagogy precondition runs; the renderer re-checks on the live path.
+// Both MUST use the IDENTICAL schema object per name, or a mount the daemon admits could still floor at
+// the renderer (the divergence this whole change closes). These two tests fail the moment a prefab is
+// added to one side only, or the registry sources a props schema that is not the shared object.
+test("PREFAB_PROPS_SCHEMAS keys are exactly the registry's PREFAB_NAMES (no one-sided prefab)", () => {
+  expect(new Set(Object.keys(PREFAB_PROPS_SCHEMAS))).toEqual(new Set(PREFAB_NAMES));
+});
+
+test("the registry validates each prefab with the SAME object the daemon does (object-identity)", () => {
+  for (const name of PREFAB_NAMES) {
+    expect(prefabPropsSchema(name)).toBe(PREFAB_PROPS_SCHEMAS[name]);
+  }
 });

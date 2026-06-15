@@ -56,10 +56,25 @@ export const SCRIPT: Script = [
         },
         session: SESSION,
       }),
+      // The quiz mount carries schema-valid props (the daemon validates a prefab's props at mount) and
+      // is declared a coupled-pretest — authored together with the Item as one unit — so the encode-
+      // before-test gate admits it without a prior encoding moment in this short scripted arc.
       dispatch("mount", {
         handle: "q",
-        artifact: { kind: "prefab", name: "quiz", props: {} },
+        artifact: {
+          kind: "prefab",
+          name: "quiz",
+          props: {
+            item: ITEM,
+            activity: ACTIVITY,
+            prompt: "Explain borrowing",
+            context: "lesson",
+            hints: HINTS,
+            mode: MCQ,
+          },
+        },
         placement: "flow",
+        coupledPretest: true,
       }),
     ],
   },
@@ -238,10 +253,24 @@ export const LOOP_SCRIPT: Script = [
         },
         session: LOOP_SESSION,
       }),
+      // Schema-valid quiz props (the daemon validates a prefab's props at mount); declared a
+      // coupled-pretest so the encode-before-test gate admits this cold mount as one authored unit.
       dispatch("mount", {
         handle: "q",
-        artifact: { kind: "prefab", name: "quiz", props: {} },
+        artifact: {
+          kind: "prefab",
+          name: "quiz",
+          props: {
+            item: LOOP_ITEM,
+            activity: LOOP_ACTIVITY,
+            prompt: "Borrowing lets you…",
+            context: "lesson",
+            hints: HINTS,
+            mode: LOOP_MCQ,
+          },
+        },
         placement: "flow",
+        coupledPretest: true,
       }),
     ],
   },

@@ -50,6 +50,28 @@ const dispatch = (method: string, params: Record<string, unknown>): Move => ({
   call: { method, params },
 });
 
+// The shared lesson content. A review-eligible Item requires the full hint ladder (levels 1–3), and
+// the daemon now validates a mount's prefab props at the seam (mount-props validation), so the quiz
+// and worked-example mounts below must carry valid props — the realistic shape, exactly what a live
+// tutor authors. One source for the hints + quiz body so propose and mount cannot drift.
+const EVAL_HINTS = [
+  { level: 1, text: "think about who owns the value" },
+  { level: 2, text: "the original keeps ownership" },
+  { level: 3, text: "you only read it" },
+];
+const EVAL_QUIZ_PROPS = {
+  item: EVAL.item,
+  activity: EVAL.activity,
+  prompt: "Borrowing lets you…",
+  context: "lesson" as const,
+  hints: EVAL_HINTS,
+  mode: {
+    format: "mcq" as const,
+    options: ["read without owning", "take ownership"],
+    answerIndex: 0,
+  },
+};
+
 // The shared opening: open an Activity, propose a deterministic MCQ Item, mount its quiz. The Item is
 // deterministic so the lesson can close with a real scheduled card and an exit ticket — no model.
 function openProposeMount(): Move[] {
@@ -61,18 +83,18 @@ function openProposeMount(): Move[] {
         graderType: "deterministic",
         prompt: "Borrowing lets you…",
         body: { format: "mcq", options: ["read without owning", "take ownership"], answerIndex: 0 },
-        hints: [
-          { level: 1, text: "think about who owns the value" },
-          { level: 2, text: "the original keeps ownership" },
-          { level: 3, text: "you only read it" },
-        ],
+        hints: EVAL_HINTS,
         artifactRef: { artifact: "prefab", name: "quiz", props: {} },
         conceptLinks: [EVAL.concept],
         activityId: EVAL.activity,
       },
       session: EVAL.session,
     }),
-    dispatch("mount", { handle: "q", artifact: { kind: "prefab", name: "quiz", props: {} }, placement: "flow" }),
+    dispatch("mount", {
+      handle: "q",
+      artifact: { kind: "prefab", name: "quiz", props: EVAL_QUIZ_PROPS },
+      placement: "flow",
+    }),
   ];
 }
 
@@ -86,8 +108,9 @@ function anchorWorkedExampleThenCheck(): Move[] {
     dispatch("mount", {
       handle: "we",
       // The worked-example declares the Concept it teaches, so the daemon records the encoding moment
-      // against it (mountConcepts: the declared `concept`). props are opaque to the daemon (renderer
-      // validates them); the body shape mirrors the registry's worked-example contract.
+      // against it (mountConcepts: the declared `concept`). The daemon now validates these props at the
+      // mount seam (mount-props validation), so the body must satisfy the worked-example contract —
+      // including the full hint ladder a review-eligible Item requires.
       concept: EVAL.concept,
       artifact: {
         kind: "prefab",
@@ -105,7 +128,7 @@ function anchorWorkedExampleThenCheck(): Move[] {
           item: EVAL.item,
           activity: EVAL.activity,
           context: "lesson",
-          hints: [{ level: 1, text: "follow who owns the value" }],
+          hints: EVAL_HINTS,
         },
       },
       placement: "flow",

@@ -227,9 +227,34 @@
         "artifact": {
           "kind": "prefab",
           "name": "quiz",
-          "props": {}
+          "props": {
+            "item": "loop-i1",
+            "activity": "loop-a1",
+            "prompt": "Borrowing lets you…",
+            "context": "lesson",
+            "hints": [
+              {
+                "level": 1,
+                "text": "h1"
+              },
+              {
+                "level": 2,
+                "text": "h2"
+              },
+              {
+                "level": 3,
+                "text": "h3"
+              }
+            ],
+            "mode": {
+              "format": "mcq",
+              "options": ["read without owning", "take ownership"],
+              "answerIndex": 0
+            }
+          }
         },
-        "placement": "flow"
+        "placement": "flow",
+        "coupledPretest": true
       },
       "context": {
         "nowMs": 1007000,
@@ -249,7 +274,31 @@
           "artifact": {
             "kind": "prefab",
             "name": "quiz",
-            "props": {}
+            "props": {
+              "item": "loop-i1",
+              "activity": "loop-a1",
+              "prompt": "Borrowing lets you…",
+              "context": "lesson",
+              "hints": [
+                {
+                  "level": 1,
+                  "text": "h1"
+                },
+                {
+                  "level": 2,
+                  "text": "h2"
+                },
+                {
+                  "level": 3,
+                  "text": "h3"
+                }
+              ],
+              "mode": {
+                "format": "mcq",
+                "options": ["read without owning", "take ownership"],
+                "answerIndex": 0
+              }
+            }
           }
         }
       }

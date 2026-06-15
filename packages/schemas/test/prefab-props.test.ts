@@ -4,6 +4,8 @@ import {
   ExecutionStepperProps,
   ManipulableParamProps,
   OverviewMapProps,
+  PREFAB_PROPS_SCHEMAS,
+  QuizProps,
   type Scene,
 } from "@tuitor/schemas";
 
@@ -69,8 +71,11 @@ describe("animation transport — wraps a Scene with learner-paced steps", () =>
   test("autoplayMs is optional (step-only)", () => {
     expect(AnimationTransportProps.safeParse({ version: 1, scene: SCENE }).success).toBe(true);
   });
-  test("a non-positive autoplayMs is refused", () => {
-    expect(AnimationTransportProps.safeParse({ ...base, autoplayMs: 0 }).success).toBe(false);
+  test("autoplayMs: 0 is accepted as step-only (the natural 'off' the transport already honors)", () => {
+    expect(AnimationTransportProps.safeParse({ ...base, autoplayMs: 0 }).success).toBe(true);
+  });
+  test("a negative autoplayMs is refused", () => {
+    expect(AnimationTransportProps.safeParse({ ...base, autoplayMs: -1 }).success).toBe(false);
   });
   test("an invalid wrapped scene is refused (the Scene schema still applies)", () => {
     expect(
@@ -158,5 +163,70 @@ describe("persistent overview / map — you-are-here + plan checklist", () => {
         edges: [],
       }).success,
     ).toBe(false);
+  });
+});
+
+// PREFAB_PROPS_SCHEMAS — the single source of truth for prefab props (mount-props validation). The
+// daemon validates a `{kind:"prefab"}` mount's props against this map before any pedagogy precondition
+// runs; the renderer's registry sources its props column from the SAME objects (a renderer-side test
+// asserts object-identity + that the keys equal the registry's PREFAB_NAMES). This guards the map'
+// shape from the schema side: the exact name set is frozen here, so a prefab added/removed on one side
+// only trips a test rather than silently re-opening the daemon/renderer divergence this closes.
+describe("PREFAB_PROPS_SCHEMAS — the single source of truth for prefab props", () => {
+  // The exact catalog the renderer's PREFAB_NAMES mirrors (the renderer test asserts the equality; this
+  // freezes the set from the schema side so the map cannot silently grow or shrink).
+  const EXPECTED = [
+    "markdown",
+    "quiz",
+    "flashcard",
+    "editor",
+    "ratify",
+    "statusbar",
+    "exitticket",
+    "output",
+    "scene",
+    "hint",
+    "explain-back",
+    "worked-example",
+    "execution-stepper",
+    "animation-transport",
+    "manipulable-param",
+    "overview-map",
+  ];
+
+  test("the map covers exactly the known prefab names (no one-sided addition)", () => {
+    expect(new Set(Object.keys(PREFAB_PROPS_SCHEMAS))).toEqual(new Set(EXPECTED));
+  });
+
+  test("every entry is a usable Zod schema with safeParse", () => {
+    for (const name of EXPECTED) {
+      const schema = PREFAB_PROPS_SCHEMAS[name];
+      expect(schema).toBeDefined();
+      expect(typeof schema?.safeParse).toBe("function");
+    }
+  });
+
+  test("the map's quiz schema IS the exported QuizProps (one object, not a copy)", () => {
+    expect(PREFAB_PROPS_SCHEMAS.quiz).toBe(QuizProps);
+  });
+
+  test("a valid quiz parses; one missing its prompt fails, naming the field", () => {
+    const valid = {
+      item: "i1",
+      activity: "a1",
+      prompt: "p",
+      context: "lesson",
+      hints: [
+        { level: 1, text: "h1" },
+        { level: 2, text: "h2" },
+        { level: 3, text: "h3" },
+      ],
+      mode: { format: "mcq", options: ["a", "b"], answerIndex: 0 },
+    };
+    expect(PREFAB_PROPS_SCHEMAS.quiz?.safeParse(valid).success).toBe(true);
+    const { prompt: _drop, ...noPrompt } = valid;
+    const r = PREFAB_PROPS_SCHEMAS.quiz?.safeParse(noPrompt);
+    expect(r?.success).toBe(false);
+    if (r && !r.success) expect(JSON.stringify(r.error.issues)).toContain("prompt");
   });
 });

@@ -25,6 +25,7 @@ import {
   MountArtifact,
   type MountState,
   Placement,
+  PREFAB_PROPS_SCHEMAS,
   PROTOCOL_VERSION,
   ProgressSyllabusParams,
   ProposeSyllabusParams,
@@ -1375,6 +1376,31 @@ const ROUTES = {
           "mount",
           'placement "overlay" is render-deferred in v0.1 — use "flow" (inline), "pinned" (footer), or "focus" (full-terminal takeover)',
         );
+      }
+      // Prefab props validation (mount-props deepening). MountArtifact carries prefab props as an opaque
+      // record, so until here the daemon validated the envelope + pedagogy but never the prefab's OWN
+      // props — the renderer was the only place props met their schema, and on failure it floored to a
+      // card the agent never saw. That broke the feedback loop: a schema-invalid mount returned `ok`,
+      // then the learner saw a render error the agent could not self-correct. Validate here, FIRST (after
+      // overlay, before the encode/engagement preconditions), against the SAME schema objects the
+      // renderer's registry binds (PREFAB_PROPS_SCHEMAS), so every later precondition operates on
+      // validated props and the agent gets an actionable Refusal naming the field instead of a silent
+      // floor. Pedagogy/validation is a precondition returning a Refusal, never a thrown exception.
+      if (artifact.kind === "prefab") {
+        const schema = PREFAB_PROPS_SCHEMAS[artifact.name];
+        if (!schema) {
+          return refuseResult(
+            "mount",
+            `unknown prefab "${artifact.name}" — known prefabs: ${Object.keys(PREFAB_PROPS_SCHEMAS).join(", ")}`,
+          );
+        }
+        const parsed = schema.safeParse(artifact.props);
+        if (!parsed.success) {
+          return refuseResult(
+            "mount",
+            `prefab "${artifact.name}" props invalid: ${parsed.error.message} — fix the named field(s) and re-mount`,
+          );
+        }
       }
       // Encode-before-test gate (audit P0-1; pre-v1 audit §2c): a pure-assessment prefab (today `quiz`)
       // mounted against a Concept with NO prior encoding moment this session is premature retrieval, not

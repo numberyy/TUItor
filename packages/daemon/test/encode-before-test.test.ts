@@ -65,7 +65,21 @@ function seed(concept = "c1", item = "i1") {
   return { d, S, call };
 }
 
-const quiz = (item: string) => ({ kind: "prefab" as const, name: "quiz", props: { item } });
+// A schema-valid quiz props record (mount-props validation runs FIRST in the mount route, before the
+// encode-before-test gate): the gate Refusals below must trip on the GATE, not on invalid props, and
+// the post-encoding mounts must clear the props check to reach `ok` — so the quiz carries real props.
+const quiz = (item: string) => ({
+  kind: "prefab" as const,
+  name: "quiz",
+  props: {
+    item,
+    activity: "a",
+    prompt: "Where does the next midpoint land?",
+    context: "lesson" as const,
+    hints: HINTS,
+    mode: MCQ,
+  },
+});
 
 describe("Registrar.mayMountInteractive — server-side encoding state, mirrors mayReveal", () => {
   test("a cold interactive quiz on a never-encoded Concept is REFUSED with the encode-first + coupled-pretest alternatives", () => {
@@ -115,6 +129,9 @@ describe("Registrar.mayMountInteractive — server-side encoding state, mirrors 
         prompt: "Walk the search",
         steps: [{ content: "check the middle" }],
         item: "i1",
+        activity: "a",
+        context: "lesson" as const,
+        hints: HINTS,
       },
     };
     ok(call("mount", { handle: "we", artifact: wexample, concept: "c1" }));
@@ -126,7 +143,14 @@ describe("Registrar.mayMountInteractive — server-side encoding state, mirrors 
     const flashcard = {
       kind: "prefab" as const,
       name: "flashcard",
-      props: { item: "i1", front: "midpoint?", back: "the middle index" },
+      props: {
+        item: "i1",
+        front: "midpoint?",
+        back: "the middle index",
+        activity: "a",
+        context: "lesson" as const,
+        hints: HINTS,
+      },
     };
     ok(call("mount", { handle: "fc", artifact: flashcard, concept: "c1" }));
     ok(call("mount", { handle: "q", artifact: quiz("i1"), concept: "c1" }));
@@ -141,6 +165,7 @@ describe("Registrar.mayMountInteractive — server-side encoding state, mirrors 
         item: "i1",
         activity: "a",
         context: "lesson",
+        hints: HINTS,
         prompt: "fix the off-by-one",
         shape: "fix_this",
         source: "for (let i=0;i<=n;i++){}",

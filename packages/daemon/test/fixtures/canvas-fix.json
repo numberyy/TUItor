@@ -368,7 +368,29 @@
           "kind": "prefab",
           "name": "quiz",
           "props": {
-            "item": "gate-i1"
+            "item": "gate-i1",
+            "activity": "canvas-a1",
+            "prompt": "After `let t = s;`, using `s` is?",
+            "context": "lesson",
+            "hints": [
+              {
+                "level": 1,
+                "text": "h1"
+              },
+              {
+                "level": 2,
+                "text": "h2"
+              },
+              {
+                "level": 3,
+                "text": "h3"
+              }
+            ],
+            "mode": {
+              "format": "mcq",
+              "options": ["a", "b"],
+              "answerIndex": 0
+            }
           }
         }
       },
@@ -391,7 +413,29 @@
             "kind": "prefab",
             "name": "quiz",
             "props": {
-              "item": "gate-i1"
+              "item": "gate-i1",
+              "activity": "canvas-a1",
+              "prompt": "After `let t = s;`, using `s` is?",
+              "context": "lesson",
+              "hints": [
+                {
+                  "level": 1,
+                  "text": "h1"
+                },
+                {
+                  "level": 2,
+                  "text": "h2"
+                },
+                {
+                  "level": 3,
+                  "text": "h3"
+                }
+              ],
+              "mode": {
+                "format": "mcq",
+                "options": ["a", "b"],
+                "answerIndex": 0
+              }
             }
           }
         }
