@@ -24,6 +24,11 @@ under a `### MCP surface vN` heading below.
 
 ### Added
 
+- **`tuitor stop`.** Stop the daemon bound to the active data dir (`TUITOR_DATA_DIR`, else the
+  default store) — SIGTERM so it checkpoints the WAL and reaps its agent children, forcing only an
+  unresponsive one. Idempotent (no daemon / a stale or reused pid all report cleanly, and a pid the
+  OS recycled is never signalled). The daemon persists for reuse, so this is how you reclaim one left
+  by a session pointed at a throwaway dir.
 - **A deprecation mechanism for the frozen surfaces.** Schema-level deprecation metadata
   (`Deprecated` marker + a `StabilityTier`) lets a tool or field be retired *additively*: it
   is first marked deprecated (the marker surfaces at the tool boundary —

@@ -30,6 +30,7 @@ import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
 import { startReviewSession } from "./review";
 import { formatLibrary, formatStats } from "./stats";
+import { runStop } from "./stop";
 import { type AskTrust, applyIngestTrust, runTrust } from "./trust";
 
 // The tuitor CLI: a Dispatch client over the socket. v0.1's commands:
@@ -757,6 +758,7 @@ usage:
   tuitor doctor            check your terminal + tutor setup, and what to fix if anything's off
   tuitor mcp               run the learner-model MCP server (stdio; stable surface — see docs/STABILITY.md)
   tuitor ping              check that the daemon is up
+  tuitor stop              stop the daemon for this data dir (reclaim a throwaway-dir dogfood daemon)
   tuitor --version         print the version
   tuitor --help            show this message
 
@@ -779,6 +781,8 @@ if (import.meta.main) {
     process.stdout.write(`tuitor v${pkg.version}\n`);
   } else if (cmd === "ping") {
     await ping();
+  } else if (cmd === "stop") {
+    await runStop();
   } else if (cmd === "stats") {
     await runStats();
   } else if (cmd === "library") {
