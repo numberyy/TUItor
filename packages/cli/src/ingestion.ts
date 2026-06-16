@@ -50,30 +50,31 @@ export function readSource(
   }
 }
 
-// A cold open SOLICITS the planned lesson arc before the first activity (audit P0-3; pre-v1 §2c):
-// the seed asks the agent to author its Syllabus (proposeSyllabus → ratifySyllabus, the learner's
-// consent point) FIRST, so a fresh `learn` populates the arc visible in `tuitor model` instead of
-// jumping cold into a quiz. The agent still mounts exactly one step per turn; this only orders the
-// plan before the activity. Resume/warm never re-solicits — the arc already exists.
-const PLAN_FIRST =
-  " First propose a short lesson plan (the Concepts we'll walk, anchor/worked-example → faded " +
-  "practice → retrieval) and ratify it, THEN open the first activity.";
-
-// The pure learn decision: given the raw CLI argument, decide the Track label, the opening seed,
-// and whether this is an ingestion. runLearn calls this and then does the I/O (restriction + learn +
-// live session); keeping it pure lets the tests pin the behavior without a socket or renderer.
+// The pure learn decision: given the raw CLI argument, decide the Track label, what the TRANSCRIPT shows
+// (`display`), and what the AGENT receives (`agentSeed`), and whether this is an ingestion. These two are
+// deliberately separate: TUItor NEVER rewrites the learner's words into the teaching instruction and then
+// shows that as a "you said" line. The teaching arc — propose+ratify a syllabus before the first activity,
+// sized to the topic — is the agent's job, driven by the system prompt (prompt.ts) + the teach posture on
+// the Digest and enforced by the server-side encode-before-test gate, not smuggled into the seed.
+// runLearn calls this and then does the I/O (restriction + learn + live session); keeping it pure lets the
+// tests pin the behavior without a socket or renderer.
 export function buildLearnPlan(arg: string): {
   label: string;
-  seed: string;
+  display: string;
+  agentSeed: string;
   ingested: boolean;
   filename?: string;
   path?: string;
 } {
   const src = readSource(arg);
-  if (!src) return { label: arg, seed: `Teach me ${arg}.${PLAN_FIRST}`, ingested: false };
+  // A bare topic: the learner's literal words are BOTH what the transcript shows and what the agent gets.
+  if (!src) return { label: arg, display: arg, agentSeed: arg, ingested: false };
+  // Teaching FROM a file: the transcript shows a clean label (NEVER the inlined file body), while the agent
+  // receives the material as context to teach from.
   return {
     label: src.label,
-    seed: `Teach me from this material (${src.filename}):\n\n${src.content}\n\n${PLAN_FIRST.trim()}`,
+    display: `Learn from ${src.filename}`,
+    agentSeed: `Teach me from this material (${src.filename}):\n\n${src.content}`,
     ingested: true,
     filename: src.filename,
     // The absolute path, the persisted-trust key (ADR-0027 slice 3): runLearn skips restriction when

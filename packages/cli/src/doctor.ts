@@ -1,8 +1,10 @@
 import {
   assertTutorConfigured,
+  CODEX_PROVIDER,
   type CodexAuthStatus,
   codexAuthStatus,
   DEFAULT_PROVIDER,
+  verifyCodexCredential,
 } from "@tuitor/agent";
 import { resolvePaths } from "@tuitor/daemon";
 
@@ -13,8 +15,9 @@ import { resolvePaths } from "@tuitor/daemon";
 //
 // Two halves, both honest:
 //   TERMINAL — truecolor, TERM, multiplexer, and the degradation note (alt-screen default; split-footer
-//     via TUITOR_SCREEN_MODE; braille charts need glyph coverage). Reads env only, so it runs on a dumb
-//     terminal (the degradation ladder always lands somewhere useful).
+//     via TUITOR_SCREEN_MODE; charts render as opentui-native high-res block glyphs on a graphics-capable
+//     terminal — NOT the kitty/sixel protocol — else braille, which needs glyph coverage). Reads env only,
+//     so it runs on a dumb terminal (the degradation ladder always lands somewhere useful).
 //   TUTOR — which provider resolves (or the actionable error), the Codex credential presence + the
 //     non-secret accountId (NEVER the token), whether ANTHROPIC_API_KEY is set.
 // Then a clear "you are good to go" or the exact next step. doctor NEVER throws — it REPORTS a missing
@@ -28,6 +31,10 @@ export type DoctorStatus = {
   provider?: string;
   error?: string;
   codex: CodexAuthStatus;
+  // A LIVE credential check (codex: a real OAuth refresh). Undefined when not applicable (no provider,
+  // or an apiKey provider whose key is validated on first use). When present and `ok:false`, the verdict
+  // is NOT "good to go" — presence resolved but the credential will fail, the swallowed-error regression.
+  liveCheck?: { ok: boolean; detail: string };
 };
 
 function truecolor(env: Record<string, string | undefined>): boolean {
@@ -57,7 +64,15 @@ export function buildDoctorReport(
   lines.push(
     "  note: alt-screen is the default; opt into split-footer with TUITOR_SCREEN_MODE=split-footer.",
   );
-  lines.push("  note: braille charts need a font with Unicode braille glyph coverage to render.");
+  lines.push(
+    "  note: charts render as high-res block glyphs on a graphics-capable terminal (kitty/WezTerm/iTerm2)",
+  );
+  lines.push(
+    "        — opentui's native supersampled blit, NOT the kitty/sixel image protocol; everywhere else",
+  );
+  lines.push(
+    "        they fall back to braille; braille charts need a font with Unicode braille glyph coverage.",
+  );
 
   lines.push("", "TUTOR");
   if (status.provider !== undefined) {
@@ -73,10 +88,28 @@ export function buildDoctorReport(
     }`,
   );
   lines.push(`  ANTHROPIC_API_KEY: ${(env.ANTHROPIC_API_KEY?.length ?? 0) > 0 ? "set" : "unset"}`);
+  if (status.liveCheck !== undefined) {
+    lines.push(
+      `  credential check: ${
+        status.liveCheck.ok
+          ? `OK — ${status.liveCheck.detail}`
+          : `FAILED — ${status.liveCheck.detail}`
+      }`,
+    );
+  }
 
   lines.push("");
-  if (status.provider !== undefined) {
+  // "Good to go" requires BOTH that a provider resolves AND (when a live check ran) that it passed —
+  // presence alone is what made doctor say "good to go" over a dead OAuth token. A live check that
+  // failed gets the actionable re-auth step, not the green light.
+  const liveOk = status.liveCheck?.ok ?? true;
+  if (status.provider !== undefined && liveOk) {
     lines.push(`You are good to go — the tutor will run on ${status.provider}.`);
+  } else if (status.provider !== undefined && status.liveCheck && !status.liveCheck.ok) {
+    lines.push(
+      `Your ${status.provider} sign-in needs attention — ${status.liveCheck.detail}.`,
+      "Run `tuitor login` to re-authenticate (ChatGPT/Codex), then `tuitor doctor` again.",
+    );
   } else {
     lines.push(
       "Next step: run `tuitor login` to sign in to ChatGPT/Codex, " +
@@ -90,10 +123,13 @@ export function buildDoctorReport(
 // readProviderConfig is run through assertTutorConfigured in a try/catch and the actionable message is
 // REPORTED, not raised. The Codex auth read is token-free (presence + accountId only). The data dir is
 // threaded into env so provider auto-detect reads the same auth.json the daemon's agent child will.
-export function runDoctor(
+export async function runDoctor(
   env: Record<string, string | undefined> = process.env,
   out: (s: string) => void = (s) => process.stdout.write(s),
-): void {
+  // The live credential check, injectable so tests run network-free (the default makes pi's real OAuth
+  // refresh). Only invoked for the Codex provider — the one whose presence does not imply validity.
+  verify: (dataDir: string) => Promise<{ ok: boolean; detail: string }> = verifyCodexCredential,
+): Promise<void> {
   const { dataDir } = resolvePaths(env);
   const envWithDir = { ...env, TUITOR_DATA_DIR: dataDir };
   let provider: string | undefined;
@@ -103,6 +139,7 @@ export function runDoctor(
   } catch (e) {
     error = (e as Error).message;
   }
-  const status: DoctorStatus = { provider, error, codex: codexAuthStatus(dataDir) };
+  const liveCheck = provider === CODEX_PROVIDER ? await verify(dataDir) : undefined;
+  const status: DoctorStatus = { provider, error, codex: codexAuthStatus(dataDir), liveCheck };
   out(`${buildDoctorReport(envWithDir, status)}\n`);
 }

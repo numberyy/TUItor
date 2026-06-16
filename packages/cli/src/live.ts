@@ -10,6 +10,7 @@ import {
   driveLive,
   KEEP_RECORDINGS,
   type LiveDriver,
+  type OnAppliedOp,
   type RecorderClock,
   type ReviewableComponent,
   recordingsDir,
@@ -132,6 +133,14 @@ export function liveActivity(session: string): string {
   return `${session}:live`;
 }
 
+// The Dispatch methods whose tool-op END means the syllabus arc moved (Phase 3c). A `tool` CanvasOp carries
+// the raw method name; on the END of one of these the daemon has committed a plan/cursor change, so the host
+// reads syllabusState and re-stamps the pinned plan rail (refreshSpine). proposeSyllabus alone shows nothing
+// (only ratified entries render), but ratify/progress move the visible rail — all three are watched so a
+// re-propose-then-ratify path always lands. ratifySyllabus is the one that first populates the rail; a
+// progressSyllabus moves the you-are-here marker as the lesson advances.
+const SYLLABUS_TOOL_METHODS = new Set(["proposeSyllabus", "ratifySyllabus", "progressSyllabus"]);
+
 // A coalescing single-flight wrapper for an idempotent async producer (adversarial P2). Triggering it
 // while a run is in flight does NOT start a second concurrent run — it schedules exactly ONE trailing
 // run after the current one settles, so the last trigger's effect always lands without two runs ever
@@ -158,6 +167,56 @@ export function coalesceSingleFlight(run: () => Promise<void>): () => void {
     });
   };
   return fire;
+}
+
+// The after-each-op hook the live run loop fires (driveLive's onApplied seam). It drives the read-side
+// producers the audit/review named as half-wired, WITHOUT coupling those reads into the driver's apply()
+// (a unit test that pushes a bare op stream never triggers them). Built per session (it owns the
+// per-session coalescer latches); each fire receives the live driver, so it is pure of session state and
+// fully unit-testable against a stub driver — the same export-for-test posture as coalesceSingleFlight:
+//
+//  - `usage` op → refresh the DURABLE cost-meter footer (P1-8). The transient header already mirrored the
+//    in-flight number; this reads `sessionUsage` for the cumulative total and re-mounts the pinned bar.
+//  - a syllabus-mutating tool op END (proposeSyllabus/ratifySyllabus/progressSyllabus committed) → refresh
+//    the pinned plan SPINE (Phase 3c). The review found setSpine had ZERO production callers, so the rail
+//    stayed collapsed at height 0 forever in a real `tuitor learn` session; THIS is the missing wire — the
+//    daemon's arc moved, so read syllabusState and re-stamp the you-are-here rail (refreshSpine).
+//  - any `mount` op (the agent's turn produced something on screen) → poll `judgeDeferred` and mount the
+//    explain-back self-grade card for any below-confidence verdict the judge deferred to the learner (P1-5).
+//
+// The two refreshes are SINGLE-FLIGHT (adversarial P2): a burst (`usage` ×N, or ratify→progress) would
+// otherwise fire overlapping reads that race on the one status-bar / one spine (read-then-remount is
+// check-then-act) and could stack or orphan it. Each coalescer holds one refresh in flight and folds the
+// burst into a single trailing refresh, so the final state always lands without two runs overlapping. The
+// latch is built lazily on the first triggering op (the driver is in hand there) and then serves every
+// later one for the life of the session. Every producer is fire-and-forget; a rejected read is surfaced
+// loudly to stderr (never swallowed) and only lags a footer/spine/self-grade card — it gates no pedagogy.
+export function makeLiveOnApplied(): OnAppliedOp {
+  let refreshCost: (() => void) | undefined;
+  let refreshSpine: (() => void) | undefined;
+  return (op: CanvasOp, drv: LiveDriver): void => {
+    if (op.type === "usage") {
+      refreshCost ??= coalesceSingleFlight(async () => {
+        await drv
+          .refreshCostMeter()
+          .catch((e) => process.stderr.write(`cost-meter refresh failed: ${String(e)}\n`));
+      });
+      refreshCost();
+    }
+    if (op.type === "tool" && op.phase === "end" && SYLLABUS_TOOL_METHODS.has(op.name)) {
+      refreshSpine ??= coalesceSingleFlight(async () => {
+        await drv
+          .refreshSpine()
+          .catch((e) => process.stderr.write(`plan-spine refresh failed: ${String(e)}\n`));
+      });
+      refreshSpine();
+    }
+    if (op.type === "mount") {
+      drv
+        .mountDeferredExplainBacks()
+        .catch((e) => process.stderr.write(`explain-back producer failed: ${String(e)}\n`));
+    }
+  };
 }
 
 // Stand up the live session: a renderer in this process, a Shell with the learner-message footer,
@@ -210,40 +269,7 @@ export async function startLiveSession(
   // (the ladder always lands), never a crashed session. A daemon with no extensions registers an empty
   // set (see registerLiveSceneNodes for why this load path differs from the component data:-URL one).
   await registerLiveSceneNodes(client);
-  // After each applied op, drive the two read-side producers the audit named as half-wired (P1-5/P1-8):
-  //  - usage op → refresh the DURABLE cost-meter footer (the transient header already mirrored the
-  //    in-flight number; this reads `sessionUsage` for the cumulative total and re-mounts the pinned
-  //    status-bar — the read side that was dead).
-  //  - any mount (the agent's turn produced something on screen) → poll `judgeDeferred` and mount the
-  //    explain-back self-grade card for any below-confidence verdict the judge handed to the learner
-  //    (the self-grade producer that nothing read). A keyless deployment defers every explain-back to the
-  //    learner, so this is the ONLY surface for them — review never waits on a model.
-  // Fire-and-forget like every renderer push; a rejected read is surfaced loudly to stderr (never
-  // swallowed) and only lags a footer/self-grade card — it gates no pedagogy.
-  //
-  // refreshCostMeter SINGLE-FLIGHT (adversarial P2): a burst of `usage` ops would otherwise fire
-  // overlapping fire-and-forget refreshes that race on the driver's one status-bar handle
-  // (read-then-unmount-then-remount is check-then-act) and can stack or orphan the pinned bar. The
-  // coalescer holds one refresh in flight and folds concurrent `usage` ops into a single trailing
-  // refresh, so the final cumulative number always lands without ever running two refreshes at once.
-  // Built on the first `usage` op (the driver is in hand there); the same coalescer then serves every
-  // later `usage` op, so two refreshes never overlap for the life of the session.
-  let refreshCost: (() => void) | undefined;
-  const onApplied = (op: CanvasOp, drv: LiveDriver): void => {
-    if (op.type === "usage") {
-      refreshCost ??= coalesceSingleFlight(async () => {
-        await drv
-          .refreshCostMeter()
-          .catch((e) => process.stderr.write(`cost-meter refresh failed: ${String(e)}\n`));
-      });
-      refreshCost();
-    }
-    if (op.type === "mount") {
-      drv
-        .mountDeferredExplainBacks()
-        .catch((e) => process.stderr.write(`explain-back producer failed: ${String(e)}\n`));
-    }
-  };
+  const onApplied = makeLiveOnApplied();
   const driver = driveLive(
     shell,
     client,

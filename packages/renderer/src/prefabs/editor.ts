@@ -35,6 +35,12 @@ import { runGuarded } from "./run-guarded";
 // whole source is editable (the fix_this shape). [r] runs without grading (a scratch run); the run
 // output mounts inline via the output prefab. Hints reuse the shared affordance (prefabs/hint.ts).
 
+// The editable textarea height cap (Phase 3b — bound the active activity): a long fix_this source would
+// otherwise size the textarea to its full line count and eat the whole bounded stage / screen. Clamp it
+// so a long source scrolls WITHIN the textarea instead of growing without bound; a short snippet still
+// gets a snug box (the Math.max(3, …) floor below).
+const EDITOR_MAX_ROWS = 16;
+
 export type EditorProps = {
   item: string;
   activity: string;
@@ -138,7 +144,14 @@ class EditorRenderable extends BoxRenderable {
     const initialText = props.restore?.text ?? (props.shape === "predict_output" ? "" : hole);
     this.editor = new TextareaRenderable(ctx, {
       id: `editor-area-${props.item}`,
-      height: props.shape === "predict_output" ? 3 : Math.max(3, hole.split("\n").length + 1),
+      // The editable textarea is sized to its content but CLAMPED (Phase 3b — bound the active activity):
+      // an unbounded `lines+1` let a long fix_this source render a giant textarea that ate the whole
+      // stage/screen. Cap at EDITOR_MAX_ROWS so a long source scrolls within the textarea instead, while
+      // a short snippet still gets a snug box (the Math.max floor).
+      height:
+        props.shape === "predict_output"
+          ? 3
+          : Math.min(EDITOR_MAX_ROWS, Math.max(3, hole.split("\n").length + 1)),
       width: "100%",
       initialValue: initialText,
       textColor: theme.text,

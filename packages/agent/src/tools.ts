@@ -3,6 +3,7 @@ import {
   DifficultyEstimate,
   GraderType,
   HintLadder,
+  InterleaveDueParams,
   ItemBody,
   Manifest,
   MintMisconceptionParams,
@@ -150,7 +151,7 @@ export const TUTORING_TOOLS: TutoringTool[] = [
   tool({
     method: "proposeSyllabus",
     description:
-      "Author the planned lesson arc for this Track: an ORDERED list of Concept ids the learner will walk (anchor/worked-example → faded practice → independent retrieval). Plan the arc SIZED TO THE TOPIC — a big subject gets many Concepts, a small one a few; there is no cap. Do this FIRST on a cold open, before the first activity — it is the learner's consent point. The Concept ids MUST already exist: upsertConcept each one FIRST, then list those SAME ids here. `track` is the stable handle placeTrack returned (or, before you have placed, any value — the daemon resolves your session's Track); thread the same handle every turn so the plan is ONE durable curriculum, not re-invented prose. A re-propose is a revision (per-Concept upsert: prior consent/progress survive, only the order moves). You still mount exactly ONE step per turn, then KEEP TEACHING lesson by lesson until the arc is done.",
+      "Author the planned lesson arc for this Track: an ORDERED list of Concept ids the learner will walk (anchor/worked-example → faded practice → independent retrieval). Plan the arc to TEACH THE TOPIC THOROUGHLY — enough Concepts to do it justice, each taught with real DEPTH across several turns, never compressed into a few shallow steps that rush to a quiz. A meaty topic earns a SUBSTANTIAL, multi-lesson arc; do NOT artificially cap or shorten it — keep teaching until the topic is genuinely covered. Do this FIRST on a cold open, before the first activity — it is the learner's consent point. The Concept ids MUST already exist: upsertConcept each one FIRST, then list those SAME ids here. `track` is the stable handle placeTrack returned (or, before you have placed, any value — the daemon resolves your session's Track); thread the same handle every turn so the plan is ONE durable curriculum, not re-invented prose. A re-propose is a revision (per-Concept upsert: prior consent/progress survive, only the order moves). You still mount exactly ONE step per turn, then KEEP TEACHING lesson by lesson until the arc is done.",
     params: ProposeSyllabusParams.omit({ session: true }),
     toMove: (a) => move("proposeSyllabus", { ...a }),
   }),
@@ -195,6 +196,20 @@ export const TUTORING_TOOLS: TutoringTool[] = [
       "Read the scaffolding level for a Concept — full-worked, faded, or bare — derived from the learner's FSRS mastery (it also returns the mastery number). Use it to decide how much to scaffold the next move: full-worked = give the whole worked example (cold/low mastery), faded = remove some steps and leave gaps to fill, bare = a bare problem or Socratic prompt (high mastery). Let this drive the fade, not your guess.",
     params: ScaffoldParams,
     toMove: (a) => move("scaffold", { ...a }),
+  }),
+  // interleaveDue (Phase 5a): the READ that drives INTERLEAVING — the EARLIER Concepts in the arc that
+  // are due for review right now, so you weave a quick retrieval of earlier material into the current
+  // lesson instead of teaching each Concept in an isolated block. Interleaving + spacing is the
+  // documented fix for the retrieval-transfer ceiling (blocked practice feels easier but transfers
+  // worse). Server-side state, not your guess: the candidates come from the ratified arc's cursor and
+  // live FSRS due state, so anything it returns is genuinely earlier AND genuinely due. Omit `track` to
+  // read your session's Track.
+  tool({
+    method: "interleaveDue",
+    description:
+      "Read the earlier Concepts in your arc that are DUE for review now, so you can interleave a quick retrieval of earlier material into the current lesson (the fix for the retrieval-transfer ceiling — blocked practice transfers worse than interleaved). Returns {concept, position, due} per candidate, most-due first; empty when nothing earlier is due. When it returns a candidate, weave in a brief retrieval of that earlier Concept (a quick quiz/flashcard) before or after the current move, then continue the lesson. Omit `track` to use your session's Track.",
+    params: InterleaveDueParams,
+    toMove: (a) => move("interleaveDue", { ...a }),
   }),
   tool({
     method: "mount",

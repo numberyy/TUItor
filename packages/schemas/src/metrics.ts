@@ -42,6 +42,48 @@ export const OffloadingMetrics = z.object({
 });
 export type OffloadingMetrics = z.infer<typeof OffloadingMetrics>;
 
+// The longitudinal learning-outcome signal (v0.x Phase 5b/5c; doc 8/D-9). Offloading-health is a
+// snapshot of HOW the learner answered; this is the EVIDENCE that the teaching is making them
+// stronger over time — the number that turns "evidence-aligned design" into a measured outcome.
+// Two read-only signals derived from the same Registrar tables (grade_reports for the attempt
+// history, items.fsrs for the live memory state), never touching FSRS scheduling:
+//   - retention: the mean CURRENT FSRS recall probability across the learner's taught (scheduled +
+//     attempted) Items — "of everything you were taught, how much is still in your head right now".
+//     The N-day retention of taught Items, read live off the forgetting curve.
+//   - unassistedSuccessDelta: the change in unassisted-success ratio from the FIRST half of the
+//     attempt history to the SECOND — a positive number means the learner is getting it right on
+//     their own MORE often as the curriculum progresses (the effortful-friction-reads-as-progress
+//     signal, the counter to the "feels worse" trap). Computed over the SAME attempt floor as the
+//     offloading rates, so a thin history reports the halves' counts and an undefined delta rather
+//     than a noisy swing off one or two attempts.
+// Plain numbers + counts, no text-bearing record (mirrors OffloadingMetrics/decayForecast), so the
+// route carries no taint seam. `track` scopes to one Track (null = all). Every field below the
+// evidence floor is undefined, never a fabricated value.
+export const RetentionTrend = z.object({
+  version: z.literal(METRICS_VERSION),
+  track: z.string().nullable(),
+  // The injected now the live retention was read at (the forgetting curve is clock-relative).
+  nowMs: z.number().int().nonnegative(),
+  // How many taught (scheduled + attempted) Items the retention average is taken over. Zero when
+  // nothing has been taught and reviewed yet — then `retention` is undefined (no taught memory to
+  // measure), never a fake 0%.
+  taughtItems: z.number().int().nonnegative(),
+  // Mean current recall across the taught Items, 0..1. Undefined when `taughtItems` is 0.
+  retention: z.number().min(0).max(1).optional(),
+  // The total graded attempts the delta is split over (the same denominator the offloading floor
+  // checks), surfaced so the CLI can show "n attempts (need m)" honestly.
+  attempts: z.number().int().nonnegative(),
+  // Unassisted-success ratio over the EARLIER half of the attempt history (0..1). Undefined below
+  // the floor (too few attempts to split into two honest halves).
+  earlyUnassisted: z.number().min(0).max(1).optional(),
+  // Unassisted-success ratio over the RECENT half (0..1). Undefined below the floor.
+  recentUnassisted: z.number().min(0).max(1).optional(),
+  // recentUnassisted − earlyUnassisted: positive = improving on their own over time. The headline
+  // longitudinal outcome. Undefined below the floor.
+  unassistedSuccessDelta: z.number().min(-1).max(1).optional(),
+});
+export type RetentionTrend = z.infer<typeof RetentionTrend>;
+
 // Per-turn token/cost usage the agent reports through the journaled `reportUsage` route (v0.2;
 // prerequisites "cost meter"). The status bar shows the session cumulative. pi exposes real
 // provider usage on each assistant turn (input/output token counts and a computed cost), so this

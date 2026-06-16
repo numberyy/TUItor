@@ -44,6 +44,7 @@ import {
   type TreeNodeItem,
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
+import { RasterChartRenderable, rasterCapable } from "./graphics";
 import { cueLine } from "./prefabs/cue";
 import { flashcardPrefab } from "./prefabs/flashcard";
 import { quizPrefab } from "./prefabs/quiz";
@@ -678,7 +679,12 @@ function renderTable(ctx: RenderContext, node: TableNode): TextRenderable {
 const CHART_HEIGHT = 4; // cells tall → 16 braille dot-rows
 const CHART_WIDTH = 32; // cells wide
 
-function renderChart(ctx: RenderContext, node: ChartNode): TextRenderable {
+function renderChart(ctx: RenderContext, node: ChartNode): Renderable {
+  // Graphics-capable terminal → a real raster image (opentui's supersampled pixel blit, roadmap
+  // Phase 4); every other terminal (and the headless test renderer, whose capabilities default to
+  // null) → the braille chart below, byte-identical. The degradation ladder already lands on braille;
+  // this only adds a richer top rung where the terminal can host it.
+  if (rasterCapable(ctx.capabilities)) return new RasterChartRenderable(ctx, node);
   const chunks = node.kind === "bar" ? chartBarChunks(node) : chartLineChunks(node);
   const head = [
     fg(theme.muted)(`${node.kind} chart`),

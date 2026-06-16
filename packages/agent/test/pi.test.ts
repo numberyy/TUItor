@@ -409,6 +409,51 @@ describe("pi adapter — the pi loop sits behind AgentPort, driven by the shared
     expect(artifact?.name).toBe("markdown");
     expect(artifact?.props?.text).toContain("here is the lesson");
   });
+
+  // The swallowed-error regression guard. pi handles a failed model call internally — the turn ends
+  // with an assistant message whose stopReason is "error" and it never throws out of prompt() — so a
+  // naive loop mounts nothing and the renderer sits at "thinking…" forever. The turn must instead
+  // surface ONE error card naming the failure, and must NOT fire the recovery nudge (a second model
+  // call only repeats an unreachable-model error). See the modelErrorCard path in pi.ts.
+  test("a model-call error surfaces an error card and skips the recovery nudge", async () => {
+    // Exactly ONE faux response: if the recovery nudge fired (the bug), a second prompt would run
+    // against an empty queue — so asserting one error-card mount also proves the nudge was skipped.
+    reg.setResponses([
+      fauxAssistantMessage([fauxText("")], {
+        stopReason: "error",
+        errorMessage: "No API key for provider: openai-codex",
+      }),
+    ]);
+
+    const port = await createPiAgent({
+      config: CONFIG,
+      dataDir: dir,
+      profileSnapshot: "learner: fresh",
+      emitters: recordingEmitters(),
+      model: reg.getModel(MODEL),
+    });
+    const loopMoves: DispatchCall[] = [];
+    const emit: EmitTurnMove = async (move, _nowMs) => {
+      if (move.kind === "dispatch") loopMoves.push(move.call);
+      return {
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      } as DispatchResponse;
+    };
+    await pumpWakes(port, [digest()], emit);
+    port.dispose();
+
+    expect(loopMoves).toHaveLength(1);
+    expect(loopMoves[0]?.method).toBe("mount");
+    const artifact = (
+      loopMoves[0]?.params as { artifact?: { name?: string; props?: { text?: string } } }
+    ).artifact;
+    expect(artifact?.name).toBe("markdown");
+    expect(artifact?.props?.text).toContain("can't reach the model");
+    expect(artifact?.props?.text).toContain("No API key for provider: openai-codex");
+  });
 });
 
 describe("pi adapter — config model resolution", () => {

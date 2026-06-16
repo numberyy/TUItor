@@ -97,13 +97,15 @@ export async function connectRenderer(
 // Poll a condition on a fixed small interval up to a bound. No wall-clock assertion rides on this —
 // it gates a cross-process effect (the agent's turn, often gated on the agent SUBPROCESS cold start,
 // landing in the daemon's state). The poll EXITS EARLY on success, so the bound is a generous ceiling
-// sized for full-suite CPU contention (the happy path returns in well under a second), not a budget
-// the happy path spends — ≈60s at 25ms/try. The agent SUBPROCESS cold start under sustained full-suite
-// load was observed near 38s in a 15× back-to-back stress; the ceiling clears that decisively (a warm
-// round-trip still returns in well under a second, so this only widens the worst case, never the norm).
+// sized for full-suite CPU contention (the happy path returns in well under a second — the whole
+// teach→…→schedule flow runs in ≈2s when this file runs ALONE), not a budget the happy path spends —
+// ≈120s at 25ms/try. The agent SUBPROCESS cold start starves badly when the ~19 other real-process
+// test files spawn their own daemon/agent/judge subprocesses concurrently (observed >60s on an 8-core
+// box at load ~10 — the prior 60s ceiling clipped it); 120s clears that worst case decisively while a
+// warm round-trip still returns in well under a second, so this only widens the worst case, never the norm.
 export async function waitUntil(
   cond: () => Promise<boolean>,
-  tries = 2400,
+  tries = 4800,
   stepMs = 25,
 ): Promise<void> {
   for (let i = 0; i < tries; i++) {

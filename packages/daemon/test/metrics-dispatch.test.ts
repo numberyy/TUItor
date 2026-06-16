@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { METRICS_VERSION, type OffloadingMetrics } from "@tuitor/schemas";
+import { METRICS_VERSION, type OffloadingMetrics, type RetentionTrend } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
 import { MCQ, REF, req } from "./helpers";
 
@@ -90,5 +90,42 @@ describe("offloadingMetrics route", () => {
     const m = metrics(d, { track: null, nowMs: 5 }, 100, "m4");
     expect(m.attempts).toBe(0);
     expect(m.windowToMs).toBe(5);
+  });
+});
+
+describe("retentionTrend route (Phase 5b/5c)", () => {
+  function trend(d: Dispatch, params: Record<string, unknown>, nowMs: number, callId: string) {
+    const res = d.handle(req("retentionTrend", params, nowMs, callId, "s", "renderer"));
+    if (res.result.outcome !== "ok") throw new Error("retentionTrend refused");
+    return res.result.value as RetentionTrend;
+  }
+
+  test("returns the versioned snapshot; attempts counted, retention undefined for unscheduled Items", () => {
+    // build() proposes + attempts 5 Items but never ratifies/schedules them, so there are 5 attempts
+    // but no taught (scheduled+attempted) Items — retention is undefined, attempts is 5.
+    const d = build();
+    const t = trend(d, { track: null }, 100, "rt1");
+    expect(t.version).toBe(METRICS_VERSION);
+    expect(t.attempts).toBe(5);
+    expect(t.taughtItems).toBe(0);
+    expect(t.retention).toBeUndefined();
+    expect(t.track).toBeNull();
+    expect(t.nowMs).toBe(100);
+  });
+
+  test("track resolves and scopes; an unknown track is empty", () => {
+    const d = build();
+    const t = trend(d, { track: "t" }, 100, "rt2");
+    expect(t.track).toBe("t");
+    expect(t.attempts).toBe(5);
+    const empty = trend(d, { track: "no-such-track" }, 100, "rt3");
+    expect(empty.attempts).toBe(0);
+    expect(empty.taughtItems).toBe(0);
+  });
+
+  test("nowMs rides the param and pins the live retention read", () => {
+    const d = build();
+    const t = trend(d, { track: null, nowMs: 42 }, 100, "rt4");
+    expect(t.nowMs).toBe(42);
   });
 });

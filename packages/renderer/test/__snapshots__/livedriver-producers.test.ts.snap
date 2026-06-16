@@ -71,3 +71,27 @@ exports[`refreshCostMeter reads sessionUsage and pins the cost-meter footer (P1-
     │ due 0   │ ▸ 12.5k tok  $0.04                                              
 "
 `;
+
+exports[`refreshSpine reads syllabusState and stamps the you-are-here plan rail (3c golden) 1`] = `
+"┌─plan────────────────────────────────────────────────────────────────────────┐█
+│   ▣ Anchor idea                                                             │█
+│ ◉ ▶ Worked example                                                          │▀
+│   ☐ Independent retrieval                                                   │ 
+└─────────────────────────────────────────────────────────────────────────────┘ 
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                               █
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+"
+`;

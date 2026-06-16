@@ -93,6 +93,161 @@ test("an unknown placement fails the schema parse before it renders", async () =
   }
 });
 
+// --- Phase 3c: the pinned plan SPINE (the you-are-here rail on TOP) -------------------------
+
+const SYLLABUS_ENTRIES = [
+  { concept: "c-a", label: "Anchor idea", position: 0, status: "done", ratified: true },
+  { concept: "c-b", label: "Worked example", position: 1, status: "in_progress", ratified: true },
+  {
+    concept: "c-c",
+    label: "Independent retrieval",
+    position: 2,
+    status: "untouched",
+    ratified: true,
+  },
+] as const;
+
+test("setSpine renders the ratified plan with the you-are-here marker on top", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 20);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    shell.mount(markdownPrefab, { text: "lesson body" }, "flow");
+    shell.setSpine([...SYLLABUS_ENTRIES], "c-b");
+    await renderOnce();
+    const frame = captureCharFrame();
+    // The plan checklist (the Syllabus as progress) and the moving marker are both shown.
+    expect(frame).toContain("plan");
+    expect(frame).toContain("Anchor idea");
+    expect(frame).toContain("Worked example");
+    expect(frame).toContain("Independent retrieval");
+    // The transcript body still renders below the spine — the spine does not displace it.
+    expect(frame).toContain("lesson body");
+  } finally {
+    renderer.destroy();
+  }
+});
+
+test("setSpine with no ratified entries leaves the spine empty (unchanged layout)", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 16);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    shell.mount(markdownPrefab, { text: "lesson body" }, "flow");
+    // Only an UNRATIFIED entry — the spine has nothing committed to show yet.
+    shell.setSpine(
+      [{ concept: "c-x", label: "Proposed", position: 0, status: "untouched", ratified: false }],
+      null,
+    );
+    await renderOnce();
+    const frame = captureCharFrame();
+    expect(frame).not.toContain("Proposed");
+    expect(frame).toContain("lesson body");
+  } finally {
+    renderer.destroy();
+  }
+});
+
+test("a later setSpine re-stamps the spine in place (the marker moves, no duplicate plan)", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 20);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    shell.setSpine([...SYLLABUS_ENTRIES], "c-a");
+    await renderOnce();
+    shell.setSpine(
+      [
+        { concept: "c-a", label: "Anchor idea", position: 0, status: "done", ratified: true },
+        { concept: "c-b", label: "Worked example", position: 1, status: "done", ratified: true },
+        {
+          concept: "c-c",
+          label: "Independent retrieval",
+          position: 2,
+          status: "in_progress",
+          ratified: true,
+        },
+      ],
+      "c-c",
+    );
+    await renderOnce();
+    const frame = captureCharFrame();
+    // The you-are-here marker (◉) appears exactly ONCE — the spine was re-stamped in place, not stacked
+    // into two maps — and the final-state rows are present.
+    expect(frame.match(/◉/g)?.length).toBe(1);
+    expect(frame).toContain("Independent retrieval");
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// --- Phase 3b: the active activity is bounded (clamped, scrolls within) ----------------------
+
+test("a tall focus activity is bounded to the stage — it does not fill the whole screen", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(60, 24);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), {
+      mode: "alternate-screen",
+      input: { clock: () => 0 },
+    });
+    // A very tall activity (60 paragraphs) mounted on the stage.
+    const tall = Array.from({ length: 60 }, (_, i) => `line-${i}`).join("\n\n");
+    shell.mount(markdownPrefab, { text: tall }, "focus");
+    await renderOnce();
+    const frame = captureCharFrame();
+    // The stage is clamped to ≈13 of the 24 rows and scrolls within, so the TOP of the activity shows…
+    expect(frame).toContain("line-0");
+    // …but the far end is scrolled off (a full-height takeover would have shown far more) AND the
+    // always-visible input survives below the bounded stage — the Phase 3a/3b guarantee.
+    expect(frame).not.toContain("line-59");
+    expect(frame).toContain("message your tutor");
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// --- Phase 3d: completed activities collapse to a one-line summary ---------------------------
+
+test("collapseActivity replaces a finished flow widget with a one-line summary", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 18);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    // A finished exercise (a quiz — unique-id widget) followed by the next step.
+    const first = shell.mount(
+      quizPrefab,
+      {
+        item: "q1",
+        activity: "a1",
+        prompt: "WIDGET-PROMPT-BODY",
+        context: "lesson",
+        hints: [],
+        mode: { format: "mcq", options: ["alpha", "bravo"], answerIndex: 0 },
+      },
+      "flow",
+    );
+    shell.mount(markdownPrefab, { text: "NEXT-STEP-BODY" }, "flow");
+    await renderOnce();
+    expect(captureCharFrame()).toContain("WIDGET-PROMPT-BODY");
+
+    // The prior step finishes — collapse it to a one-line summary in place.
+    const collapsed = shell.collapseActivity(first.id, "Anchor idea — done");
+    await renderOnce();
+    const frame = captureCharFrame();
+    expect(collapsed).toBe(true);
+    expect(frame).not.toContain("WIDGET-PROMPT-BODY"); // the full widget is gone…
+    expect(frame).toContain("Anchor idea — done"); // …replaced by the compact summary line
+    expect(frame).toContain("NEXT-STEP-BODY"); // the later step is untouched
+  } finally {
+    renderer.destroy();
+  }
+});
+
+test("collapseActivity is a no-op for an unknown handle (already gone)", async () => {
+  const { renderer } = await setupRenderer(70, 18);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    expect(shell.collapseActivity("never-mounted", "x")).toBe(false);
+  } finally {
+    renderer.destroy();
+  }
+});
+
 // --- PART A: the thinking line counts elapsed seconds (legible wait) -----------------------
 
 // A controllable ticker: capture the ~1s refresh callback so the test fires it by hand (deterministic,

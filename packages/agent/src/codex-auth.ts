@@ -4,6 +4,7 @@ import {
   loginOpenAICodexDeviceCode,
   type OAuthCredentials,
   type OAuthDeviceCodeInfo,
+  refreshOpenAICodexToken,
 } from "@earendil-works/pi-ai/oauth";
 import {
   type AuthStatus,
@@ -150,4 +151,36 @@ export function authStatus(dataDir: string): CodexAuthStatus {
       ? credential.accountId
       : undefined;
   return { provider: CODEX_PROVIDER, configured: status.configured, accountId, status };
+}
+
+// A LIVE validity check for the stored Codex credential (`tuitor doctor`, the live-session pre-flight).
+// Presence is NOT validity: an imported or aged credential can carry a dead/rotated OAuth refresh token,
+// which `authStatus` cannot see — it only surfaces as a failed model call mid-lesson (the swallowed-error
+// "tutor is thinking forever" regression). So when the stored access token has EXPIRED we make pi's REAL
+// refresh call — the exact one the tutor loop makes — and fail loud with the fix instead of "good to go"
+// over a credential that will fail. That refresh ROTATES the token, so the new credential is PERSISTED in
+// place (the old refresh token is now spent). CRUCIALLY we DO NOT refresh when the access token is still
+// valid: a refresh consumes the one-use refresh token, so refreshing on EVERY doctor/pre-flight run (doctor,
+// then `learn` seconds later, then doctor again) churns rotations and can race a token to death. Checking the
+// stored `expires` first makes the check idempotent while the access token is live, and only rotates when a
+// refresh is genuinely needed. No token value is ever returned or logged — only ok + a short, non-secret detail.
+export async function verifyCodexCredential(
+  dataDir: string,
+): Promise<{ ok: boolean; detail: string }> {
+  const storage = codexAuthStorage(dataDir);
+  const credential = storage.get(CODEX_PROVIDER);
+  if (credential?.type !== "oauth") {
+    return { ok: false, detail: "no Codex credential stored" };
+  }
+  // The access token is still valid (more than a minute of life left) — no refresh needed, so do not rotate.
+  if (typeof credential.expires === "number" && credential.expires > Date.now() + 60_000) {
+    return { ok: true, detail: "OAuth token valid" };
+  }
+  try {
+    const refreshed = await refreshOpenAICodexToken(credential.refresh);
+    storage.set(CODEX_PROVIDER, { type: "oauth", ...refreshed });
+    return { ok: true, detail: "OAuth token refreshed" };
+  } catch (e) {
+    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+  }
 }

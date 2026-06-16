@@ -49,25 +49,31 @@ describe("readSource", () => {
 });
 
 describe("buildLearnPlan", () => {
-  test("a topic -> ingested:false, a 'Teach me <topic>' seed that solicits the plan first", () => {
+  test("a topic -> ingested:false; display and agentSeed are BOTH the learner's literal words", () => {
     const plan = buildLearnPlan("Rust ownership");
     expect(plan.ingested).toBe(false);
     expect(plan.label).toBe("Rust ownership");
-    // The cold open SOLICITS the lesson plan before the first activity (audit P0-3): the seed opens
-    // on the topic, then asks the agent to propose+ratify the arc first.
-    expect(plan.seed).toContain("Teach me Rust ownership");
-    expect(plan.seed).toContain("propose a short lesson plan");
+    // TUItor never rewrites the learner's input: the transcript shows it verbatim and the agent gets it
+    // verbatim. The teaching arc (propose+ratify a syllabus first) lives in the system prompt + the teach
+    // posture + the encode-before-test gate — NOT a "Teach me … propose a short lesson plan" rewrite.
+    expect(plan.display).toBe("Rust ownership");
+    expect(plan.agentSeed).toBe("Rust ownership");
+    expect(plan.display).not.toContain("Teach me");
+    expect(plan.agentSeed).not.toContain("propose a short lesson plan");
     expect(plan.filename).toBeUndefined();
   });
 
-  test("a file -> ingested:true, label from basename, seed inlines the material + filename", () => {
+  test("a file -> ingested:true; display is a clean label, agentSeed inlines the material", () => {
     const path = join(dir, "linux_pipes.txt");
     writeFileSync(path, "stdin | stdout", "utf-8");
     const plan = buildLearnPlan(path);
     expect(plan.ingested).toBe(true);
     expect(plan.label).toBe("linux pipes");
     expect(plan.filename).toBe("linux_pipes.txt");
-    expect(plan.seed).toContain("Teach me from this material (linux_pipes.txt)");
-    expect(plan.seed).toContain("stdin | stdout");
+    // The transcript shows a clean label, NEVER the inlined file body; the agent receives the material.
+    expect(plan.display).toBe("Learn from linux_pipes.txt");
+    expect(plan.display).not.toContain("stdin | stdout");
+    expect(plan.agentSeed).toContain("Teach me from this material (linux_pipes.txt)");
+    expect(plan.agentSeed).toContain("stdin | stdout");
   });
 });

@@ -1,5 +1,12 @@
 import type { Database } from "bun:sqlite";
-import { METRICS_MIN_ATTEMPTS, METRICS_VERSION, type OffloadingMetrics } from "@tuitor/schemas";
+import type { FsrsState } from "@tuitor/schemas";
+import {
+  METRICS_MIN_ATTEMPTS,
+  METRICS_VERSION,
+  type OffloadingMetrics,
+  type RetentionTrend,
+} from "@tuitor/schemas";
+import { retrievability } from "./fsrs";
 
 // Offloading-health metrics (v0.2; roadmap 02 §5, doc 8/D-9). Plain functions over the Database,
 // like the Grader in fsrs.ts — no class, no seam ceremony, one adapter. Read-only: these derive
@@ -107,5 +114,125 @@ export function offloadingMetrics(
     // attempt count (which can repeat an Item) understates it (finding).
     meanHintDepth: enough ? hintLevelSum / attemptedItems.size : undefined,
     unassistedSuccessRatio: enough ? unassistedCorrect / attempts : undefined,
+  };
+}
+
+type FsrsRow = { item_id: string; fsrs: string | null };
+type AttemptRow = { item_id: string; recorded_ms: number; raw: string };
+
+// The longitudinal learning-outcome signal (Phase 5b/5c; doc 8/D-9): N-day retention of taught
+// Items + the unassisted-success delta over time. Read-only over the SAME tables offloadingMetrics
+// reads (items.fsrs for live recall, grade_reports for the attempt history), FSRS-untouching — it
+// reads the forgetting curve, never reschedules. `track` scopes to one Track's Items, null spans
+// all. `toMs` (the injected now) drives the live retrievability; the unassisted delta has no lower
+// bound (the whole history is the longitudinal window, split into two halves by attempt time).
+export function retentionTrend(db: Database, toMs: number, track: string | null): RetentionTrend {
+  // The taught Items: scheduled (so FSRS-backed) AND actually attempted — an Item proposed but never
+  // attempted has no learning to retain, so it is not part of "what was taught and stuck". Scoped to
+  // the Track through item_concepts -> concepts.track_id when given (DISTINCT — an Item links >=1
+  // Concept). The id ORDER is irrelevant to the mean; left to rowid for a stable scan.
+  const taughtRows: FsrsRow[] = track
+    ? db
+        .query<FsrsRow, [string]>(
+          `SELECT DISTINCT i.id AS item_id, i.fsrs AS fsrs FROM items i
+           JOIN item_concepts ic ON ic.item_id = i.id
+           JOIN concepts c ON c.id = ic.concept_id
+           WHERE c.track_id = ? AND i.status = 'scheduled' AND i.fsrs IS NOT NULL
+             AND EXISTS (SELECT 1 FROM item_attempts a WHERE a.item_id = i.id)
+           ORDER BY i.rowid`,
+        )
+        .all(track)
+    : db
+        .query<FsrsRow, []>(
+          `SELECT id AS item_id, fsrs FROM items
+           WHERE status = 'scheduled' AND fsrs IS NOT NULL
+             AND EXISTS (SELECT 1 FROM item_attempts a WHERE a.item_id = items.id)
+           ORDER BY rowid`,
+        )
+        .all();
+  let retentionSum = 0;
+  let taughtItems = 0;
+  for (const r of taughtRows) {
+    if (!r.fsrs) continue;
+    const state = JSON.parse(r.fsrs) as FsrsState;
+    const recall = retrievability(state, toMs);
+    if (recall === undefined) continue;
+    retentionSum += recall;
+    taughtItems += 1;
+  }
+
+  // The full graded ATTEMPT history (reveals excluded — they are offloads, not attempts), oldest
+  // first, scoped the same way. recorded_ms is the attempt clock; the id ASC tiebreaker is total (a
+  // stepping clock is not unique), so the early/recent split is deterministic. The track-scoped read
+  // mirrors offloadingMetrics' DISTINCT-by-report-id collapse so the item_concepts fan-out can't
+  // double-count a multi-Concept Item.
+  const attemptRows: AttemptRow[] = track
+    ? db
+        .query<AttemptRow, [string, number]>(
+          `SELECT g.item_id AS item_id, g.recorded_ms AS recorded_ms, g.raw AS raw
+           FROM grade_reports g
+           WHERE g.id IN (
+             SELECT DISTINCT g2.id FROM grade_reports g2
+             JOIN item_concepts ic ON ic.item_id = g2.item_id
+             JOIN concepts c ON c.id = ic.concept_id
+             WHERE c.track_id = ? AND g2.recorded_ms <= ?
+           )
+           ORDER BY g.recorded_ms, g.id`,
+        )
+        .all(track, toMs)
+    : db
+        .query<AttemptRow, [number]>(
+          `SELECT item_id, recorded_ms, raw FROM grade_reports
+           WHERE recorded_ms <= ? ORDER BY recorded_ms, id`,
+        )
+        .all(toMs);
+
+  // An attempt is unassisted-correct when it is a real attempt (not a reveal), graded correct, and
+  // the Item carries no hint state (max_level 0/absent) — the same definition offloadingMetrics uses,
+  // shared here so the longitudinal split and the snapshot agree on "got it on their own".
+  const hintOf = new Map<string, number>();
+  const hintLevel = (item: string): number => {
+    const cached = hintOf.get(item);
+    if (cached !== undefined) return cached;
+    const row = db
+      .query<{ max_level: number }, [string]>("SELECT max_level FROM hint_state WHERE item_id = ?")
+      .get(item);
+    const level = row?.max_level ?? 0;
+    hintOf.set(item, level);
+    return level;
+  };
+  const attempts: { unassisted: boolean }[] = [];
+  for (const r of attemptRows) {
+    const raw = JSON.parse(r.raw) as { correct?: boolean; reveal?: boolean };
+    if (raw.reveal) continue;
+    attempts.push({ unassisted: raw.correct === true && hintLevel(r.item_id) === 0 });
+  }
+
+  const total = attempts.length;
+  const enough = total >= METRICS_MIN_ATTEMPTS;
+  // Split the chronological attempt stream in half: the EARLIER half is the learner's footing at the
+  // start of the history, the RECENT half their footing now. The midpoint floors, so an odd count
+  // puts the extra attempt in the recent half (the more-current evidence). Each half's unassisted
+  // ratio is its unassisted-correct count over its size; the delta is recent − early.
+  const ratioOf = (slice: { unassisted: boolean }[]): number =>
+    slice.length === 0 ? 0 : slice.filter((a) => a.unassisted).length / slice.length;
+  const mid = Math.floor(total / 2);
+  const earlyUnassisted = enough ? ratioOf(attempts.slice(0, mid)) : undefined;
+  const recentUnassisted = enough ? ratioOf(attempts.slice(mid)) : undefined;
+  const unassistedSuccessDelta =
+    earlyUnassisted !== undefined && recentUnassisted !== undefined
+      ? recentUnassisted - earlyUnassisted
+      : undefined;
+
+  return {
+    version: METRICS_VERSION,
+    track,
+    nowMs: toMs,
+    taughtItems,
+    retention: taughtItems > 0 ? retentionSum / taughtItems : undefined,
+    attempts: total,
+    earlyUnassisted,
+    recentUnassisted,
+    unassistedSuccessDelta,
   };
 }

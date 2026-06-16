@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import type { CanvasOp } from "@tuitor/schemas";
 import { LiveDriver } from "../src/livedriver";
+import { markdownPrefab } from "../src/prefabs/markdown";
 import { Shell } from "../src/shell";
 import { ScriptedClient, settle, setupRenderer } from "./helpers";
 
@@ -364,6 +366,192 @@ test("refreshCostMeter throws loudly on a sessionUsage error — never swallowed
   const driver = new LiveDriver(shell, client, "a1");
   try {
     await expect(driver.refreshCostMeter()).rejects.toThrow("socket gone");
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+// ── Phase 3c: the pinned plan SPINE driver wire-up ─────────────────────────────────────────────────────
+// The review found setSpine had ZERO production callers — the you-are-here rail stayed collapsed at height
+// 0 forever in a real `tuitor learn` session. refreshSpine is the missing read side the host fires on a
+// syllabus-mutating tool op (live.ts makeLiveOnApplied): read syllabusState and re-stamp the rail. Same
+// producer shape (and tests) as refreshCostMeter — read a route over a ScriptedClient, stamp the shell.
+
+const SYLLABUS_STATE = {
+  track: "t1",
+  entries: [
+    { concept: "c-a", label: "Anchor idea", position: 0, status: "done", ratified: true },
+    { concept: "c-b", label: "Worked example", position: 1, status: "in_progress", ratified: true },
+    {
+      concept: "c-c",
+      label: "Independent retrieval",
+      position: 2,
+      status: "untouched",
+      ratified: true,
+    },
+  ],
+  current: "c-b",
+  done: 1,
+  total: 3,
+};
+
+test("refreshSpine reads syllabusState and stamps the you-are-here plan rail (3c golden)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([{ method: "syllabusState", reply: { ok: SYLLABUS_STATE } }]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    await driver.refreshSpine();
+    await setup.renderOnce();
+    const f = setup.captureCharFrame();
+    expect(f).toContain("plan"); // the rail title (the read side that was dead now drives it)
+    expect(f).toContain("Anchor idea"); // the ratified Concept labels render on the rail
+    expect(f).toContain("Worked example");
+    expect(f).toContain("Independent retrieval");
+    // The `track` the producer sent is a placeholder — the daemon route resolves the session's own Track
+    // (dispatch.ts: a wrong-guess slug falls back to trackOfSession), the same read the agent's map makes.
+    expect(client.last("syllabusState")?.params).toEqual({ track: "live" });
+    expect(f).toMatchSnapshot();
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("refreshSpine with no ratified entries collapses the rail (no plan committed yet) (3c)", async () => {
+  const setup = await setupRenderer(80, 20);
+  // Only an UNRATIFIED proposal — the spine has nothing committed to show, so setSpine collapses it.
+  const unratified = {
+    track: "t1",
+    entries: [
+      { concept: "c-x", label: "Proposed only", position: 0, status: "untouched", ratified: false },
+    ],
+    current: null,
+    done: 0,
+    total: 0,
+  };
+  const client = new ScriptedClient([{ method: "syllabusState", reply: { ok: unratified } }]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    shell.mount(markdownPrefab, { text: "lesson body" }, "flow");
+    await driver.refreshSpine();
+    await setup.renderOnce();
+    const f = setup.captureCharFrame();
+    expect(f).not.toContain("Proposed only"); // an un-ratified plan never shows on the rail
+    expect(f).toContain("lesson body"); // the transcript is unchanged (rail collapsed to zero height)
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("refreshSpine throws loudly on a syllabusState error — never swallowed (3c)", async () => {
+  const setup = await setupRenderer(80, 20);
+  const client = new ScriptedClient([
+    { method: "syllabusState", reply: { throws: "socket gone" } },
+  ]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    await expect(driver.refreshSpine()).rejects.toThrow("socket gone");
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+// ── Phase 3d: prior teaching activities fold to one line on the NEXT teaching mount ──────────────────────
+// collapseActivity existed + was unit-tested but had ZERO production callers (closeActivity emits no
+// CanvasOp; the audit wrongly deferred this). The correct trigger is the NEXT teaching-activity MOUNT — a
+// `mount` CanvasOp the renderer DOES see. These drive the REAL op stream through driver.apply() over a
+// Shell and assert the RENDERED frame: the prior step is a one-line "✓ <summary>", the new step is full,
+// and chrome (markdown prose) is NEVER folded.
+
+const HINTS3 = [
+  { level: 1, text: "h1" },
+  { level: 2, text: "h2" },
+  { level: 3, text: "h3" },
+];
+
+const quizMount = (handle: string, item: string, prompt: string): CanvasOp =>
+  ({
+    type: "mount",
+    handle,
+    placement: "flow",
+    artifact: {
+      kind: "prefab",
+      name: "quiz",
+      props: {
+        item,
+        activity: "a1",
+        prompt,
+        context: "lesson",
+        hints: HINTS3,
+        mode: { format: "mcq", options: ["left", "right"], answerIndex: 0 },
+      },
+    },
+  }) as CanvasOp;
+
+test("a second teaching activity folds the prior one to a one-line summary (3d end-to-end)", async () => {
+  const setup = await setupRenderer(90, 26);
+  const client = new ScriptedClient([]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    // Activity A mounts full-size (the first step has no predecessor to fold).
+    driver.apply(quizMount("q1", "i1", "Which half do we keep when target < mid?"));
+    await setup.renderOnce();
+    let f = setup.captureCharFrame();
+    expect(f).toContain("Which half do we keep when target < mid?");
+    expect(f).not.toContain("✓ Which half"); // A is the live widget, not yet a folded summary
+    expect(f).toContain("[enter] submit"); // A renders its full affordances
+
+    // Activity B mounts — A folds to a one-line "✓ <A's prompt>" summary, B is full.
+    driver.apply(quizMount("q2", "i2", "What is the loop invariant at the top of the loop?"));
+    await setup.renderOnce();
+    f = setup.captureCharFrame();
+    expect(f).toContain("✓ Which half do we keep when target < mid?"); // A is now ONE summary line
+    expect(f).toContain("What is the loop invariant at the top of the loop?"); // B is the live widget
+    // Exactly ONE full quiz box remains (B) — A collapsed to the summary line, so its bordered widget
+    // (with its "quiz" title) is gone. Counting the title proves the prior widget was actually removed,
+    // not merely scrolled past.
+    expect((f.match(/quiz/g) ?? []).length).toBe(1);
+  } finally {
+    setup.renderer.destroy();
+  }
+});
+
+test("markdown PROSE between activities is NEVER folded (3d — chrome stays, only steps fold)", async () => {
+  const setup = await setupRenderer(90, 26);
+  const client = new ScriptedClient([]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    driver.apply(quizMount("q1", "i1", "First question prompt here"));
+    // A markdown exposition card lands between the two activities — it is CHROME, must not fold the quiz
+    // and must not itself be folded when the next activity mounts.
+    driver.apply({
+      type: "mount",
+      handle: "md1",
+      placement: "flow",
+      artifact: {
+        kind: "prefab",
+        name: "markdown",
+        props: { text: "Here is the key idea you must understand before the next question." },
+      },
+    } as CanvasOp);
+    await setup.renderOnce();
+    let f = setup.captureCharFrame();
+    // The prose did NOT fold the quiz (markdown is not a teaching activity) — the quiz is still full.
+    expect(f).toContain("First question prompt here");
+    expect(f).toContain("Here is the key idea you must understand");
+
+    // A second teaching activity now folds the QUIZ (the prior teaching step), but the prose stays full.
+    driver.apply(quizMount("q2", "i2", "Second question prompt here"));
+    await setup.renderOnce();
+    f = setup.captureCharFrame();
+    expect(f).toContain("✓ First question prompt here"); // the quiz folded
+    expect(f).toContain("Here is the key idea you must understand"); // the prose is UNCHANGED, never folded
+    expect(f).not.toContain("✓ Here is the key idea"); // chrome never collapses to a summary
+    expect(f).toContain("Second question prompt here"); // the new step is live + full
   } finally {
     setup.renderer.destroy();
   }

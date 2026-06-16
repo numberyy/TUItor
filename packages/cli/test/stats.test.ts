@@ -4,6 +4,7 @@ import {
   METRICS_MIN_ATTEMPTS,
   METRICS_VERSION,
   type OffloadingMetrics,
+  type RetentionTrend,
 } from "@tuitor/schemas";
 import { formatLibrary, formatStats } from "../src/stats";
 
@@ -62,6 +63,89 @@ describe("formatStats", () => {
     for (const word of ["bad", "good", "warning", "concern", "great", "poor"]) {
       expect(out.toLowerCase()).not.toContain(word);
     }
+  });
+
+  test("without a trend the offloading block is unchanged (no learning-outcome section)", () => {
+    const out = formatStats(metrics({ attempts: 10, unassistedSuccessRatio: 0.5 }));
+    expect(out).not.toContain("learning outcome");
+  });
+});
+
+// The longitudinal learning-outcome block (Phase 5b/5c): N-day retention of taught Items + the
+// unassisted-success trend, rendered alongside the offloading snapshot so effortful friction reads as
+// progress. Same honest "not enough data yet" floor; no judgement copy.
+describe("formatStats — learning-outcome trend", () => {
+  function trend(over: Partial<RetentionTrend>): RetentionTrend {
+    return {
+      version: METRICS_VERSION,
+      track: null,
+      nowMs: 1000,
+      taughtItems: 0,
+      attempts: 0,
+      ...over,
+    };
+  }
+
+  test("retention prints as a percentage when taught Items exist", () => {
+    const out = formatStats(
+      metrics({ attempts: 10 }),
+      trend({ taughtItems: 4, retention: 0.82, attempts: 10 }),
+    );
+    expect(out).toContain("learning outcome (all tracks, 4 taught items)");
+    expect(out).toContain("retention of taught items: 82.0%");
+  });
+
+  test("no taught Items reads honestly, never a fake 0%", () => {
+    const out = formatStats(metrics({ attempts: 2 }), trend({ taughtItems: 0, attempts: 2 }));
+    expect(out).toContain("retention of taught items: no taught items reviewed yet");
+  });
+
+  test("the unassisted-success trend shows early → recent and a signed delta", () => {
+    const out = formatStats(
+      metrics({ attempts: 8 }),
+      trend({
+        taughtItems: 3,
+        retention: 0.7,
+        attempts: 8,
+        earlyUnassisted: 0.25,
+        recentUnassisted: 0.75,
+        unassistedSuccessDelta: 0.5,
+      }),
+    );
+    expect(out).toContain("unassisted-success trend: 25.0% → 75.0% (+50.0%)");
+  });
+
+  test("below the floor the trend reads 'not enough data yet' with the honest count", () => {
+    const out = formatStats(metrics({ attempts: 3 }), trend({ taughtItems: 1, attempts: 3 }));
+    expect(out).toContain(
+      `unassisted-success trend: not enough data yet (3/${METRICS_MIN_ATTEMPTS} attempts)`,
+    );
+  });
+
+  test("a regression (negative delta) prints without a + sign and no judgement copy", () => {
+    const out = formatStats(
+      metrics({ attempts: 8 }),
+      trend({
+        taughtItems: 2,
+        retention: 0.6,
+        attempts: 8,
+        earlyUnassisted: 0.8,
+        recentUnassisted: 0.5,
+        unassistedSuccessDelta: -0.3,
+      }),
+    );
+    expect(out).toContain("unassisted-success trend: 80.0% → 50.0% (-30.0%)");
+    for (const word of ["bad", "good", "warning", "concern", "great", "poor", "worse", "better"]) {
+      expect(out.toLowerCase()).not.toContain(word);
+    }
+  });
+
+  test("a track scope names the track in the outcome header too", () => {
+    const out = formatStats(
+      metrics({ track: "track:rust", attempts: 0 }),
+      trend({ track: "track:rust", taughtItems: 0, attempts: 0 }),
+    );
+    expect(out).toContain("learning outcome (track track:rust, 0 taught items)");
   });
 });
 

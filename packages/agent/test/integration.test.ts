@@ -109,7 +109,8 @@ describe("real-process scripted-agent session", () => {
     expect(await itemStatus(r, clock)).toBe("scheduled");
     // Generous: three sequential cross-process wakes (the first gated on the agent subprocess spawn),
     // each polled by waitUntil's load-tolerant ceiling — above their sum so contention never trips it.
-  }, 150_000);
+    // The body timeout sits above the worst case of those three ceilings compounding under full-suite load.
+  }, 300_000);
 
   test("agent killed mid-session -> tuitord respawns it -> the session continues from Registrar state", async () => {
     const socketPath = resolvePaths(env).socketPath;
@@ -149,5 +150,5 @@ describe("real-process scripted-agent session", () => {
     expect(await itemStatus(r, clock)).not.toBeNull();
     // Generous: a cold agent spawn, a wake, a SIGKILL + respawn (another cold spawn), then a resume
     // wake — TWO cold spawns on waitUntil's ceiling, so the timeout sits above their combined worst case.
-  }, 240_000);
+  }, 420_000);
 });

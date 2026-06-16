@@ -88,6 +88,30 @@ export const SyllabusState = z
   .strict();
 export type SyllabusState = z.infer<typeof SyllabusState>;
 
+// --- Interleaving (Phase 5a): the retrieval-transfer-ceiling fix — the agent reads the EARLIER
+// ratified Concepts that are due for review right now, so it can weave a quick retrieval of earlier
+// material into the current lesson (interleaving + spacing beats blocked practice). Pedagogy as a
+// server-side READ, not a prompt claim: the candidates are derived from the ratified arc's cursor and
+// live FSRS due state, so the agent cannot interleave a Concept that isn't actually due or earlier.
+// `track` is the stable TrackHandle, or any value (it resolves to the session's Track), like the
+// decay/scaffold reads. Concept ids + numbers only — no text — so the route carries no taint seam.
+
+// `track` is OPTIONAL: omit it and it resolves to the session's Track (the decayForecast ergonomic),
+// so the agent can read the interleave candidates mid-lesson without threading the handle.
+export const InterleaveDueParams = z.object({ track: TrackHandle.optional() });
+export type InterleaveDueParams = z.infer<typeof InterleaveDueParams>;
+
+// One earlier Concept to interleave: its id, its `position` in the ratified arc (earlier = lower), and
+// `due` = how many of its scheduled Items are FSRS-due now (most-due first is the strongest candidate).
+export const ConceptInterleave = z
+  .object({
+    concept: z.string(),
+    position: z.number().int().nonnegative(),
+    due: z.number().int().nonnegative(),
+  })
+  .strict();
+export type ConceptInterleave = z.infer<typeof ConceptInterleave>;
+
 // --- Fade / scaffolding (S2): the scaffolding level is SERVER-SIDE state driven by the FSRS mastery
 // estimate, not re-decided per prompt (expertise reversal — full worked example fades to faded steps
 // to a bare problem as mastery rises). The agent READS this and authors at the named level, so the

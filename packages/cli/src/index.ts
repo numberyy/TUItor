@@ -17,6 +17,8 @@ import {
   type OffloadingMetrics,
   OffloadingMetrics as OffloadingMetricsSchema,
   PROTOCOL_VERSION,
+  type RetentionTrend,
+  RetentionTrend as RetentionTrendSchema,
 } from "@tuitor/schemas";
 import { runLogin, runLoginFromCodex, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
 import { runBless } from "./bless";
@@ -123,7 +125,10 @@ function screenModeFromEnv(
 async function runLiveSession(
   conn: Conn,
   session: string,
-  seed: string | undefined,
+  // `display` is the learner's literal words shown in the transcript; `agentSeed` is what the agent
+  // receives. They differ only when the two must differ (an ingested file: a clean label on screen, the
+  // material to the agent) — TUItor never echoes a rewritten teaching instruction as the learner's line.
+  seed: { display: string; agentSeed: string } | undefined,
   env: Record<string, string | undefined>,
   deps: LiveDeps = {},
 ): Promise<void> {
@@ -145,12 +150,14 @@ async function runLiveSession(
   });
   const live = await startLiveSession(conn, session, deps);
   if (seed !== undefined) {
-    // Echo the opening "Teach me <topic>" into the transcript too — it is emitted straight over the
-    // socket (not through the footer), so without this the very first turn is one-sided.
-    live.shell.echoLearnerMessage(seed);
+    // Echo the learner's literal words into the transcript (not the agent instruction); it is emitted
+    // straight over the socket (not through the footer), so without this the very first turn is one-sided.
+    live.shell.echoLearnerMessage(seed.display);
     await live.client.call({
       method: "emitEvent",
-      params: { event: { kind: "learner_message", atMs: (deps.clock ?? Date.now)(), text: seed } },
+      params: {
+        event: { kind: "learner_message", atMs: (deps.clock ?? Date.now)(), text: seed.agentSeed },
+      },
     });
     // The first lesson takes a while to author — show a thinking line until the agent's first mount.
     live.shell.setThinking(true);
@@ -196,7 +203,9 @@ export async function runLearn(
   // Seed the agent so a fresh lesson opens on the topic (or the inlined material) — the simpler
   // honest path of design §4: an initial learner_message, immediate-wake. The material rides the
   // conversation, not the frozen prefix, so the cache prefix is untouched.
-  await runLiveSession(conn, session, plan.seed, env, { mode: screenModeFromEnv(env) });
+  await runLiveSession(conn, session, { display: plan.display, agentSeed: plan.agentSeed }, env, {
+    mode: screenModeFromEnv(env),
+  });
   disconnect(conn);
 }
 
@@ -221,7 +230,9 @@ export async function runAsk(
   await learn(caller, question, { ...deps, sessionId: () => session }, undefined, "answer");
   // A bare question seed — concise-answer posture, NO PLAN_FIRST (that solicits a curriculum). The
   // posture on the Digest is the load-bearing signal; this seed just states the question.
-  await runLiveSession(conn, session, question, env, { mode: screenModeFromEnv(env) });
+  await runLiveSession(conn, session, { display: question, agentSeed: question }, env, {
+    mode: screenModeFromEnv(env),
+  });
   disconnect(conn);
 }
 
@@ -257,7 +268,13 @@ async function resumeTrackLive(
         ? "I'm back — let's warm up by revisiting what I was working on, then pick up where I left off."
         : "I'm back — let's pick up where I left off.";
   }
-  await runLiveSession(conn, plan.session, seed, env, { mode: screenModeFromEnv(env) });
+  await runLiveSession(
+    conn,
+    plan.session,
+    seed === undefined ? undefined : { display: seed, agentSeed: seed },
+    env,
+    { mode: screenModeFromEnv(env) },
+  );
 }
 
 // Re-enter a Track FOCUSED on one Concept (the open learner-model screen's enter-action, D-9): same
@@ -296,7 +313,8 @@ async function resumeConceptLive(
     );
   }
   process.stdout.write(`${describeResume(plan)}\n`);
-  await runLiveSession(conn, plan.session, `Let us focus on: ${conceptLabel}`, env, {
+  const focus = `Let us focus on: ${conceptLabel}`;
+  await runLiveSession(conn, plan.session, { display: focus, agentSeed: focus }, env, {
     mode: screenModeFromEnv(env),
   });
 }
@@ -534,21 +552,38 @@ export async function runStats(
   // The CLI is a client, so the window's upper bound is the wall clock; the daemon journals the
   // read against its own injected nowMs. All-time window (windowFromMs null), all Tracks (track
   // null) — v0.2 surfaces the raw cross-Track picture; per-Track and time-windowed views are tuning.
+  const now = Date.now();
   const res = await call(conn, {
     protocolVersion: PROTOCOL_VERSION,
     callId: "stats",
     caller: "renderer",
     method: "offloadingMetrics",
     params: { track: null, windowFromMs: null },
-    context: { nowMs: Date.now() },
+    context: { nowMs: now },
   });
-  disconnect(conn);
   if (res.result.outcome !== "ok") {
+    disconnect(conn);
     process.stderr.write(`stats unavailable: ${reasonOf(res.result)}\n`);
     process.exit(1);
   }
+  // The longitudinal learning-outcome signal (Phase 5b/5c) printed alongside the offloading snapshot:
+  // N-day retention of taught Items + the unassisted-success trend over time — so effortful friction
+  // reads as progress, not "feels worse". A second plain-numbers read, same all-time/all-Tracks scope.
+  const trendRes = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "stats-trend",
+    caller: "renderer",
+    method: "retentionTrend",
+    params: { track: null },
+    context: { nowMs: now },
+  });
+  disconnect(conn);
   const metrics: OffloadingMetrics = OffloadingMetricsSchema.parse(res.result.value);
-  process.stdout.write(`${formatStats(metrics)}\n`);
+  const trend: RetentionTrend | undefined =
+    trendRes.result.outcome === "ok"
+      ? RetentionTrendSchema.parse(trendRes.result.value)
+      : undefined;
+  process.stdout.write(`${formatStats(metrics, trend)}\n`);
 }
 
 // `tuitor library`: the component-library reuse metric (M4; v0.3 prereqs §5 — the library does not ship
@@ -814,7 +849,7 @@ if (import.meta.main) {
   } else if (cmd === "whoami") {
     runWhoami();
   } else if (cmd === "doctor") {
-    runDoctor();
+    await runDoctor();
   } else if (cmd === "mcp") {
     await runMcp();
   } else if (cmd === "learn") {

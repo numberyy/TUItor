@@ -139,12 +139,30 @@ test("a notice op clears the thinking line and shows the error in-frame", async 
   }
 });
 
-// THINKING-TRACES: a `trace` CanvasOp — the daemon pushed the model's throttled reasoning straight to the
-// live sink — renders DIM under the "thinking…" line while the wait is on, and is CLEARED when the agent's
-// next mount lands (the lesson appears). It shares the thinking line's lifecycle: transient chrome, never
-// stored, never replayed. Mutation-check: drop the `trace` case in livedriver apply() and the reasoning
-// never appears under the thinking line → RED.
-test("a trace op shows the dim reasoning under the thinking line and clears on the next mount", async () => {
+// THINKING-TRACES (progress-UX design §2c): the raw model monologue is FOLDED by default — dev-useful,
+// learner-noise. A `trace` CanvasOp (the daemon pushed the model's throttled reasoning straight to the live
+// sink) is NOT drawn unless TUITOR_SHOW_REASONING is set; the wire still carries it (the daemon stays
+// honest), the renderer just declines to draw it. When the dev opt-in IS set the trace renders DIM under
+// the "thinking…" line and is CLEARED when the agent's next mount lands. Mutation-check: drop the `trace`
+// case in livedriver apply() and the opt-in reasoning never appears → RED.
+test("a trace op is folded by default and shown (then cleared on mount) only under TUITOR_SHOW_REASONING", async () => {
+  // Default: the trace is folded — the thinking line is up but the monologue is not drawn.
+  {
+    const { shell, driver, renderOnce, frame, dispose } = await liveShell();
+    try {
+      shell.setThinking(true);
+      driver.apply({ type: "trace", text: "I should revisit ownership before moves" });
+      await renderOnce();
+      const f = frame();
+      expect(f).toContain("thinking"); // the wait is showing…
+      expect(f).not.toContain("revisit ownership"); // …but the raw monologue is folded away by default
+    } finally {
+      dispose();
+    }
+  }
+  // Opt-in: with TUITOR_SHOW_REASONING set, the trace surfaces under the thinking line and clears on mount.
+  const prior = process.env.TUITOR_SHOW_REASONING;
+  process.env.TUITOR_SHOW_REASONING = "1";
   const { shell, driver, renderOnce, frame, dispose } = await liveShell();
   try {
     shell.setThinking(true);
@@ -163,6 +181,8 @@ test("a trace op shows the dim reasoning under the thinking line and clears on t
     expect(after).toContain("Lesson"); // …replaced by the lesson
   } finally {
     dispose();
+    if (prior === undefined) delete process.env.TUITOR_SHOW_REASONING;
+    else process.env.TUITOR_SHOW_REASONING = prior;
   }
 });
 

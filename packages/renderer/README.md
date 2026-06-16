@@ -16,14 +16,22 @@ What's here:
   (ADR-0021): markdown, quiz (multiple-choice + short answer), flashcard, ratify card, status
   bar (mastery + review debt), exit-ticket card, and the hint affordance shared by quiz and
   flashcard (it asks the Registrar `nextHintLevel`; the dedicated hint-stack widget is v0.2).
-- **Scene interpreter** (`scene.ts`) — the renderer-side adapter behind the **Canvas** for
-  the v0.1 `code` node: a source block with highlight/dim regions (highlight beats dim per
-  cell) and gutter annotations, JSON-Patch updates applied incrementally (never a full
-  re-send), and mechanical degradation to the static text outline when the node can't render
-  (the T2 rung of the degradation ladder — always lands somewhere useful). It renders plain
-  styled text with our own region model rather than opentui 0.4.1's `CodeRenderable`, whose
-  tree-sitter highlight is async (nondeterministic for golden frames) and expresses token
-  *syntax* colors, not our attention regions.
+- **Scene interpreter** (`scene.ts`) — the renderer-side adapter behind the **Canvas** for the
+  declarative node catalog (annotated `code`, `text`, `table`/`comparison-table`, `chart`,
+  `heatmap`, `timeline`, `tree`, and the diagram family). Every node is hand-laid plain styled
+  text so a frame is a pure function of the data (no async layout to flap on golden frames);
+  JSON-Patch updates apply incrementally (never a full re-send); a node that can't render degrades
+  mechanically to the static text outline (the T2 rung — always lands somewhere useful). It renders
+  with our own region model rather than opentui 0.4.1's `CodeRenderable`, whose tree-sitter highlight
+  is async (nondeterministic for golden frames) and expresses token *syntax* colors, not our
+  attention regions.
+- **Chart graphics** (`graphics.ts`) — on a graphics-capable terminal (kitty/WezTerm/iTerm2) a
+  `chart` renders as a real plotted raster image via opentui's native supersampled pixel blit
+  (`drawSuperSampleBuffer`) — high-resolution block glyphs, **not** the raw kitty/sixel graphics
+  protocol (which @opentui/core 0.4.1 cannot host: no image-transmission API, exclusive framebuffer
+  ownership). Every other terminal (and the headless test renderer, whose capabilities default to
+  null) falls back to the byte-identical braille chart. Pixel rendering on real graphics hardware is
+  not yet verified — the raster path is covered by headless test runs only.
 - **DispatchClient** (`client.ts`) — the seam onto Dispatch. A **Refusal** comes back as a
   structured value the Prefab renders, never an exception. `LocalDispatchClient` wraps an
   in-process Dispatch; the socket client lands in step 10.

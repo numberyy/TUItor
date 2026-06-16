@@ -23,6 +23,7 @@ export {
   mapCodexHomeCredential,
   piDeviceCodeLogin,
   runLogin as runCodexLogin,
+  verifyCodexCredential,
 } from "./codex-auth";
 export {
   type ApiKeyConfig,

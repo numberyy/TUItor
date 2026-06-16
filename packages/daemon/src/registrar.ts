@@ -11,6 +11,7 @@ import {
   type OffloadingMetrics,
   type Provenance,
   type Refusal,
+  type RetentionTrend,
   type ScaffoldLevel,
   type ScaffoldState,
   type Scene,
@@ -27,7 +28,7 @@ import {
   schedule,
 } from "./fsrs";
 import { gradeOfOutcome } from "./grader";
-import { offloadingMetrics } from "./metrics";
+import { offloadingMetrics, retentionTrend } from "./metrics";
 
 // The Registrar (CONTEXT; doc 6 §1): the one module that owns all learner-memory writes
 // and all academic rules. Lives in tuitord behind Dispatch. Pedagogy rules are
@@ -88,6 +89,18 @@ export type ConceptDecay = {
   retention: number;
   stability: number;
   dropInDays: number;
+};
+
+// One earlier Concept the agent should interleave a retrieval of while teaching a later one (Phase
+// 5a; the documented fix for the retrieval-transfer ceiling — spacing + interleaving beats blocked
+// practice). Concept id + NUMBERS only (no label/text), so the route carries no taint seam, exactly
+// like ConceptDecay/Mastery. `due` is how many of this Concept's scheduled Items are FSRS-due right
+// now (the strongest interleave candidate); `position` is its place in the ratified arc (earlier =
+// lower), so the agent can weave in the EARLIER material, not the one it is currently on.
+export type ConceptInterleave = {
+  concept: string;
+  position: number;
+  due: number;
 };
 
 // One Concept on the open learner-model screen (D-9; v0.4). The renderer paints this — so unlike
@@ -1623,6 +1636,46 @@ export class Registrar {
     return out.sort((a, b) => a.dropInDays - b.dropInDays || (a.concept < b.concept ? -1 : 1));
   }
 
+  // The interleaving nudge (Phase 5a): the EARLIER ratified Concepts in a Track that have due reviews
+  // right now, so when the agent teaches Concept N it can weave in a quick retrieval of an earlier one
+  // — the documented fix for the retrieval-transfer ceiling (interleaving + spacing beats blocked
+  // practice). Pedagogy as a server-side READ, not a prompt claim: the candidates are derived from the
+  // ratified arc's cursor (syllabusState) and live FSRS due state (dueReviews), so the agent cannot
+  // interleave a Concept that isn't actually due or isn't actually earlier. "Earlier" = a ratified
+  // entry whose position is STRICTLY BEFORE the cursor (the Concept being taught now); when the arc is
+  // complete (no cursor) every ratified Concept is fair game (all of it is "earlier" than nothing-left).
+  // Concept ids + NUMBERS only — no label/text — so the route carries no taint seam, like decayForecast.
+  // Sorted most-due first, then position ASC, then concept id — a total order, so a wake snapshot built
+  // from this stays byte-stable in the frozen prefix (ADR-0011). Empty when nothing earlier is due.
+  interleaveDue(track: string, nowMs = this.clock()): ConceptInterleave[] {
+    const state = this.syllabusState(track);
+    // The cursor's position bounds "earlier": entries strictly before it. No cursor (arc done/empty)
+    // → every ratified entry qualifies (cutoff above any real position).
+    const cursorPos =
+      state.current !== null
+        ? (state.entries.find((e) => e.concept === state.current)?.position ??
+          Number.POSITIVE_INFINITY)
+        : Number.POSITIVE_INFINITY;
+    // Bucket the Track's currently-due Items by their first Concept link (the same first-link bucketing
+    // interleaveByConcept uses), so a due count per Concept comes from ONE dueReviews scan.
+    const dueByConcept = new Map<string, number>();
+    for (const item of this.dueReviews(nowMs, track)) {
+      const concept = item.conceptLinks[0];
+      if (concept === undefined) continue;
+      dueByConcept.set(concept, (dueByConcept.get(concept) ?? 0) + 1);
+    }
+    const out: ConceptInterleave[] = [];
+    for (const entry of state.entries) {
+      if (!entry.ratified || entry.position >= cursorPos) continue;
+      const due = dueByConcept.get(entry.concept) ?? 0;
+      if (due === 0) continue;
+      out.push({ concept: entry.concept, position: entry.position, due });
+    }
+    return out.sort(
+      (a, b) => b.due - a.due || a.position - b.position || (a.concept < b.concept ? -1 : 1),
+    );
+  }
+
   // The open learner-model screen (D-9; v0.4): every Concept in a Track with its mastery picture and
   // decay numbers, plus its prerequisite Concept ids — what `tuitor model` paints. Reuses mastery()
   // for coverage/retention/mastery and decayForecast() for the soonest-dropping Item's stability/drop,
@@ -1757,6 +1810,16 @@ export class Registrar {
     track: string | null = null,
   ) {
     return offloadingMetrics(this.db, toMs, fromMs, track) satisfies OffloadingMetrics;
+  }
+
+  // The longitudinal learning-outcome signal (Phase 5b/5c; doc 8/D-9): N-day retention of taught
+  // Items + the unassisted-success delta over time. Read-only, delegated to the metrics module like
+  // offloadingMetrics — FSRS-untouching (it reads the forgetting curve, never reschedules). `toMs`
+  // defaults to the injected clock (the live retention is clock-relative); `track` scopes to one
+  // Track's Items, null spans all. This is the EVIDENCE the offloading-health dashboard pairs with —
+  // effortful friction reading as progress instead of "feels worse".
+  retentionTrend(toMs = this.clock(), track: string | null = null) {
+    return retentionTrend(this.db, toMs, track) satisfies RetentionTrend;
   }
 
   private attemptCount(item: string): number {

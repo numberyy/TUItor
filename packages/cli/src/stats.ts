@@ -2,6 +2,7 @@ import {
   type LibraryOverview,
   METRICS_MIN_ATTEMPTS,
   type OffloadingMetrics,
+  type RetentionTrend,
 } from "@tuitor/schemas";
 
 // `tuitor stats` output (v0.2; roadmap 02 §5, doc 8/D-9). Pure formatter — the CLI reads the
@@ -24,7 +25,7 @@ function rateLine(
   return `  ${label}: ${shown}`;
 }
 
-export function formatStats(m: OffloadingMetrics): string {
+export function formatStats(m: OffloadingMetrics, trend?: RetentionTrend): string {
   const scope = m.track ? `track ${m.track}` : "all tracks";
   const lines = [
     `offloading health (${scope}, ${m.attempts} attempts)`,
@@ -32,7 +33,43 @@ export function formatStats(m: OffloadingMetrics): string {
     rateLine("mean hint depth", m.meanHintDepth, m.attempts, "n"),
     rateLine("unassisted-success ratio", m.unassistedSuccessRatio, m.attempts),
   ];
+  if (trend) lines.push("", ...trendLines(trend));
   return lines.join("\n");
+}
+
+// The longitudinal learning-outcome block (Phase 5b/5c). The number that turns evidence-aligned
+// design into measured evidence and surfaces the offloading/retention truth to the learner — so
+// effortful friction reads as progress. Two signals, both plain numbers with the SAME honest "not
+// enough data yet" floor the rates use:
+//   - retention: of everything you were taught, how much is still recallable right now (the N-day
+//     retention of taught Items, read live off the FSRS forgetting curve).
+//   - the unassisted-success trend: the EARLY vs RECENT halves of your attempt history, and the
+//     delta — a rising number means you are getting it right on your own MORE often over time.
+// The delta is signed (a leading + on a gain) so improvement reads at a glance; no judgement copy.
+function trendLines(t: RetentionTrend): string[] {
+  const scope = t.track ? `track ${t.track}` : "all tracks";
+  const lines = [`learning outcome (${scope}, ${t.taughtItems} taught items)`];
+  // Retention is gated on taught-and-reviewed Items, not the attempt floor: a single taught Item
+  // already has a real current-recall number, so report it whenever there is one.
+  lines.push(
+    t.retention === undefined
+      ? "  retention of taught items: no taught items reviewed yet"
+      : `  retention of taught items: ${(t.retention * 100).toFixed(1)}%`,
+  );
+  if (t.unassistedSuccessDelta === undefined) {
+    lines.push(
+      `  unassisted-success trend: not enough data yet (${t.attempts}/${METRICS_MIN_ATTEMPTS} attempts)`,
+    );
+  } else {
+    const early = ((t.earlyUnassisted ?? 0) * 100).toFixed(1);
+    const recent = ((t.recentUnassisted ?? 0) * 100).toFixed(1);
+    const deltaPct = t.unassistedSuccessDelta * 100;
+    const sign = deltaPct > 0 ? "+" : "";
+    lines.push(
+      `  unassisted-success trend: ${early}% → ${recent}% (${sign}${deltaPct.toFixed(1)}%)`,
+    );
+  }
+  return lines;
 }
 
 // `tuitor library` output (M4; v0.3 prereqs §5: do not ship the library without the reuse metric). One

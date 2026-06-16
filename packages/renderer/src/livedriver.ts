@@ -5,6 +5,7 @@ import {
   JudgeDeferred,
   type Manifest,
   SessionUsage,
+  SyllabusState,
 } from "@tuitor/schemas";
 import { admitComponent } from "./admission";
 import type { DispatchClient } from "./client";
@@ -81,6 +82,61 @@ function activityOf(a: ActivitySource): string {
   return typeof a === "function" ? a() : a;
 }
 
+// The prefab names that are TEACHING ACTIVITIES (Phase 3d — "completed steps collapse to one-line
+// summaries", the owner's linked-not-endless-scroll layout). A teaching activity is a quiz/editor/
+// recall/worked-example/exit-ticket/explain-back or one of the R3 interactive visuals — the widgets a
+// lesson STEP is built from. Chrome is everything else: markdown PROSE, hint lines, the status bar, the
+// pinned overview-map, a run-output card — none of those fold (collapsing the agent's exposition would
+// hide the very teaching the prose carries). Scene mounts are teaching activities too (handled
+// separately on the mount op's `kind`). Kept as an explicit allow-list, not "interactive", because
+// `ratify` is interactive chrome (a plan-approval, not a lesson step) — it must not fold the prior step.
+const TEACHING_PREFAB_NAMES = new Set([
+  "quiz",
+  "editor",
+  "flashcard",
+  "worked-example",
+  "exitticket",
+  "explain-back",
+  "execution-stepper",
+  "animation-transport",
+  "manipulable-param",
+]);
+
+// Whether a delivered mount op is a TEACHING ACTIVITY whose predecessor should fold when it lands
+// (Phase 3d). True for a flow-placed scene mount or a flow-placed teaching prefab; false for chrome
+// (markdown/hint/statusbar/overview-map/ratify/output) and for any non-flow placement (a `focus`
+// activity already takes over the bounded stage, and `pinned` is the footer). Only flow mounts STACK in
+// the transcript, so only flow teaching activities need the prior one compacted.
+function isFlowTeachingMount(op: Extract<CanvasOp, { type: "mount" }>): boolean {
+  if (op.placement !== "flow") return false;
+  if (op.artifact.kind === "scene") return true;
+  return op.artifact.kind === "prefab" && TEACHING_PREFAB_NAMES.has(op.artifact.name);
+}
+
+// Derive a ONE-LINE summary for a teaching activity from its OWN artifact (Phase 3d — no model, no new
+// protocol signal): the prefab's learner-facing prompt (quiz/editor/worked-example/exit-ticket), the
+// flashcard front, or the explain-back prompt; a generic gloss when the artifact carries no obvious label
+// (a Scene root has no title field, so a flow scene folds to the generic "activity"). This is the text the
+// folded "✓ <summary>" line shows where the full widget sat, so the transcript reads as a compact history
+// of finished steps rather than a stack of full-size widgets.
+function teachingSummaryOf(op: Extract<CanvasOp, { type: "mount" }>): string {
+  if (op.artifact.kind === "prefab") {
+    const props = (op.artifact.props ?? {}) as Record<string, unknown>;
+    const label = props.prompt ?? props.front ?? props.title;
+    if (typeof label === "string" && label.length > 0) return summarize(label);
+  }
+  return "activity";
+}
+
+// Clamp a derived summary to a single short line (Phase 3d): collapse internal whitespace/newlines and
+// truncate so a long prompt never wraps the folded line into a multi-row block (which would defeat the
+// "one line per finished step" compaction). The full prompt is gone with the widget; this is just a recall
+// anchor for the learner scrolling back.
+function summarize(text: string): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > 72 ? `${oneLine.slice(0, 71)}…` : oneLine;
+}
+
 export type LiveDriverHandle = {
   // Resolves once the source ends (next() → undefined) or stop() is called.
   done: Promise<void>;
@@ -118,6 +174,13 @@ export class LiveDriver {
   // footer holds one pinned bar — Shell.place replaces the footer's content). Tracked so a refresh replaces
   // rather than relies on the footer-replace alone, and teardown is explicit.
   private statusBarHandle: string | undefined;
+  // The most recent FLOW teaching activity (Phase 3d — fold finished steps). When the NEXT flow teaching
+  // activity mounts, this prior one collapses to its one-line summary in place — the production trigger
+  // collapseActivity always lacked (closeActivity emits no CanvasOp; the NEXT mount is the signal the
+  // renderer DOES see). Holds the prior step's mount handle (to find its renderable) and the summary
+  // derived from its own artifact, so the fold needs no model and no new wire signal. Cleared when that
+  // handle is unmounted/displaced, so a stale handle is never folded.
+  private priorFlowActivity: { handle: string; summary: string } | undefined;
 
   constructor(
     private readonly shell: Shell,
@@ -176,8 +239,10 @@ export class LiveDriver {
         // the model's live thinking, folded DIM under the "thinking…" line (THINKING-TRACES). The agent
         // throttled it; the daemon never journaled or stored it. showThinkingTrace renders it bounded
         // and shares the thinking line's lifecycle (cleared on the next mount). Never round-trips,
-        // never stored — just shown.
-        this.shell.showThinkingTrace(op.text);
+        // never stored — just shown. FOLDED BY DEFAULT (progress-UX design §2c): the raw model monologue
+        // is dev-useful but learner-noise, so it surfaces only when TUITOR_SHOW_REASONING is set. The wire
+        // still carries the trace (the daemon stays honest); the renderer just declines to draw it.
+        if (process.env.TUITOR_SHOW_REASONING) this.shell.showThinkingTrace(op.text);
         break;
       case "tool":
         // A TRANSIENT tool-activity ping (progress-UX design §4): one dim row in the progress tree,
@@ -241,6 +306,20 @@ export class LiveDriver {
     // A re-mount of a live handle (warm-resume snapshot after a delta, or the daemon re-sending)
     // replaces the old renderable rather than stacking a second under the same handle.
     this.dropHandle(op.handle);
+    // Fold the PRIOR finished teaching step (Phase 3d): a NEW flow teaching activity mounting is the
+    // signal the renderer sees that the prior one is done, so collapse it to its one-line summary in
+    // place (collapseActivity) before the new one lands — the owner's "linked, not endless-scroll"
+    // transcript. Guarded against folding a re-mount of the SAME handle against itself (warm resume).
+    // The prior is RE-tracked below once the new activity is mounted.
+    const isTeaching = isFlowTeachingMount(op);
+    if (isTeaching && this.priorFlowActivity && this.priorFlowActivity.handle !== op.handle) {
+      this.shell.collapseActivity(
+        this.mounted.get(this.priorFlowActivity.handle)?.id ?? "",
+        this.priorFlowActivity.summary,
+      );
+      this.mounted.delete(this.priorFlowActivity.handle);
+      this.priorFlowActivity = undefined;
+    }
     if (op.artifact.kind === "scene") {
       // A live Scene mount carries a real SceneGate so any forward gate advance round-trips through
       // Dispatch (the daemon enforces the gate — the renderer cannot fold past it). The handle on the
@@ -261,6 +340,9 @@ export class LiveDriver {
       // input stays the default text target (the learner types to the tutor; Tab drives a widget).
       // Auto-focusing on mount is what made the footer un-typeable until the learner clicked it.
       this.activeInteractive = renderable;
+      // Track this flow scene as the prior teaching step so the NEXT teaching activity folds it (3d).
+      if (isTeaching)
+        this.priorFlowActivity = { handle: op.handle, summary: teachingSummaryOf(op) };
       return;
     }
     // A Generated Component (M5; v0.3 prereqs §2): the daemon already cleared the mount at Dispatch (the
@@ -324,6 +406,11 @@ export class LiveDriver {
     // status bar, a run-output card, a Floor — never becomes the Tab target.)
     if (resolved.interactive) {
       this.activeInteractive = renderable;
+    }
+    // Track this flow teaching prefab as the prior step so the NEXT teaching activity folds it (3d). A
+    // floored mount keeps its handle out of the fold chain (it is an error card, not a finished step).
+    if (isTeaching && !resolved.floored) {
+      this.priorFlowActivity = { handle: op.handle, summary: teachingSummaryOf(op) };
     }
   }
 
@@ -637,6 +724,30 @@ export class LiveDriver {
     this.statusBarHandle = handle;
   }
 
+  // Drive the pinned plan SPINE from the AUTHORITATIVE syllabus (Phase 3c — the review found setSpine had
+  // zero production callers, so the spine stayed collapsed at height 0 in a real `tuitor learn` session even
+  // though the shell capability + unit tests were correct). This is the read side the host wires (live.ts):
+  // after a syllabus-mutating tool op (proposeSyllabus/ratifySyllabus/progressSyllabus) the daemon's arc has
+  // moved, so read `syllabusState` and re-stamp the shell's own you-are-here rail with its ratified entries +
+  // `current`. The `track` is a placeholder — the route resolves the session's own Track when the slug is
+  // unknown (dispatch.ts: the agent can't name the slug either, so the route falls back to trackOfSession),
+  // which is the SAME read the agent's overview-map already makes every turn, so it surfaces no new taint.
+  // setSpine collapses the rail to zero height for an empty/un-ratified arc, so a no-plan session is unchanged.
+  // Loud on a read failure — never swallowed (CLAUDE.md). The spine is display-only (no revisit wake), so it
+  // never steals the Tab target from a live widget.
+  async refreshSpine(): Promise<void> {
+    const res = (await this.client.call({ method: "syllabusState", params: { track: "live" } }))
+      .result;
+    if (res.outcome === "refusal") {
+      throw new Error(`syllabusState refused: ${res.refusal.reason}`);
+    }
+    if (res.outcome === "error") {
+      throw new Error(`syllabusState failed: ${res.error.message}`);
+    }
+    const state = SyllabusState.parse(res.value);
+    this.shell.setSpine(state.entries, state.current);
+  }
+
   private applyPatch(op: Extract<CanvasOp, { type: "patch" }>): void {
     const r = this.mounted.get(op.handle);
     // A patch for a handle we never mounted (out-of-order delivery) or one that isn't a live Scene
@@ -655,6 +766,9 @@ export class LiveDriver {
       this.revisitSurface = undefined;
       this.revisitHandle = undefined;
     }
+    // Forget a folded-step handle the daemon unmounted, so the next teaching mount never folds a gone
+    // renderable (Phase 3d).
+    if (this.priorFlowActivity?.handle === op.handle) this.priorFlowActivity = undefined;
   }
 
   // A delivered `step` op is the wake-economy ECHO of an authoritative advanceStep the daemon already
@@ -678,6 +792,9 @@ export class LiveDriver {
       this.revisitSurface = undefined;
       this.revisitHandle = undefined;
     }
+    // A re-mount/displacement of the tracked prior teaching step drops its stale handle from the fold
+    // chain (the caller re-tracks it after the fresh mount when still a teaching activity) (Phase 3d).
+    if (this.priorFlowActivity?.handle === handle) this.priorFlowActivity = undefined;
   }
 }
 

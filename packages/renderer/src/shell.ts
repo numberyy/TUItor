@@ -1,5 +1,6 @@
 import {
   BoxRenderable,
+  bold,
   type CliRenderer,
   decodePasteBytes,
   fg,
@@ -11,7 +12,7 @@ import {
   type StyledText,
   TextRenderable,
 } from "@opentui/core";
-import type { Manifest } from "@tuitor/schemas";
+import type { Manifest, SyllabusStateEntry } from "@tuitor/schemas";
 import { Placement, type Scene } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { type Confirm, PasteGuard } from "./pasteGuard";
@@ -22,7 +23,6 @@ import {
   PluginHost,
 } from "./plugin-host";
 import type { PrefabDef } from "./prefab";
-import { MESSAGE_TUTOR_HINT } from "./prefabs/cue";
 import { mountScene, type SceneGate } from "./scene";
 import { theme } from "./theme";
 
@@ -33,12 +33,31 @@ import { theme } from "./theme";
 // boring, robust alternate-screen mode (the whole UI in one buffer, no native scrollback),
 // keeping the fallback one config flag away (a standing watch item, cross-cutting §watch).
 //
-// Inside either mode the layout is the same column: a sticky-to-bottom ScrollBox transcript
-// (where `flow` Artifacts land as blocks) over a pinned footer (where `pinned` Artifacts —
-// the status bar — sit). `overlay` and `focus` placements are in the schema but their
-// rendering is deferred to v0.3 (roadmap 01); the shell refuses them plainly for now.
+// Inside either mode the layout is the "bounded stage + plan spine" column (the owner's locked
+// lesson layout): a pinned `you-are-here` plan SPINE on TOP (the overview-map of the Syllabus,
+// driven by setSpine), then a sticky-to-bottom ScrollBox TRANSCRIPT (where `flow` Artifacts land
+// as blocks and finished activities collapse to one-line summaries), then a bounded STAGE that
+// hosts the active `focus` activity (clamped to a fraction of the viewport, scrolling within if
+// taller — never a full-screen takeover), then the always-visible learner-message INPUT, then the
+// pinned FOOTER (where `pinned` Artifacts — the status bar — sit). The input bar is ALWAYS visible:
+// a focus activity mounts into the stage, never hiding the column. `overlay` stays render-deferred
+// (roadmap 01) — mounting one is refused plainly.
 
 export type ShellMode = "split-footer" | "alternate-screen";
+
+// The fraction of the viewport the bounded stage may occupy (Phase 3b — "bound active-activity
+// height"). A focus/stage activity is clamped to this many rows (with a small floor for tiny
+// terminals) and scrolls WITHIN the stage if its content is taller — so a tall editor or simulation
+// never eats the whole screen, and the transcript + spine + input stay on screen above/below it.
+const STAGE_VIEWPORT_FRACTION = 0.55;
+const MIN_STAGE_ROWS = 6;
+
+// The pinned plan SPINE is a compact RAIL on top (Phase 3c — the owner's "you-are-here plan rail"), so
+// it is bounded too: it may take at most this fraction of the viewport (floored for tiny terminals) and
+// scrolls within if the reused overview-map (node-link + checklist) is taller, so a long plan never
+// pushes the transcript/conversation off the screen.
+const SPINE_VIEWPORT_FRACTION = 0.34;
+const MIN_SPINE_ROWS = 5;
 
 export type ShellOptions = {
   mode?: ShellMode;
@@ -110,6 +129,69 @@ function boundTrace(text: string): string {
 // tree animates off ONE tick — no side timer (the tick-driven-repaint, anti-tearing rule, ADR-0010 intact).
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+// The cold-start placeholder row (progress-UX design §2a): a dim learner-facing line under the header,
+// shown the instant setThinking(true) fires (before the first real tool ping) so the opening ~16s of
+// authoring isn't a blank screen. Removed once the first real phase row appears (the wire is honest:
+// the moment the agent reports a real tool, this stand-in yields to the mapped phase narration).
+const SKELETON_LABEL = "Getting your lesson ready…";
+
+// The no-progress watchdog (closes the HANG case the error card misses): the error card surfaces a model
+// call that ends in stopReason:"error", but a credential that is dead/empty, a network stall, or a silently
+// wedged agent produces NO reply at all — no error, just an ever-counting "thinking…". If NO progress signal
+// (a tool ping, streamed tokens, a reasoning trace, or a mount) has arrived after this many seconds, the
+// tutor is almost certainly not responding, not merely slow, so we surface an actionable line in-frame.
+// Generous — well past a reasoning model's normal time-to-first-token, where tokens DO stream within the
+// first ~30s — so a slow-but-working turn never trips it. Env-overridable for slow links.
+const NO_PROGRESS_SECONDS =
+  Number.parseInt(process.env.TUITOR_NO_PROGRESS_SECONDS ?? "60", 10) || 60;
+const NO_PROGRESS_MESSAGE =
+  "⚠ No response from the tutor yet — usually a connection or sign-in problem. Press Ctrl-C, then run `tuitor doctor`.";
+
+// The learner-facing PHASE narration (progress-UX design §2b). The daemon emits RAW Dispatch method names
+// on the wire (placeTrack, upsertConcept, proposeSyllabus, …) — honest, but dev-flavored. The renderer maps
+// each method to ONE of a handful of learner phases and collapses consecutive same-phase calls into ONE row,
+// so the learner reads "Planning your lesson" / "Building the activity" instead of a wall of internal verbs.
+// The wire stays unchanged; only the display maps. A `key` groups same-phase calls (one row per key); the
+// `label` is the row's learner-facing text. An unmapped method falls to the generic "Working" phase.
+type Phase = { key: string; label: string };
+const PHASE_WORKING: Phase = { key: "working", label: "Working" };
+const PHASE_BY_METHOD: Record<string, Phase> = (() => {
+  const planning: Phase = { key: "planning", label: "Planning your lesson" };
+  const building: Phase = { key: "building", label: "Building the activity" };
+  const drawing: Phase = { key: "drawing", label: "Drawing it on the canvas" };
+  const lookup: Phase = { key: "lookup", label: "Looking something up" };
+  const widget: Phase = { key: "widget", label: "Building a custom widget" };
+  const map: Record<string, Phase> = {};
+  const put = (methods: string[], phase: Phase) => {
+    for (const m of methods) map[m] = phase;
+  };
+  put(
+    [
+      "placeTrack",
+      "upsertConcept",
+      "upsertConceptEdge",
+      "mintMisconception",
+      "proposeSyllabus",
+      "ratifySyllabus",
+      "progressSyllabus",
+      "scaffold",
+    ],
+    planning,
+  );
+  put(["openActivity", "propose", "ratify", "schedule", "closeActivity"], building);
+  put(["mount", "patch", "advanceStep"], drawing);
+  put(["webSearch"], lookup);
+  put(["searchComponents", "generateComponent"], widget);
+  return map;
+})();
+
+// Map a raw Dispatch method name to its learner-facing phase (progress-UX design §2b). An unmapped method
+// (a read like syllabusState, or a new tool) lands in the generic "Working" phase rather than leaking the
+// raw verb — the narration stays learner-legible no matter what the agent calls.
+function phaseFor(method: string): Phase {
+  return PHASE_BY_METHOD[method] ?? PHASE_WORKING;
+}
+
 export class Shell {
   readonly transcript: ScrollBoxRenderable;
   readonly footer: BoxRenderable;
@@ -119,23 +201,34 @@ export class Shell {
   private readonly mounted = new Map<string, Renderable>();
   // Live Generated Components, keyed by the host's root-box id (the id the Shell mounts and tracks them
   // under). The PluginHost registers a per-frame callback on the renderer for crash supervision (m2); on
-  // unmount / focus-restore the Shell must release THAT callback (host.destroy) or it ticks forever
+  // unmount / stage-clear the Shell must release THAT callback (host.destroy) or it ticks forever
   // against a destroyed pane — an orphaned frame callback. Tracked here so unmount finds and tears down
   // the host, not just the renderable.
   private readonly componentHosts = new Map<string, PluginHost>();
   private readonly pasteGuard?: PasteGuard;
-  // The root column the shell builds (transcript + input + footer). Held so the `focus` placement can
-  // hide the whole conversation chrome behind a full-terminal takeover and restore it on unmount.
+  // The root column the shell builds (spine + transcript + stage + input + footer). Held so the
+  // pinned plan spine and the bounded stage can be inserted in the right place and the persistent
+  // restricted badge can be pinned at the column top.
   private readonly root: BoxRenderable;
-  // The active `focus` takeover, if any (v0.3 prereqs §7): the full-terminal layer over the
-  // conversation chrome. One at a time — `focus` is a takeover, not a stack. Cleared on unmount, which
-  // restores the conversation column. Holds the focus renderable's id so unmount(id) finds and restores it.
-  private focusTakeover?: { id: string; layer: BoxRenderable; renderable: Renderable };
+  // The pinned `you-are-here` plan SPINE region at the TOP of the column (Phase 3c). A bounded ScrollBox
+  // RAIL: empty (zero-height) until setSpine populates it with a COMPACT plan-rail box (one row per
+  // ratified step), held to a FIXED height clamped to a small fraction of the viewport (scrolling within
+  // if a long plan is taller) so it never pushes the transcript off the screen — and a fixed height (not
+  // height:"auto") never lets the transcript below bleed up into the rail. Re-stamped in place on each
+  // setSpine so the marker moves without disturbing the transcript/stage below. This is the shell's OWN
+  // spine, distinct from an agent-authored `pinned`/`flow` overview-map (which still routes normally).
+  private readonly spine: ScrollBoxRenderable;
+  // The bounded STAGE region (Phase 3a/3b): the active `focus` activity mounts HERE — a clamped region
+  // inside the column, ABOVE the input — instead of a full-terminal takeover that hid the input bar. One
+  // activity at a time (focus is a takeover, not a stack). `stageActivity` holds the current focus
+  // renderable's id so unmount(id) finds and clears it; the stage box scrolls within if the activity is
+  // taller than its clamped height.
+  private readonly stage: ScrollBoxRenderable;
+  private stageActivity?: { id: string; renderable: Renderable };
   // The PERSISTENT restricted-session badge (ADR-0027; dogfood Finding 2): a one-row banner pinned at the
-  // top of the chrome that stays visible across a focus-placement takeover — a focus lesson hides the
-  // transcript, where a one-shot notice line would land invisibly, so the learner never saw that custom
-  // widgets were paused. The banner is REPARENTED into the focus layer on takeover and back to the shell
-  // column on restore, so it shows in BOTH modes. Built once on the first persistent notice.
+  // top of the chrome that stays visible — now trivially, since the column is never hidden (a focus
+  // activity mounts into the bounded stage, not a full-terminal layer). Built once on the first
+  // persistent notice and pinned above the spine.
   private restrictedBanner?: TextRenderable;
   // The progress tree (progress-UX design §5): ONE BoxRenderable in the transcript floor that owns the
   // whole "tutor is thinking…" surface — header (clock + live usage), tool rows, the reasoning trace, and
@@ -154,12 +247,28 @@ export class Shell {
   // region, with a caret. Replaced by the journaled markdown card on the turn's mount (the tree is
   // destroyed first, so the two never coexist).
   private proseTail?: TextRenderable;
-  // One tool row per correlation `id`: `tool` start adds/locates a row, `tool` end mutates it in place
-  // (never stacks a second row); a finished row stays visible (failures included).
-  private readonly toolRows = new Map<string, TextRenderable>();
-  // The start op of each currently ACTIVE (not-yet-ended) tool, keyed by id. Drives the spinner: only
-  // active rows animate, and re-stamping uses the stored name/summary so a tick repaint stays faithful.
-  private readonly activeTools = new Map<string, { id: string; name: string; summary?: string }>();
+  // One row per learner-facing PHASE (progress-UX design §2b), keyed by the phase KEY (not the tool-call
+  // id): consecutive same-phase calls collapse into ONE row that spins while any of that phase's calls are
+  // in flight and check-marks when they all finish. A finished phase row stays visible (a small completed
+  // checklist of the lesson's build). The raw per-tool method name never reaches the learner — it is mapped
+  // to a phase here. Insertion order is the on-screen order (the order phases first started).
+  private readonly phaseRows = new Map<string, TextRenderable>();
+  // The set of in-flight tool-call ids per phase key — the phase's "call depth". A phase row spins while
+  // its set is non-empty and check-marks when it empties; an `end` removes the id from its phase's set.
+  private readonly phaseDepth = new Map<string, Set<string>>();
+  // The phase each in-flight tool-call id belongs to, so an `end` (which carries the id, not the phase) can
+  // find and decrement the right phase's depth. Cleared as each call ends.
+  private readonly toolPhase = new Map<string, Phase>();
+  // Phase keys that had at least one FAILED call, so the row settles to ✖ instead of ✔ when it finishes — a
+  // failure in the lesson's build stays visible to the learner (and the agent's Digest carries the real error).
+  private readonly phaseFailed = new Set<string>();
+  // The phase key currently being narrated as ACTIVE — the last phase a call started under. When a call for
+  // a DIFFERENT phase starts, this prior phase is check-marked (the narration reads as a clean linear
+  // sequence even when the agent's calls overlap). Undefined until the first real tool ping.
+  private activePhaseKey?: string;
+  // The dim cold-start placeholder row under the header (progress-UX design §2a), shown until the first real
+  // phase row appears. Held so the first phase ping can remove it; shares the tree's lifecycle otherwise.
+  private skeletonRow?: TextRenderable;
   // The latest live usage, restamped per `usage` op (never a per-token counter) and re-applied on each
   // tick so the header cell stays put through the clock refresh. Undefined until the first usage op.
   private liveUsage?: { totalTokens: number; costUsd?: number };
@@ -170,6 +279,11 @@ export class Shell {
   // so the interval never leaks past the tree it updates.
   private thinkingSince = 0;
   private thinkingTimer?: unknown;
+  // No-progress watchdog state: `sawProgress` flips true on the first real progress signal of a thinking
+  // cycle (a tool ping / streamed tokens / a trace / a mount); `noProgressWarned` adds the warning row at
+  // most once. Both reset by setThinking(true), so each wake gets a fresh window.
+  private sawProgress = false;
+  private noProgressWarned = false;
   // The injected wall clock for the elapsed-thinking indicator (ADR-0010: a client may read a wall
   // clock for a transient UI indicator; the seam stays injected so a test drives a fake clock).
   private readonly clock: () => number;
@@ -200,6 +314,17 @@ export class Shell {
       height: "100%",
     });
     this.root = root;
+    // The pinned plan SPINE at the very top (Phase 3c): a bounded ScrollBox rail that holds the
+    // overview-map of the Syllabus once setSpine populates it. Starts COLLAPSED (height 0) so a session
+    // with no ratified plan looks exactly as before; setSpine expands it to height:auto under a clamped
+    // maxHeight so a long plan scrolls within the rail instead of dominating the column.
+    this.spine = new ScrollBoxRenderable(renderer, {
+      id: "plan-spine",
+      width: "100%",
+      height: 0,
+      flexShrink: 0,
+      scrollY: true,
+    });
     // Top-aligned with sticky scroll: blocks fill the floor from the top and the view
     // follows new content as it grows. (opentui's `stickyStart: "bottom"` pushes short
     // content out of view — a weeks-old-API rough edge, cross-cutting §watch — so the
@@ -211,17 +336,33 @@ export class Shell {
       stickyScroll: true,
       scrollY: true,
     });
+    // The bounded STAGE (Phase 3a/3b): the active focus activity lands here, clamped to a fraction of
+    // the viewport (set per-mount) and scrolling within if taller — never the whole screen. flexShrink:0
+    // so the clamp holds. It starts COLLAPSED (height 0) so a flow-only session's layout is byte-for-byte
+    // unchanged — only a focus mount expands it (mountFocus sets height:auto + the maxHeight clamp), and
+    // clearStage collapses it back. Sits BELOW the transcript and ABOVE the input, so the input bar is
+    // always visible.
+    this.stage = new ScrollBoxRenderable(renderer, {
+      id: "stage",
+      width: "100%",
+      height: 0,
+      flexShrink: 0,
+      scrollY: true,
+    });
     this.footer = new BoxRenderable(renderer, {
       id: "footer",
       width: "100%",
       height: footerHeight,
       flexShrink: 0,
     });
+    root.add(this.spine);
     root.add(this.transcript);
-    // The learner-message input sits between the scrolling transcript and the pinned footer (the
-    // status bar): the learner types here, the status bar stays put below. Wired only when a clock
-    // was injected (the live Shell) so the playback/test Shell layout is unchanged. On Enter it
-    // emits a learner_message — the only event that wakes the agent immediately — then clears.
+    root.add(this.stage);
+    // The learner-message input sits between the bounded stage and the pinned footer (the status
+    // bar): the learner types here, the status bar stays put below, and the input is ALWAYS visible
+    // (even with a focus activity on the stage above it). Wired only when a clock was injected (the
+    // live Shell) so the playback/test Shell layout is unchanged. On Enter it emits a learner_message
+    // — the only event that wakes the agent immediately — then clears.
     if (options.input) {
       this.input = new InputRenderable(renderer, {
         id: "learner-input",
@@ -253,9 +394,10 @@ export class Shell {
   }
 
   // Mount an Artifact via its Prefab into the placement region. `flow` appends to the transcript
-  // floor; `pinned` replaces the footer's content (one pinned status bar at a time); `focus` takes the
-  // whole terminal (v0.3 prereqs §7 — the full-terminal takeover, restored on unmount). `overlay`
-  // alone stays render-deferred — mounting one is refused plainly (the ladder lands somewhere useful).
+  // floor; `pinned` replaces the footer's content (one pinned status bar at a time); `focus` mounts
+  // into the bounded STAGE (Phase 3a — a clamped region inside the column, above the always-visible
+  // input, restored on unmount). `overlay` alone stays render-deferred — mounting one is refused
+  // plainly (the ladder lands somewhere useful).
   mount<P>(
     def: PrefabDef<P>,
     props: P,
@@ -282,7 +424,7 @@ export class Shell {
 
   // Place a built renderable into its placement region. Shared by `mount` and `mountComponent` so the
   // flow/pinned/focus routing (and the overlay deferral) lives in one place. `focus` hands off to
-  // mountFocus (the full-terminal takeover); flow appends; pinned replaces the footer's content.
+  // mountFocus (the bounded stage); flow appends; pinned replaces the footer's content.
   private place(
     renderable: Renderable,
     placement: Placement,
@@ -302,74 +444,54 @@ export class Shell {
     return { id: renderable.id, renderable };
   }
 
-  // The `focus` placement (CONTEXT: Placement focus; v0.3 prereqs §7): a full-terminal takeover. Hide
-  // the conversation chrome (transcript + input + footer) behind a full-screen layer holding just this
-  // renderable, so a full-screen simulation owns the whole terminal. One takeover at a time — a second
-  // focus mount restores the first. The chrome is HIDDEN, never destroyed, so unmount restores the exact
-  // conversation state (scrollback, footer, input) the learner left. The renderer owns geometry; the
-  // Canvas (daemon) stays policy/state and simply records the `focus` placement.
+  // The `focus` placement (CONTEXT: Placement focus; Phase 3a — "bounded stage"): mount the activity
+  // into the bounded STAGE region inside the column, NOT a full-terminal takeover. The input bar (and
+  // the spine, transcript, footer) stay visible — the activity lands in a clamped region above the
+  // input that scrolls within if the activity is taller than the clamp (Phase 3b). One activity at a
+  // time (a second focus mount replaces the first — a takeover, not a stack); the prior renderable is
+  // destroyed when displaced. The stage height is clamped per-mount to a fraction of the viewport so a
+  // tall editor/simulation never eats the screen. The renderer owns geometry; the Canvas (daemon) stays
+  // policy/state and simply records the `focus` placement.
   mountFocus(renderable: Renderable): { id: string; renderable: Renderable } {
-    // A prior takeover yields first — focus is a takeover, not a stack.
-    if (this.focusTakeover) this.restoreFromFocus();
-    this.root.visible = false;
-    const layer = new BoxRenderable(this.renderer, {
-      id: `focus-${renderable.id}`,
-      flexDirection: "column",
-      width: "100%",
-      height: "100%",
-    });
-    // The lesson grows to fill the column so the "[tab] message tutor" hint below it is pinned to the
-    // BOTTOM of the takeover (not floating right under the lesson's natural height): a column child with
-    // flexGrow:1 takes the slack, pushing the flexShrink:0 hint to the floor. Without this the hint sat
-    // mid-screen and the comment below over-promised the layout.
-    renderable.flexGrow = 1;
-    layer.add(renderable);
-    // The persistent RESTRICTED badge follows the takeover so it stays visible in the full-screen lesson
-    // (dogfood Finding 2): move it from the hidden shell column into the focus layer, pinned at the top.
-    if (this.restrictedBanner) {
-      this.root.remove(this.restrictedBanner.id);
-      layer.insertBefore(this.restrictedBanner, renderable);
-    }
-    // The persistent focus-layer footer hint (G10/I1): the takeover hid the learner-message input, so
-    // pin "[tab] message tutor" at the BOTTOM of the focus layer — the affordance stays discoverable
-    // even in a full-screen lesson. Created per takeover (the lesson `renderable` grows into the space
-    // above it via flexGrow on the layer column); destroyed with the layer on restore.
-    const focusHint = new TextRenderable(this.renderer, {
-      id: "focus-hint",
-      width: "100%",
-      flexShrink: 0,
-      content: { chunks: [fg(theme.muted)(MESSAGE_TUTOR_HINT)] } as StyledText,
-    });
-    layer.add(focusHint);
-    this.renderer.root.add(layer);
-    this.focusTakeover = { id: renderable.id, layer, renderable };
+    // A prior stage activity yields first — focus is a takeover, not a stack. Clear (and destroy) it so
+    // only the freshest activity is on the stage.
+    this.clearStage();
+    // Expand the collapsed stage to fit its activity, CLAMPED to a fraction of the live viewport (read
+    // per-mount so a resized terminal adapts), with a floor for tiny terminals; the ScrollBox scrolls
+    // within if the activity is taller than the clamp.
+    this.stage.height = "auto";
+    this.stage.maxHeight = this.stageMaxRows();
+    this.stage.add(renderable);
+    this.stageActivity = { id: renderable.id, renderable };
     this.mounted.set(renderable.id, renderable);
     renderable.focus();
     return { id: renderable.id, renderable };
   }
 
-  // Tear down the active focus takeover and restore the conversation chrome. Destroys the full-screen
-  // layer (and the renderable inside it) and makes the shell column visible again — the learner is back
-  // exactly where they left off. Idempotent; a no-op when no takeover is active.
-  private restoreFromFocus(): void {
-    const t = this.focusTakeover;
+  // The clamped stage height in rows (Phase 3b): a fraction of the live viewport, floored for tiny
+  // terminals. Read per-mount (off renderer.height) so the bound tracks a resized terminal.
+  private stageMaxRows(): number {
+    return Math.max(MIN_STAGE_ROWS, Math.floor(this.renderer.height * STAGE_VIEWPORT_FRACTION));
+  }
+
+  // Tear down the active stage activity (Phase 3a). Destroys the activity renderable and empties the
+  // stage (which collapses back to zero height), leaving the transcript/spine/input/footer untouched —
+  // the learner is back where they left off, the input still typeable. Idempotent; a no-op when the
+  // stage is empty.
+  private clearStage(): void {
+    const t = this.stageActivity;
     if (!t) return;
-    this.focusTakeover = undefined;
+    this.stageActivity = undefined;
     this.mounted.delete(t.id);
-    // A focus-placed Generated Component's PluginHost frame callback must be released before its pane is
-    // destroyed (m2) — otherwise the supervisor ticks forever against the torn-down focus layer.
+    // A stage-placed Generated Component's PluginHost frame callback must be released before its pane is
+    // destroyed (m2) — otherwise the supervisor ticks forever against the torn-down activity.
     this.releaseComponentHost(t.id);
-    // Rescue the persistent RESTRICTED badge from the layer BEFORE it is destroyed, and pin it back atop
-    // the restored shell column so the indicator survives the round-trip out of focus.
-    if (this.restrictedBanner && t.layer.getRenderable(this.restrictedBanner.id)) {
-      t.layer.remove(this.restrictedBanner.id);
-      this.root.insertBefore(this.restrictedBanner, this.transcript);
-    }
-    // The focus-layer footer hint belongs to the takeover (G10/I1) — it lives inside t.layer, so the
-    // destroyRecursively below tears it down with the rest of the layer.
-    this.renderer.root.remove(t.layer.id);
-    t.layer.destroyRecursively();
-    this.root.visible = true;
+    this.stage.remove(t.renderable.id);
+    t.renderable.destroyRecursively();
+    // Collapse the empty stage back to zero height so the transcript reclaims the space (the flow-only
+    // layout returns exactly).
+    this.stage.height = 0;
+    this.stage.maxHeight = undefined;
   }
 
   // Mount a `scene` Artifact live: a SceneRenderable whose step advances round-trip through
@@ -400,9 +522,9 @@ export class Shell {
   // only after the daemon cleared the mount at Dispatch, and it swaps the Floor into its own pane on
   // a crash); the Shell only places the host's stable `.root` box, reusing the same placement seam as
   // a Prefab. A crash never re-maps the handle here — the host replaces the pane's contents in place,
-  // so this `.root` stays put. Only `overlay` is render-deferred at this layer; `focus` takes over via
-  // place→mountFocus (the full-terminal Generated Component). The host is tracked by its root id so
-  // unmount/restoreFromFocus releases its frame callback (m2) — an unmounted component must not keep
+  // so this `.root` stays put. Only `overlay` is render-deferred at this layer; `focus` mounts onto the
+  // bounded stage via place→mountFocus (the stage Generated Component). The host is tracked by its root
+  // id so unmount/clearStage releases its frame callback (m2) — an unmounted component must not keep
   // ticking against a destroyed pane.
   mountComponent(
     host: PluginHost,
@@ -413,10 +535,10 @@ export class Shell {
       host.destroy();
       throw new Error(`placement ${placement} is render-deferred in v0.1`);
     }
-    // flow/pinned/focus all route through `place` over the host's stable root box. `focus` is the
-    // natural home of a full-screen Generated Component (a simulation that owns the whole terminal);
-    // the crash supervisor still swaps the Floor into `host.root` in place, so a crash mid-takeover
-    // floors the focus layer without re-mapping the handle.
+    // flow/pinned/focus all route through `place` over the host's stable root box. `focus` mounts the
+    // component onto the bounded stage (a simulation in a clamped region, not a full-terminal takeover);
+    // the crash supervisor still swaps the Floor into `host.root` in place, so a crash on the stage
+    // floors the activity without re-mapping the handle.
     const placed = this.place(host.root, placement);
     this.componentHosts.set(placed.id, host);
     return placed;
@@ -463,10 +585,10 @@ export class Shell {
   }
 
   unmount(id: string): void {
-    // Unmounting the active focus takeover restores the conversation chrome (the renderable is
-    // destroyed with its layer there), never a bare destroy that would leave the chrome hidden.
-    if (this.focusTakeover?.id === id) {
-      this.restoreFromFocus();
+    // Unmounting the active stage activity clears the stage (the renderable is destroyed there),
+    // collapsing it back to zero height — never a bare destroy that would orphan the stage tracking.
+    if (this.stageActivity?.id === id) {
+      this.clearStage();
       return;
     }
     const r = this.mounted.get(id);
@@ -525,6 +647,114 @@ export class Shell {
     this.transcript.add(line);
   }
 
+  // Drive the pinned plan SPINE (Phase 3c — "pinned you-are-here plan rail on TOP"). Re-stamps the
+  // top-of-column spine region with the overview-map of the ratified Syllabus: each entry becomes a plan
+  // row (its SyllabusStatus the checklist glyph) AND a map node, with `current` the moving `you-are-here`
+  // marker. The host feeds the syllabusState entries + cursor (the same read the agent's overview-map
+  // wants); the shell HOSTS the spine, the agent never authors it (so the plan is always visible even
+  // before the agent draws its own map). Empty entries clear the spine back to zero height. Re-mounting
+  // in place keeps the transcript + stage below it undisturbed. The spine is DISPLAY-ONLY (no revisit
+  // wake here — that stays on the agent-authored `pinned` map, back-nav.test) so a refresh never steals
+  // the Tab target. Degrades like any prefab: an unrenderable map floors to a markdown outline, never a
+  // crash.
+  setSpine(entries: SyllabusStateEntry[], current: string | null): void {
+    for (const child of this.spine.getChildren()) this.spine.remove(child.id);
+    const ratified = entries.filter((e) => e.ratified);
+    if (ratified.length === 0) {
+      // No committed plan — collapse the rail back to zero height (the flow-only layout returns exactly).
+      this.spine.height = 0;
+      this.spine.maxHeight = undefined;
+      this.renderer.requestRender();
+      return;
+    }
+    // The rail is a COMPACT bordered box (Phase 3c — the owner's thin "you-are-here plan rail" on top),
+    // ONE row per ratified step: a status glyph + the label, the `current` step marked ◉ and bold. A
+    // fixed reserved height (the row count + the box's 2 border rows, CLAMPED to a small fraction of the
+    // viewport) keeps it a thin pinned strip that never pushes the transcript off the screen and — being
+    // a FIXED height, not height:"auto" — never lets the transcript below bleed up into the rail (the
+    // bulky node-link overview-map's auto height did, dogfood). A plan taller than the clamp scrolls
+    // within the rail's ScrollBox. This is the shell's OWN spine; an agent-authored overview-map still
+    // routes normally through the registry.
+    const rows = ratified.length + 2;
+    this.spine.height = Math.min(
+      rows,
+      Math.max(MIN_SPINE_ROWS, Math.floor(this.renderer.height * SPINE_VIEWPORT_FRACTION)),
+    );
+    this.spine.maxHeight = undefined;
+    this.spine.add(this.planRail(ratified, current));
+    this.renderer.requestRender();
+  }
+
+  // The compact plan-rail box for the spine (Phase 3c): a bordered "plan" panel with one styled row per
+  // ratified step — the status glyph (done ▣ / in-progress ▶ / untouched ☐), the label, and a leading ◉
+  // + bold on the `current` you-are-here step. Display-only chrome (no key handling, no revisit wake), so
+  // a refresh never steals the Tab target. Built fresh each setSpine and re-added in place.
+  private planRail(ratified: SyllabusStateEntry[], current: string | null): BoxRenderable {
+    const box = new BoxRenderable(this.renderer, {
+      id: "plan-rail",
+      border: true,
+      borderColor: theme.border,
+      title: "plan",
+      titleColor: theme.title,
+      flexDirection: "column",
+      width: "100%",
+      paddingLeft: 1,
+      paddingRight: 1,
+    });
+    for (const e of ratified) {
+      const here = e.concept === current;
+      const glyph = e.status === "done" ? "▣" : e.status === "in_progress" ? "▶" : "☐";
+      const color =
+        e.status === "done"
+          ? theme.correct
+          : e.status === "in_progress"
+            ? theme.accent
+            : theme.muted;
+      const marker = here ? bold(fg(theme.accent)("◉ ")) : fg(theme.text)("  ");
+      const label =
+        here || e.status === "in_progress"
+          ? bold(fg(theme.text)(e.label))
+          : fg(theme.text)(e.label);
+      box.add(
+        new TextRenderable(this.renderer, {
+          wrapMode: "none",
+          flexShrink: 0,
+          content: { chunks: [marker, fg(color)(`${glyph} `), label] } as StyledText,
+        }),
+      );
+    }
+    return box;
+  }
+
+  // Collapse a finished flow activity to a one-line transcript summary (Phase 3d — "completed steps
+  // collapse to one-line summaries", the linked-not-endless-scroll structure). Destroys the mounted
+  // renderable for `id` and drops a single dim "✓ <summary>" line where it sat, so the transcript reads
+  // as a compact history of finished steps rather than a stack of full-size widgets. A no-op for an
+  // unknown id (already gone) or the stage activity (the stage is cleared on its own next-open). The
+  // caller (the live driver, on closeActivity / next-open) owns WHICH handle is the just-finished
+  // activity and a short human summary; the shell owns the compaction. Returns true when it collapsed
+  // something (a test/host reads it).
+  collapseActivity(id: string, summary: string): boolean {
+    if (this.stageActivity?.id === id) return false;
+    const r = this.mounted.get(id);
+    if (!r) return false;
+    // Replace the widget IN PLACE: insert the summary line where the widget sits, then drop the widget,
+    // so finished steps keep their transcript order (a compact, scrollable history).
+    const line = new TextRenderable(this.renderer, {
+      wrapMode: "word",
+      width: "100%",
+      flexShrink: 0,
+      content: { chunks: [fg(theme.muted)(`✓ ${summary}`)] } as StyledText,
+    });
+    this.transcript.insertBefore(line, r);
+    this.releaseComponentHost(id);
+    this.transcript.remove(r.id);
+    r.destroyRecursively();
+    this.mounted.delete(id);
+    this.renderer.requestRender();
+    return true;
+  }
+
   // Build / tear down the progress tree (progress-UX design §5). setThinking(true) builds the tree in the
   // transcript floor so the learner isn't staring at a blank screen during the agent's slow first turn
   // (~120-150s reads as a hang); the header counts elapsed seconds up from setThinking(true) so the wait is
@@ -539,6 +769,8 @@ export class Shell {
       if (this.progressTree) return;
       this.thinkingSince = this.clock();
       this.spinnerFrame = 0;
+      this.sawProgress = false;
+      this.noProgressWarned = false;
       const tree = new BoxRenderable(this.renderer, {
         id: "progress-tree",
         flexDirection: "column",
@@ -566,6 +798,15 @@ export class Shell {
       header.add(this.headerClock);
       header.add(this.headerUsage);
       tree.add(header);
+      // The cold-start placeholder (progress-UX design §2a): a dim learner-facing line right under the
+      // header, shown INSTANTLY so the opening ~16s of authoring isn't a blank screen. Removed the moment
+      // the first real phase row appears (showToolActivity drops it), so it never coexists with the real
+      // narration — a stand-in, not a permanent row.
+      this.skeletonRow = new TextRenderable(this.renderer, {
+        flexShrink: 0,
+        content: { chunks: [fg(theme.muted)(SKELETON_LABEL)] } as StyledText,
+      });
+      tree.add(this.skeletonRow);
       this.transcript.add(tree);
       // One ~1s ticker advances clock + spinner + usage together. requestRender so a frame with no other
       // change still repaints the growing count. Cleared on setThinking(false) and destroy() — never leaked.
@@ -587,18 +828,23 @@ export class Shell {
       this.headerUsage = undefined;
       this.thinkingTrace = undefined;
       this.proseTail = undefined;
-      this.toolRows.clear();
-      this.activeTools.clear();
+      this.skeletonRow = undefined;
+      this.phaseRows.clear();
+      this.phaseDepth.clear();
+      this.toolPhase.clear();
+      this.phaseFailed.clear();
+      this.activePhaseKey = undefined;
       this.liveUsage = undefined;
     }
   }
 
-  // One tool row inside the tree (progress-UX design §3): `⏺ name(summary)` then a right-side glyph. A
-  // `start` adds (or re-locates) the row and marks the id active (⠹ spinner, advanced by the ticker); an
-  // `end` mutates the SAME row in place — never a second row — stamping ✔ {ms}s (theme.correct) or ✖
-  // (theme.wrong). A finished row stays visible (failures included). Dropped if the tree is not up (the
-  // wait already ended): a tool ping never resurrects a torn-down tree. Dim (theme.muted) — tier one of
-  // the contrast ladder.
+  // One learner-facing PHASE row inside the tree (progress-UX design §2b): the raw Dispatch method name is
+  // mapped to a phase ("Planning your lesson" / "Building the activity" / …) and consecutive same-phase calls
+  // COLLAPSE into ONE row. A `start` removes the cold-start skeleton, check-marks the prior phase when this is
+  // a NEW phase, locates-or-adds this phase's row, and records the call as in-flight (the phase spins while any
+  // of its calls run). An `end` clears the call from its phase's depth; when that depth empties the row
+  // check-marks (✔), or ✖ if any of the phase's calls failed. A finished phase row stays visible. Dropped if
+  // the tree is not up (the wait already ended): a tool ping never resurrects a torn-down tree.
   showToolActivity(op: {
     phase: "start" | "end";
     id: string;
@@ -608,59 +854,95 @@ export class Shell {
     ms?: number;
   }): void {
     if (!this.progressTree) return;
+    this.sawProgress = true;
     if (op.phase === "start") {
-      this.activeTools.set(op.id, { id: op.id, name: op.name, summary: op.summary });
-      let row = this.toolRows.get(op.id);
+      // The first real phase ping retires the cold-start placeholder — the real narration takes over.
+      if (this.skeletonRow) {
+        this.progressTree.remove(this.skeletonRow.id);
+        this.skeletonRow.destroyRecursively();
+        this.skeletonRow = undefined;
+      }
+      const phase = phaseFor(op.name);
+      // A NEW phase starting check-marks whatever phase was narrated as active, so the narration reads as a
+      // clean linear sequence even when the agent's underlying calls overlap (design §2b: "check-mark the
+      // prior phase when a new phase starts").
+      if (this.activePhaseKey !== undefined && this.activePhaseKey !== phase.key) {
+        this.finalizePhase(this.activePhaseKey);
+      }
+      this.activePhaseKey = phase.key;
+      this.toolPhase.set(op.id, phase);
+      let depth = this.phaseDepth.get(phase.key);
+      if (!depth) {
+        depth = new Set<string>();
+        this.phaseDepth.set(phase.key, depth);
+      }
+      depth.add(op.id);
+      let row = this.phaseRows.get(phase.key);
       if (!row) {
         row = new TextRenderable(this.renderer, {
           flexShrink: 0,
-          content: this.toolRowContent(op),
+          content: this.phaseRowContent(phase, "active"),
         });
-        this.toolRows.set(op.id, row);
+        this.phaseRows.set(phase.key, row);
         this.progressTree.add(row);
       } else {
-        row.content = this.toolRowContent(op);
+        // A same-phase call re-arriving (or returning from done back to active) re-spins the existing row.
+        row.content = this.phaseRowContent(phase, "active");
       }
     } else {
-      this.activeTools.delete(op.id);
-      const row = this.toolRows.get(op.id);
-      // An end for an id we never saw start (out-of-order delivery) still shows its result row, never
-      // dropped — a finished tool the learner should see.
-      if (row) {
-        row.content = this.toolRowContent(op);
-      } else {
+      // An end carries the call id, not the phase — recover the phase from the start (or remap by name for an
+      // end we never saw start under, out-of-order delivery). Decrement the phase's depth; a failed call marks
+      // the phase failed.
+      const phase = this.toolPhase.get(op.id) ?? phaseFor(op.name);
+      this.toolPhase.delete(op.id);
+      const depth = this.phaseDepth.get(phase.key);
+      if (depth) depth.delete(op.id);
+      if (op.ok === false) this.phaseFailed.add(phase.key);
+      // Ensure the row exists even for an unseen-start end, then settle it if no calls remain in flight.
+      if (!this.phaseRows.get(phase.key)) {
         const fresh = new TextRenderable(this.renderer, {
           flexShrink: 0,
-          content: this.toolRowContent(op),
+          content: this.phaseRowContent(phase, "active"),
         });
-        this.toolRows.set(op.id, fresh);
+        this.phaseRows.set(phase.key, fresh);
         this.progressTree.add(fresh);
       }
+      if (!depth || depth.size === 0) this.finalizePhase(phase.key);
     }
     this.renderer.requestRender();
   }
 
-  // The dim `⏺ name(summary)  <glyph>` line for one tool op. Active rows show the spinner (cycled by the
-  // ticker); ended rows show ✔ {ms}s or ✖. Names the tool/phase + a one-line gloss, never raw args.
-  private toolRowContent(op: {
-    phase: "start" | "end";
-    id: string;
-    name: string;
-    summary?: string;
-    ok?: boolean;
-    ms?: number;
-  }): StyledText {
-    const label = op.summary ? `${op.name}(${op.summary})` : op.name;
-    if (op.phase === "start") {
+  // Settle a phase row to its finished glyph (progress-UX design §2b): ✔ when all its calls succeeded, ✖ if
+  // any failed. Leaves the row in place (a small completed checklist of the lesson's build). If this was the
+  // active phase, clears the active marker so a later tick stops re-spinning it.
+  private finalizePhase(key: string): void {
+    const row = this.phaseRows.get(key);
+    if (row) {
+      const phase = this.phaseByKey(key);
+      row.content = this.phaseRowContent(phase, this.phaseFailed.has(key) ? "failed" : "done");
+    }
+    if (this.activePhaseKey === key) this.activePhaseKey = undefined;
+  }
+
+  // Resolve a phase by its key back to the {key,label} record (for a re-stamp after only the key was kept).
+  // Falls back to the generic Working phase if some future caller passes an unknown key.
+  private phaseByKey(key: string): Phase {
+    if (key === PHASE_WORKING.key) return PHASE_WORKING;
+    for (const p of Object.values(PHASE_BY_METHOD)) if (p.key === key) return p;
+    return PHASE_WORKING;
+  }
+
+  // The dim `⏺ <phase label>  <glyph>` line for one phase row (progress-UX design §2b). An active phase shows
+  // the braille spinner (cycled by the ticker); a finished one shows ✔ (theme.correct) or ✖ (theme.wrong). No
+  // raw method name, no per-tool ms/args — just the learner-facing phase + its state.
+  private phaseRowContent(phase: Phase, state: "active" | "done" | "failed"): StyledText {
+    if (state === "active") {
       return {
-        chunks: [fg(theme.muted)(`⏺ ${label}  ${SPINNER_FRAMES[this.spinnerFrame]}`)],
+        chunks: [fg(theme.muted)(`⏺ ${phase.label}  ${SPINNER_FRAMES[this.spinnerFrame]}`)],
       } as StyledText;
     }
-    const result =
-      op.ok === false
-        ? fg(theme.wrong)("✖")
-        : fg(theme.correct)(`✔${op.ms !== undefined ? ` ${(op.ms / 1000).toFixed(1)}s` : ""}`);
-    return { chunks: [fg(theme.muted)(`⏺ ${label}  `), result] } as StyledText;
+    const result = state === "failed" ? fg(theme.wrong)("✖") : fg(theme.correct)("✔");
+    return { chunks: [fg(theme.muted)(`⏺ ${phase.label}  `), result] } as StyledText;
   }
 
   // THINKING-TRACES: render the model's live reasoning inside the tree, DIM (theme.muted) and BOUNDED (the
@@ -672,6 +954,7 @@ export class Shell {
   // never journaled, never egressed (local-first).
   showThinkingTrace(text: string): void {
     if (!this.progressTree) return;
+    this.sawProgress = true;
     const content = { chunks: [fg(theme.muted)(boundTrace(text))] } as StyledText;
     if (this.thinkingTrace) {
       this.thinkingTrace.content = content;
@@ -694,6 +977,7 @@ export class Shell {
   // markdown card — the two never coexist. Dropped if the tree is not up. Local chrome only.
   streamProse(text: string): void {
     if (!this.progressTree) return;
+    this.sawProgress = true;
     const content = { chunks: [fg(theme.text)(`${text}▌`)] } as StyledText;
     if (this.proseTail) {
       this.proseTail.content = content;
@@ -715,6 +999,7 @@ export class Shell {
   // tree is not up. Restamped per usage op, never a per-token counter (that would bust scrollback).
   setLiveUsage(totalTokens: number, costUsd?: number): void {
     if (!this.progressTree || !this.headerUsage) return;
+    if (totalTokens > 0) this.sawProgress = true;
     this.liveUsage = { totalTokens, costUsd };
     this.headerUsage.content = this.headerUsageContent();
     this.renderer.requestRender();
@@ -724,7 +1009,7 @@ export class Shell {
   // of the wall-clock delta since setThinking(true), so the count is the legible "how long have I waited".
   private headerClockContent(): StyledText {
     const seconds = Math.max(0, Math.floor((this.clock() - this.thinkingSince) / 1000));
-    const spin = this.activeTools.size > 0 ? SPINNER_FRAMES[this.spinnerFrame] : "⋯";
+    const spin = this.activePhaseKey !== undefined ? SPINNER_FRAMES[this.spinnerFrame] : "⋯";
     return { chunks: [fg(theme.muted)(`${spin} tutor is thinking… (${seconds}s)`)] } as StyledText;
   }
 
@@ -742,18 +1027,36 @@ export class Shell {
   }
 
   // The ~1s ticker body (and the test's manual re-read after advancing the clock): advance the spinner one
-  // frame, re-stamp the header clock + usage from the current elapsed count, advance every active tool
-  // row's spinner, and ask for a repaint. A no-op if the tree is already gone (no leaked tick).
+  // frame, re-stamp the header clock + usage from the current elapsed count, advance the ACTIVE phase row's
+  // spinner, and ask for a repaint. A no-op if the tree is already gone (no leaked tick).
   private refreshThinking(): void {
     if (!this.progressTree) return;
     this.spinnerFrame = (this.spinnerFrame + 1) % SPINNER_FRAMES.length;
     if (this.headerClock) this.headerClock.content = this.headerClockContent();
     if (this.headerUsage) this.headerUsage.content = this.headerUsageContent();
-    // Active rows animate; finished rows stay put. Re-stamp only the active ones (from their stored start
-    // op, so the name/summary stay faithful) so a ✔/✖ never re-spins.
-    for (const start of this.activeTools.values()) {
-      const row = this.toolRows.get(start.id);
-      if (row) row.content = this.toolRowContent({ phase: "start", ...start });
+    // The active phase row animates; finished rows stay put (a ✔/✖ never re-spins). Only the currently
+    // narrated phase is active, so only its row needs the new spinner frame.
+    if (this.activePhaseKey !== undefined) {
+      const row = this.phaseRows.get(this.activePhaseKey);
+      if (row) row.content = this.phaseRowContent(this.phaseByKey(this.activePhaseKey), "active");
+    }
+    // No-progress watchdog: nothing has come back from the tutor (no tool ping, tokens, trace, or mount)
+    // after NO_PROGRESS_SECONDS — surface the actionable line ONCE so the learner isn't left watching the
+    // spinner count up over a dead credential / stalled connection. Added to the tree, so it clears with it.
+    if (
+      !this.sawProgress &&
+      !this.noProgressWarned &&
+      this.clock() - this.thinkingSince >= NO_PROGRESS_SECONDS * 1000
+    ) {
+      this.noProgressWarned = true;
+      this.progressTree.add(
+        new TextRenderable(this.renderer, {
+          wrapMode: "word",
+          width: "100%",
+          flexShrink: 0,
+          content: { chunks: [fg(theme.wrong)(NO_PROGRESS_MESSAGE)] } as StyledText,
+        }),
+      );
     }
     this.renderer.requestRender();
   }
@@ -776,12 +1079,13 @@ export class Shell {
     this.transcript.add(line);
   }
 
-  // A PERSISTENT notice (dogfood Finding 2; ADR-0027): pin a one-row badge at the top of the chrome that
-  // STAYS visible — and, critically, survives a focus-placement takeover (which hides the transcript). The
-  // RESTRICTED indicator uses this so a learner in a full-screen lesson still sees that custom widgets are
-  // paused. Built once and re-stamped on a repeat notice (idempotent — the daemon re-emits it on late
-  // attach). Lives at the TOP of the shell column normally; mountFocus/restoreFromFocus reparent it so it
-  // shows in the focus layer too. The thinking line is untouched (this is standing chrome, not a wait).
+  // A PERSISTENT notice (dogfood Finding 2; ADR-0027): pin a one-row badge at the very top of the
+  // column that STAYS visible. The RESTRICTED indicator uses this so the learner always sees that custom
+  // widgets are paused. With the bounded-stage layout the column is never hidden (a focus activity
+  // mounts into the stage, not a full-terminal layer), so the badge simply lives above the spine and is
+  // visible in every state — no reparenting needed. Built once and re-stamped on a repeat notice
+  // (idempotent — the daemon re-emits it on late attach). The thinking line is untouched (standing
+  // chrome, not a wait).
   showPersistentNotice(text: string, level: "error" | "info"): void {
     const color = level === "error" ? theme.wrong : theme.muted;
     const content = { chunks: [fg(color)(text)] } as StyledText;
@@ -796,11 +1100,8 @@ export class Shell {
       flexShrink: 0,
       content,
     });
-    // Pin it above the transcript in the shell column; mountFocus reparents it into the focus layer when a
-    // full-screen lesson takes over (and restoreFromFocus brings it back), so it shows in both modes.
-    if (this.focusTakeover)
-      this.focusTakeover.layer.insertBefore(this.restrictedBanner, this.focusTakeover.renderable);
-    else this.root.insertBefore(this.restrictedBanner, this.transcript);
+    // Pin it above the spine (the topmost column child), so it sits at the very top in every state.
+    this.root.insertBefore(this.restrictedBanner, this.spine);
   }
 
   // Release the Shell's standing timers (PART A: the thinking ticker) on session teardown, so the

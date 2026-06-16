@@ -16,6 +16,7 @@ import {
   GRADER_FORMATS,
   GraderType,
   HintLadder,
+  InterleaveDueParams,
   ItemBody,
   Item as ItemSchema,
   JudgeVerdict,
@@ -1303,6 +1304,19 @@ const ROUTES = {
       return ok({ forecast: track ? reg.decayForecast(track, p.threshold, p.nowMs) : [] });
     },
   }),
+  // interleaveDue (Phase 5a; the retrieval-transfer-ceiling fix): the EARLIER ratified Concepts in the
+  // Track that have due reviews right now, so the agent can weave a quick retrieval of earlier material
+  // into the current lesson (interleaving + spacing beats blocked practice). Pedagogy as a server-side
+  // read — the candidates come from the ratified arc's cursor + live FSRS due state, not a prompt claim.
+  // `track` defaults to the session's Track (like decayForecast). Concept ids + NUMBERS only, so no
+  // restriction seam (mirrors decayForecast). Empty when nothing earlier is due.
+  interleaveDue: route({
+    params: InterleaveDueParams.extend({ nowMs: z.number().int().nonnegative().optional() }),
+    handle: ({ reg }, p, session) => {
+      const track = p.track ?? (session ? reg.trackOfSession(session) : null);
+      return ok({ interleave: track ? reg.interleaveDue(track, p.nowMs) : [] });
+    },
+  }),
   // recentStruggles (v0.4b; ADR-0018): the episodic-memory read the tutor takes at a returning Track's
   // open — the Items in this Track the learner recently got WRONG (again) or only barely right (hard),
   // so it REVISITS instead of re-teaching from zero. Scoped to the session's Track; a sessionless or
@@ -1337,6 +1351,18 @@ const ROUTES = {
     }),
     handle: ({ reg }, p) =>
       ok(reg.offloadingMetrics(p.nowMs, p.windowFromMs ?? null, p.track ?? null)),
+  }),
+  // The longitudinal learning-outcome signal (Phase 5b/5c; doc 8/D-9). `tuitor stats` reads this
+  // alongside offloadingMetrics: N-day retention of taught Items + the unassisted-success delta over
+  // time — the EVIDENCE that the friction is making the learner stronger. Plain numbers + counts, no
+  // text-bearing record, so no restriction seam (mirrors offloadingMetrics). `track` scopes to one
+  // Track (null = all); `nowMs` (the injected clock) drives the live retrievability.
+  retentionTrend: route({
+    params: z.object({
+      track: z.string().nullish(),
+      nowMs: z.number().int().nonnegative().optional(),
+    }),
+    handle: ({ reg }, p) => ok(reg.retentionTrend(p.nowMs, p.track ?? null)),
   }),
   // --- Canvas (doc 6 §2). The single mount door over the Artifact union. The mount-gate restriction
   // check (the Trust module, ADR-0027) is a *precondition of mount*, evaluated here before the Canvas

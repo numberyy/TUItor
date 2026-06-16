@@ -140,28 +140,46 @@ describe("runDoctor — thin command, never throws, token-free", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("a never-configured learner gets a clean report with the next step, no throw", () => {
-    expect(() => runDoctor({ TUITOR_DATA_DIR: dir }, out)).not.toThrow();
+  // A stubbed live check so these run network-free; the real verifyCodexCredential is integration-tested
+  // by the live `tuitor doctor` path. ok:true stands in for a healthy OAuth refresh.
+  const verifyOk = async () => ({ ok: true, detail: "OAuth token refreshes" });
+  const verifyDead = async () => ({ ok: false, detail: "OpenAI Codex token refresh failed (400)" });
+
+  test("a never-configured learner gets a clean report with the next step, no throw", async () => {
+    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk);
     const text = lines.join("");
     expect(text).toContain("provider: NOT CONFIGURED");
     expect(text).toContain("Next step: run `tuitor login`");
   });
 
-  test("a logged-in Codex learner reports openai-codex resolves + the accountId, never the token", async () => {
+  test("a logged-in Codex learner with a valid token reports resolves + accountId + good to go, never the token", async () => {
     const source = join(dir, "fake-codex-auth.json");
     writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
     await importFromCodexHome(dir, source);
-    runDoctor({ TUITOR_DATA_DIR: dir }, out);
+    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk);
     const text = lines.join("");
     expect(text).toContain("provider: openai-codex (resolves)");
     expect(text).toContain("Codex credential: present (account acct_fake_doc)");
+    expect(text).toContain("credential check: OK");
     expect(text).toContain("You are good to go");
     expect(text).not.toContain("fake-access-token");
     expect(text).not.toContain("fake-refresh-token");
   });
 
-  test("an ANTHROPIC_API_KEY resolves anthropic; the key value is never printed", () => {
-    runDoctor({ TUITOR_DATA_DIR: dir, ANTHROPIC_API_KEY: "sk-secret-doc" }, out);
+  test("a Codex credential present but with a dead OAuth token is NOT 'good to go' — it names the re-auth fix", async () => {
+    const source = join(dir, "fake-codex-auth.json");
+    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
+    await importFromCodexHome(dir, source);
+    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyDead);
+    const text = lines.join("");
+    expect(text).toContain("provider: openai-codex (resolves)");
+    expect(text).toContain("credential check: FAILED");
+    expect(text).not.toContain("You are good to go");
+    expect(text).toContain("Run `tuitor login` to re-authenticate");
+  });
+
+  test("an ANTHROPIC_API_KEY resolves anthropic; the key value is never printed", async () => {
+    await runDoctor({ TUITOR_DATA_DIR: dir, ANTHROPIC_API_KEY: "sk-secret-doc" }, out, verifyOk);
     const text = lines.join("");
     expect(text).toContain("provider: anthropic (resolves)");
     expect(text).toContain("ANTHROPIC_API_KEY: set");

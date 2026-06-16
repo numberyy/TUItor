@@ -610,13 +610,27 @@ const RECOVERY_NUDGE =
   "Read the error in your previous tool result, fix the call, and end this turn with one mounted activity " +
   "(a worked-example, quiz, or flashcard) — never leave the screen blank.";
 
+// The in-frame card shown when a model CALL itself errored (auth/quota/network) — the failure the
+// RECOVERY_NUDGE cannot fix, because there is no model to re-prompt. Mounting it clears the "thinking…"
+// line (a mount ends the wait) and tells the learner what broke and the one command that diagnoses it,
+// instead of an eternal spinner that hides a swallowed error. Plain markdown so it rides the same mount
+// path as tutor prose; it is chrome, not learner content (no Item, never scheduled).
+function modelErrorCard(message: string): string {
+  return (
+    "**⚠️ The tutor can't reach the model right now.**\n\n" +
+    `\`${message}\`\n\n` +
+    "The lesson can't continue until that's fixed. Run `tuitor doctor` to check your provider and " +
+    "sign-in (for ChatGPT/Codex, `tuitor login`), then start again."
+  );
+}
+
 // The pi adapter's per-wake mutable state, shared between the PiAgent's `turn` and the pi
 // session's tool-call emit + transient sinks (which pi invokes from inside session.prompt / its
 // hooks, where there is no nowMs to thread). `now` is the wake's shared timestamp, set at the top
 // of each turn; `mounted` is the propose-failure recovery flag (audit P0-6), reset per wake and
 // flipped true the instant a `mount` move returns ok. Both adapters keep one timestamp per wake
 // (never per-move), so the journaled cadence is honest and replay is byte-stable (ADR-0011).
-type PiWakeState = { now: number; mounted: boolean };
+type PiWakeState = { now: number; mounted: boolean; lastError: string | undefined };
 
 // The pi adapter as an AgentPort (ADR-0002, ADR-0017; doc 6 §6): the model loop sits behind the
 // SAME seam the scripted adapter does, driven by the SAME shared wake loop (client.ts). Each
@@ -630,17 +644,23 @@ type PiWakeState = { now: number; mounted: boolean };
 // file under the data dir plus Registrar state carry the session). Deleting AgentPort breaks
 // this loop, not just the scripted fixture — production runs the pi port through the shared path.
 export class PiAgent implements AgentPort {
+  // The last model error already surfaced as a card, so a crash-looping idle wake doesn't stack an
+  // identical error card every wake (it re-mounts only when the error text changes).
+  private lastSurfacedError: string | undefined;
+
   constructor(
     private readonly session: CreateAgentSessionResult["session"],
     private readonly conversation: ConversationEntry[],
     private readonly deps: PiSessionDeps,
     private readonly wake: PiWakeState,
     readonly disposeTrace: (() => void) | undefined,
+    private readonly unsubscribe: (() => void) | undefined,
   ) {}
 
   async turn(digest: Digest, emit: EmitTurnMove, nowMs: number): Promise<void> {
     this.wake.now = nowMs;
     this.wake.mounted = false;
+    this.wake.lastError = undefined;
     this.conversation.push({ kind: "digest", digest });
     ensureContextFits(this.deps, this.conversation);
     await this.session.prompt(renderDigest(digest));
@@ -649,8 +669,10 @@ export class PiAgent implements AgentPort {
     // tool failure already reached the model as a tool result inside session.prompt(); here we re-prompt
     // ONCE with an explicit recovery nudge so it fixes the call and mounts. One retry only: if it still
     // mounts nothing, the wake ends (the next learner action wakes it again) rather than looping forever.
+    // But NEVER nudge after a model-CALL error (this.wake.lastError — auth/quota/network): there is no
+    // model to re-prompt, so a second call only repeats the failure and burns latency; surface it below.
     const tutorText = this.session.getLastAssistantText();
-    if (!this.wake.mounted && !(tutorText && tutorText.length > 0)) {
+    if (!this.wake.lastError && !this.wake.mounted && !(tutorText && tutorText.length > 0)) {
       await this.session.prompt(RECOVERY_NUDGE);
     }
     const finalText = this.session.getLastAssistantText();
@@ -675,10 +697,38 @@ export class PiAgent implements AgentPort {
         },
         nowMs,
       );
+    } else if (
+      this.wake.lastError &&
+      !this.wake.mounted &&
+      this.wake.lastError !== this.lastSurfacedError
+    ) {
+      // The model call failed and nothing reached the screen. Surface it in-frame instead of leaving the
+      // "thinking…" spinner running forever over a swallowed error (the regression the v0.5 first-run work
+      // closed for an ABSENT provider but not for a present-but-failing one — e.g. a dead OAuth refresh).
+      this.lastSurfacedError = this.wake.lastError;
+      await emit(
+        {
+          kind: "dispatch",
+          call: {
+            method: "mount",
+            params: {
+              handle: `tutor-error:${nowMs}`,
+              artifact: {
+                kind: "prefab",
+                name: "markdown",
+                props: { text: modelErrorCard(this.wake.lastError) },
+              },
+              placement: "flow",
+            },
+          },
+        },
+        nowMs,
+      );
     }
   }
 
   dispose(): void {
+    this.unsubscribe?.();
     this.disposeTrace?.();
     this.session.dispose();
   }
@@ -692,7 +742,7 @@ export class PiAgent implements AgentPort {
 // profile snapshot is fetched ONCE by the caller before this (ADR-0011: frozen for the session).
 export async function createPiAgent(deps: PiAgentDeps): Promise<PiAgent> {
   const conversation: ConversationEntry[] = [];
-  const wake: PiWakeState = { now: 0, mounted: false };
+  const wake: PiWakeState = { now: 0, mounted: false, lastError: undefined };
   const { emitters } = deps;
   const sessionDeps: PiSessionDeps = {
     config: deps.config,
@@ -721,7 +771,26 @@ export async function createPiAgent(deps: PiAgentDeps): Promise<PiAgent> {
       : {}),
   };
   const { session, disposeTrace } = await createPiSession(sessionDeps);
-  return new PiAgent(session, conversation, sessionDeps, wake, disposeTrace);
+  // Observe terminal model-call errors so a wake can surface them in-frame (modelErrorCard) instead of
+  // an eternal "thinking…". pi handles a failed call internally — the turn ends with an assistant message
+  // whose stopReason is "error", it never throws out of prompt() — so we read it off the event stream.
+  // `willRetry` true means pi is auto-retrying a transient error (rate limit/overload); only a terminal,
+  // non-retrying error is recorded. Reset per wake in turn(); the unsubscribe is disposed with the agent.
+  const unsubscribe = session.subscribe((event) => {
+    if (event.type !== "agent_end" || event.willRetry) return;
+    for (let i = event.messages.length - 1; i >= 0; i--) {
+      const msg = event.messages[i] as {
+        role?: string;
+        stopReason?: string;
+        errorMessage?: string;
+      };
+      if (msg.role !== "assistant") continue;
+      wake.lastError =
+        msg.stopReason === "error" ? (msg.errorMessage ?? "the model call failed") : undefined;
+      break;
+    }
+  });
+  return new PiAgent(session, conversation, sessionDeps, wake, disposeTrace, unsubscribe);
 }
 
 // The loud budget guard with the compact() fold (ADR-0011; pi swallows in-hook throws, see
