@@ -556,3 +556,34 @@ test("markdown PROSE between activities is NEVER folded (3d — chrome stays, on
     setup.renderer.destroy();
   }
 });
+
+// The MIXED-PLACEMENT fold (the live gap): the agent mounts a lesson's steps with different placements — a
+// worked-example to the focus STAGE, the next quiz to FLOW. The fold must bridge both regions; a flow-only
+// check left the stage step squatting in the bounded stage while the flow step stacked below it.
+test("a focus (stage) activity folds when the next activity mounts in FLOW (mixed-placement 3d)", async () => {
+  const setup = await setupRenderer(90, 26);
+  const client = new ScriptedClient([]);
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1");
+  try {
+    // Activity A mounts into the bounded STAGE (placement:"focus"). quizMount returns a flow mount op;
+    // narrow it to the mount variant before overriding placement (the CanvasOp union has no shared field).
+    const aFocus = quizMount("q1", "i1", "Predict the year-3 amount") as Extract<
+      CanvasOp,
+      { type: "mount" }
+    >;
+    driver.apply({ ...aFocus, placement: "focus" });
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("Predict the year-3 amount");
+
+    // Activity B mounts in FLOW — A (in the stage) must fold to a one-line summary, not squat in the stage.
+    driver.apply(quizMount("q2", "i2", "Which expression gives the balance after 3 years?"));
+    await setup.renderOnce();
+    const f = setup.captureCharFrame();
+    expect(f).toContain("✓ Predict the year-3 amount"); // A folded to one line in the transcript
+    expect(f).toContain("Which expression gives the balance after 3 years?"); // B is the live widget
+    expect((f.match(/quiz/g) ?? []).length).toBe(1); // A's stage box is gone (folded), only B remains
+  } finally {
+    setup.renderer.destroy();
+  }
+});

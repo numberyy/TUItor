@@ -103,12 +103,14 @@ const TEACHING_PREFAB_NAMES = new Set([
 ]);
 
 // Whether a delivered mount op is a TEACHING ACTIVITY whose predecessor should fold when it lands
-// (Phase 3d). True for a flow-placed scene mount or a flow-placed teaching prefab; false for chrome
-// (markdown/hint/statusbar/overview-map/ratify/output) and for any non-flow placement (a `focus`
-// activity already takes over the bounded stage, and `pinned` is the footer). Only flow mounts STACK in
-// the transcript, so only flow teaching activities need the prior one compacted.
-function isFlowTeachingMount(op: Extract<CanvasOp, { type: "mount" }>): boolean {
-  if (op.placement !== "flow") return false;
+// (Phase 3d). True for ANY teaching activity — a scene mount or a teaching prefab — REGARDLESS of
+// placement. The agent mounts a lesson's steps with MIXED placements (a worked-example to the focus
+// STAGE, the next quiz to flow), so the fold must bridge BOTH regions: a flow-only check left a
+// stage-placed prior squatting in the bounded stage while the next flow step stacked below it (the live
+// gap). False for chrome (markdown PROSE/hint/statusbar/overview-map/ratify/output) — collapsing
+// exposition would hide the teaching the prose carries. collapseActivity folds the prior wherever it
+// lived (the bounded stage OR the transcript).
+function isTeachingMount(op: Extract<CanvasOp, { type: "mount" }>): boolean {
   if (op.artifact.kind === "scene") return true;
   return op.artifact.kind === "prefab" && TEACHING_PREFAB_NAMES.has(op.artifact.name);
 }
@@ -180,7 +182,7 @@ export class LiveDriver {
   // renderer DOES see). Holds the prior step's mount handle (to find its renderable) and the summary
   // derived from its own artifact, so the fold needs no model and no new wire signal. Cleared when that
   // handle is unmounted/displaced, so a stale handle is never folded.
-  private priorFlowActivity: { handle: string; summary: string } | undefined;
+  private priorTeachingActivity: { handle: string; summary: string } | undefined;
 
   constructor(
     private readonly shell: Shell,
@@ -311,14 +313,18 @@ export class LiveDriver {
     // place (collapseActivity) before the new one lands — the owner's "linked, not endless-scroll"
     // transcript. Guarded against folding a re-mount of the SAME handle against itself (warm resume).
     // The prior is RE-tracked below once the new activity is mounted.
-    const isTeaching = isFlowTeachingMount(op);
-    if (isTeaching && this.priorFlowActivity && this.priorFlowActivity.handle !== op.handle) {
+    const isTeaching = isTeachingMount(op);
+    if (
+      isTeaching &&
+      this.priorTeachingActivity &&
+      this.priorTeachingActivity.handle !== op.handle
+    ) {
       this.shell.collapseActivity(
-        this.mounted.get(this.priorFlowActivity.handle)?.id ?? "",
-        this.priorFlowActivity.summary,
+        this.mounted.get(this.priorTeachingActivity.handle)?.id ?? "",
+        this.priorTeachingActivity.summary,
       );
-      this.mounted.delete(this.priorFlowActivity.handle);
-      this.priorFlowActivity = undefined;
+      this.mounted.delete(this.priorTeachingActivity.handle);
+      this.priorTeachingActivity = undefined;
     }
     if (op.artifact.kind === "scene") {
       // A live Scene mount carries a real SceneGate so any forward gate advance round-trips through
@@ -342,7 +348,7 @@ export class LiveDriver {
       this.activeInteractive = renderable;
       // Track this flow scene as the prior teaching step so the NEXT teaching activity folds it (3d).
       if (isTeaching)
-        this.priorFlowActivity = { handle: op.handle, summary: teachingSummaryOf(op) };
+        this.priorTeachingActivity = { handle: op.handle, summary: teachingSummaryOf(op) };
       return;
     }
     // A Generated Component (M5; v0.3 prereqs §2): the daemon already cleared the mount at Dispatch (the
@@ -410,7 +416,7 @@ export class LiveDriver {
     // Track this flow teaching prefab as the prior step so the NEXT teaching activity folds it (3d). A
     // floored mount keeps its handle out of the fold chain (it is an error card, not a finished step).
     if (isTeaching && !resolved.floored) {
-      this.priorFlowActivity = { handle: op.handle, summary: teachingSummaryOf(op) };
+      this.priorTeachingActivity = { handle: op.handle, summary: teachingSummaryOf(op) };
     }
   }
 
@@ -768,7 +774,7 @@ export class LiveDriver {
     }
     // Forget a folded-step handle the daemon unmounted, so the next teaching mount never folds a gone
     // renderable (Phase 3d).
-    if (this.priorFlowActivity?.handle === op.handle) this.priorFlowActivity = undefined;
+    if (this.priorTeachingActivity?.handle === op.handle) this.priorTeachingActivity = undefined;
   }
 
   // A delivered `step` op is the wake-economy ECHO of an authoritative advanceStep the daemon already
@@ -794,7 +800,7 @@ export class LiveDriver {
     }
     // A re-mount/displacement of the tracked prior teaching step drops its stale handle from the fold
     // chain (the caller re-tracks it after the fresh mount when still a teaching activity) (Phase 3d).
-    if (this.priorFlowActivity?.handle === handle) this.priorFlowActivity = undefined;
+    if (this.priorTeachingActivity?.handle === handle) this.priorTeachingActivity = undefined;
   }
 }
 

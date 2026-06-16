@@ -735,24 +735,38 @@ export class Shell {
   // activity and a short human summary; the shell owns the compaction. Returns true when it collapsed
   // something (a test/host reads it).
   collapseActivity(id: string, summary: string): boolean {
-    if (this.stageActivity?.id === id) return false;
+    // A bounded-STAGE (focus) activity: it lives in the stage, not the transcript, so fold it by appending
+    // its one-line summary to the END of the transcript and freeing the stage — a finished focus step reads
+    // as a compact history entry and the active slot is clear for the next one. (The fold trigger now
+    // bridges placements, so a flow step landing after a stage step folds that stage step here, instead of
+    // leaving it squatting in the stage — the live mixed-placement gap.)
+    if (this.stageActivity?.id === id) {
+      this.transcript.add(this.foldLine(summary));
+      this.clearStage();
+      this.renderer.requestRender();
+      return true;
+    }
     const r = this.mounted.get(id);
     if (!r) return false;
     // Replace the widget IN PLACE: insert the summary line where the widget sits, then drop the widget,
     // so finished steps keep their transcript order (a compact, scrollable history).
-    const line = new TextRenderable(this.renderer, {
-      wrapMode: "word",
-      width: "100%",
-      flexShrink: 0,
-      content: { chunks: [fg(theme.muted)(`✓ ${summary}`)] } as StyledText,
-    });
-    this.transcript.insertBefore(line, r);
+    this.transcript.insertBefore(this.foldLine(summary), r);
     this.releaseComponentHost(id);
     this.transcript.remove(r.id);
     r.destroyRecursively();
     this.mounted.delete(id);
     this.renderer.requestRender();
     return true;
+  }
+
+  // The dim "✓ <summary>" line a folded teaching step leaves behind in the transcript (Phase 3d).
+  private foldLine(summary: string): TextRenderable {
+    return new TextRenderable(this.renderer, {
+      wrapMode: "word",
+      width: "100%",
+      flexShrink: 0,
+      content: { chunks: [fg(theme.muted)(`✓ ${summary}`)] } as StyledText,
+    });
   }
 
   // Build / tear down the progress tree (progress-UX design §5). setThinking(true) builds the tree in the
