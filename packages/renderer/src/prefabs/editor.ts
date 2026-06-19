@@ -14,7 +14,7 @@ import type { AttemptContext, CodeActivity, HintLadder, RunResult } from "@tuito
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
-import { cueLine } from "./cue";
+import { cueLine, doneCue } from "./cue";
 import { hintAffordance } from "./hint";
 import { outputPrefab, sourceGutter } from "./output";
 import { runGuarded } from "./run-guarded";
@@ -70,8 +70,8 @@ export const editorPrefab: PrefabDef<EditorProps> = {
       { name: "hint_taken", payloadSchema: { type: "object" } },
     ],
   }),
-  mount({ ctx, props, client }) {
-    return new EditorRenderable(ctx, props, client);
+  mount({ ctx, props, client, onContinue, onComplete }) {
+    return new EditorRenderable(ctx, props, client, onContinue, onComplete);
   },
 };
 
@@ -88,11 +88,20 @@ class EditorRenderable extends BoxRenderable {
   // fill_in_blank: the frozen text around the hole, assembled with the editor's text on submit.
   private readonly prefix: string;
   private readonly suffix: string;
+  // The forward affordance latch (felt-stuck core): fired once so a double-[n] in the done state advances
+  // the lesson once. onComplete is edge-fired inline at the graded transition (one call site).
+  private continued = false;
 
   constructor(
     ctx: RenderContext,
     private readonly props: EditorProps,
     private readonly client: DispatchClient,
+    // The explicit-continue wake (felt-stuck core): once the submission is graded the learner presses [n]
+    // to advance, emitting a widget_continue so the agent mounts the next rung. Absent on a non-live mount.
+    private readonly onContinue?: () => void,
+    // The completion edge: fired once when a submission grades (a refusal/error does NOT grade, so no [n]
+    // there), so the host raises the "[n] next part" hint. Absent on a non-live mount.
+    private readonly onComplete?: () => void,
   ) {
     super(ctx, {
       id: `editor-${props.item}`,
@@ -206,6 +215,17 @@ class EditorRenderable extends BoxRenderable {
   }
 
   private handleKey(k: KeyEvent): void {
+    // Once graded, the only affordance is [n] next part (a plain key, not a chord). The host onKeyDown
+    // runs BEFORE the textarea insert (verified) and preventDefault suppresses it, so a post-submit [n]
+    // advances the lesson rather than typing into the now-frozen editor. Latched so a double-[n] fires once.
+    if (this.submitted) {
+      if (k.name === "n" && !this.continued) {
+        this.continued = true;
+        k.preventDefault?.();
+        this.onContinue?.();
+      }
+      return;
+    }
     if (this.busy || !k.ctrl) return;
     // ctrl-s submits for grading; ctrl-r runs the assembled source without grading (a scratch run);
     // ctrl-h escalates the hint. The textarea owns plain typing — only these control chords are
@@ -261,8 +281,14 @@ class EditorRenderable extends BoxRenderable {
     const value = res.value as { correct: boolean; run: RunResult };
     this.showOutput(value.run);
     this.statusLine.content = {
-      chunks: [value.correct ? fg(theme.correct)("✓ correct") : fg(theme.wrong)("✗ not quite")],
+      chunks: [
+        value.correct ? fg(theme.correct)("✓ correct") : fg(theme.wrong)("✗ not quite"),
+        fg(theme.text)("   "),
+        ...doneCue().chunks,
+      ],
     } as StyledText;
+    // The submission graded — fire the completion edge so the host raises the "[n] next part" hint.
+    this.onComplete?.();
   }
 
   // A scratch run: execute the assembled source and show the output, no grade, no Signal.

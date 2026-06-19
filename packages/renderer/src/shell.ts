@@ -23,6 +23,7 @@ import {
   PluginHost,
 } from "./plugin-host";
 import type { PrefabDef } from "./prefab";
+import { NEXT_PART_CUE } from "./prefabs/cue";
 import { mountScene, type SceneGate } from "./scene";
 import { theme } from "./theme";
 
@@ -230,6 +231,12 @@ export class Shell {
   // activity mounts into the bounded stage, not a full-terminal layer). Built once on the first
   // persistent notice and pinned above the spine.
   private restrictedBanner?: TextRenderable;
+  // The "[n] next part →" hint beside the learner-message input (felt-stuck forward affordance), shown
+  // ONLY when the active interactive activity is complete (the live driver fires the prefab's onComplete
+  // edge). Lazily built + destroyed so a session with no complete activity is byte-identical to the
+  // pre-hint layout — an always-present even-empty width:100% row shifts the column, exactly like the
+  // restricted badge and the progress tree. Cleared on the next mount / a learner message / session move.
+  private nextPartHint?: TextRenderable;
   // The progress tree (progress-UX design §5): ONE BoxRenderable in the transcript floor that owns the
   // whole "tutor is thinking…" surface — header (clock + live usage), tool rows, the reasoning trace, and
   // the streaming prose tail. Built lazily by setThinking(true); setThinking(false) destroyRecursively-s
@@ -410,6 +417,10 @@ export class Shell {
     // re-open a prior Concept (which wakes the agent). Absent on a non-live mount — the map renders, only
     // the revisit is inert.
     onRevisit?: (concept: string) => void,
+    // The completion-edge seam (felt-stuck forward affordance): the live driver wires this for a graded
+    // prefab so it can tell the host it reached its terminal state, and the host surfaces the [n]
+    // next-part hint by the input. Absent on a non-live mount — the widget still completes, the hint inert.
+    onComplete?: () => void,
   ): { id: string; renderable: Renderable } {
     Placement.parse(placement);
     const renderable = def.mount({
@@ -418,6 +429,7 @@ export class Shell {
       client: this.client,
       onContinue,
       onRevisit,
+      onComplete,
     });
     return this.place(renderable, placement);
   }
@@ -620,6 +632,9 @@ export class Shell {
     const trimmed = text.trim();
     if (trimmed.length === 0) return;
     if (this.input) this.input.value = "";
+    // The learner chose the conversational path — a new turn is coming, so drop the [n] next-part hint
+    // (it belonged to the just-completed activity). The next mount re-decides whether to show it.
+    this.setNextPartHint(false);
     // Echo the learner's message into the transcript so the conversation is visible from their side.
     // The agent's prose mounts as a markdown card (main.ts); without this the learner's own turns
     // never appeared on screen — the chat looked one-sided.
@@ -1116,6 +1131,32 @@ export class Shell {
     });
     // Pin it above the spine (the topmost column child), so it sits at the very top in every state.
     this.root.insertBefore(this.restrictedBanner, this.spine);
+  }
+
+  // Show/clear the "[n] next part →" hint beside the learner-message input (felt-stuck forward
+  // affordance). Surfaced ONLY when the active interactive activity is complete (the live driver fires
+  // the prefab's onComplete edge); cleared on the next mount / a learner message / session move. Lazily
+  // built + destroyed so a session with no complete activity is byte-identical to the pre-hint layout (an
+  // always-present row shifts it). A Shell with no input (playback/test) is a no-op — there is no message
+  // bar to annotate. Idempotent: (true) twice keeps the one hint, (false) with none clears nothing.
+  setNextPartHint(on: boolean): void {
+    if (on) {
+      if (!this.input || this.nextPartHint) return;
+      this.nextPartHint = new TextRenderable(this.renderer, {
+        id: "next-part-hint",
+        width: "100%",
+        flexShrink: 0,
+        content: { chunks: [fg(theme.muted)(`${NEXT_PART_CUE} →`)] } as StyledText,
+      });
+      // Sit just under the input, above the pinned status bar (footer).
+      this.root.insertBefore(this.nextPartHint, this.footer);
+    } else {
+      if (!this.nextPartHint) return;
+      this.root.remove(this.nextPartHint.id);
+      this.nextPartHint.destroyRecursively();
+      this.nextPartHint = undefined;
+    }
+    this.renderer.requestRender();
   }
 
   // Release the Shell's standing timers (PART A: the thinking ticker) on session teardown, so the

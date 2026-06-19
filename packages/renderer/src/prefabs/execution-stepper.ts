@@ -13,7 +13,7 @@ import {
 import type { ExecutionFrame, ExecutionStepperProps } from "@tuitor/schemas";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
-import { cueLine, exploratoryCue } from "./cue";
+import { cueLine, doneCue, exploratoryCue } from "./cue";
 
 // Execution-stepper Prefab (slice R3; catalog §4 — the Python-Tutor model, highest value for
 // coding). The learner pages a precomputed execution trace frame by frame, watching the machine
@@ -50,8 +50,8 @@ export const executionStepperPrefab: PrefabDef<ExecutionStepperProps> = {
     },
     events: [{ name: "stepped", payloadSchema: { type: "object" } }],
   }),
-  mount({ ctx, props, onContinue }) {
-    return new ExecutionStepperRenderable(ctx, props, onContinue);
+  mount({ ctx, props, onContinue, onComplete }) {
+    return new ExecutionStepperRenderable(ctx, props, onContinue, onComplete);
   },
 };
 
@@ -70,15 +70,21 @@ class ExecutionStepperRenderable extends BoxRenderable {
   private readonly cueLineView: TextRenderable;
   // Latched so the continue wake fires once after the learner reaches the end of the trace.
   private continued = false;
+  // Latched so the completion edge fires once when paging first lands on the last frame (a re-render of
+  // the terminal frame never re-raises the shell's [n] hint).
+  private completed = false;
 
   constructor(
     ctx: RenderContext,
     private readonly props: ExecutionStepperProps,
-    // The explicit-continue wake (G10/G11): after paging to the last frame the learner presses [enter]
-    // to continue, emitting a widget_continue so the agent renders the next step. Absent on a non-live
-    // mount (the trace still pages; only the continue is inert). [enter] mid-trace stays the predict
-    // commit / a plain advance — only the last-frame [enter] continues.
+    // The explicit-continue wake (G10/G11): after paging to the last frame the learner presses [enter] or
+    // [n] to continue, emitting a widget_continue so the agent renders the next step. Absent on a non-live
+    // mount (the trace still pages; only the continue is inert). [enter]/[n] mid-trace stays the predict
+    // commit / a plain step — only the last-frame [enter]/[n] continues.
     private readonly onContinue?: () => void,
+    // The completion edge: fired once when paging reaches the last frame, so the host raises the "[n] next
+    // part" hint by the input. Absent on a non-live mount.
+    private readonly onComplete?: () => void,
   ) {
     super(ctx, {
       id: "execution-stepper",
@@ -145,10 +151,11 @@ class ExecutionStepperRenderable extends BoxRenderable {
       }
       return;
     }
-    // At the last frame (revealed, no pending prediction), [enter] is the explicit continue (G10/G11):
-    // there is nowhere further to step, so it emits the widget_continue wake once (latched) and the
-    // agent renders the next step. Before the end, [enter] is not bound here (n/space/right advance).
-    if (k.name === "return" && this.frame === this.props.frames.length - 1) {
+    // At the last frame (revealed, no pending prediction), [enter] OR [n] is the explicit continue (G10/
+    // G11): there is nowhere further to step, so it emits the widget_continue wake once (latched) and the
+    // agent renders the next step. This sits ABOVE the generic step below so a last-frame [n] continues
+    // instead of being a clamped no-op step. Before the end, [enter] is not bound here and [n] steps.
+    if ((k.name === "return" || k.name === "n") && this.frame === this.props.frames.length - 1) {
       if (this.continued) return;
       this.continued = true;
       this.onContinue?.();
@@ -168,6 +175,12 @@ class ExecutionStepperRenderable extends BoxRenderable {
     // A plain frame reveals on entry; a predict frame waits for the learner's prediction first.
     this.revealed = !f?.predict;
     this.redraw();
+    // Paging just reached the last frame — fire the completion edge once so the host raises the "[n] next
+    // part" hint. Latched so stepping back-and-forth across the end never re-fires it.
+    if (this.frame === this.props.frames.length - 1 && !this.completed) {
+      this.completed = true;
+      this.onComplete?.();
+    }
   }
 
   private redraw(): void {
@@ -258,7 +271,12 @@ class ExecutionStepperRenderable extends BoxRenderable {
     const at = `frame ${this.frame + 1}/${this.props.frames.length}`;
     const last = this.frame === this.props.frames.length - 1;
     const nav = last ? "[p] back" : "[n] next  [p] back";
-    return { chunks: [fg(theme.accent)(`${at}  `), dim(nav)] } as StyledText;
+    // At the terminal frame, surface the forward affordance ("[n] next part   [tab] message tutor") beside
+    // the back nav so the learner is never stranded after the trace — the same done-cue every graded widget
+    // shows. Mid-trace [n] still steps (the nav reads "[n] next"); only here does [n] mean next part.
+    const chunks: TextChunk[] = [fg(theme.accent)(`${at}  `), dim(nav)];
+    if (last) chunks.push(fg(theme.text)("   "), ...doneCue().chunks);
+    return { chunks } as StyledText;
   }
 }
 

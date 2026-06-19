@@ -248,6 +248,83 @@ test("collapseActivity is a no-op for an unknown handle (already gone)", async (
   }
 });
 
+// --- the [n] next-part message-bar hint (felt-stuck forward affordance) ---------------------
+
+// setNextPartHint(true) surfaces "[n] next part →" beside the learner-message input ONLY when the active
+// activity is complete (the live driver fires the prefab's onComplete edge); setNextPartHint(false) removes
+// it. Lazily built/destroyed so a session with no complete activity stays byte-identical to the pre-hint
+// layout. Substring assertions + one renderOnce per capture (the established harness posture).
+test("setNextPartHint shows '[n] next part' beside the input, and clears it again", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 14);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), {
+      mode: "alternate-screen",
+      input: { clock: () => 0 },
+    });
+    await renderOnce();
+    // Before completion: the input is there, the next-part hint is NOT.
+    let frame = captureCharFrame();
+    expect(frame).toContain("message your tutor");
+    expect(frame).not.toContain("[n] next part");
+    // The active activity completes → the hint appears beside the input.
+    shell.setNextPartHint(true);
+    await renderOnce();
+    frame = captureCharFrame();
+    expect(frame).toContain("[n] next part");
+    expect(frame).toContain("message your tutor"); // the input bar is still there
+    // A new activity / a learner message clears it.
+    shell.setNextPartHint(false);
+    await renderOnce();
+    frame = captureCharFrame();
+    expect(frame).not.toContain("[n] next part");
+    expect(frame).toContain("message your tutor");
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// A Shell with NO input (playback/test) has no message bar to annotate — setNextPartHint is a no-op,
+// never a throw and never a stray hint row.
+test("setNextPartHint is a no-op on a Shell with no input (no message bar to annotate)", async () => {
+  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 14);
+  try {
+    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
+    expect(() => shell.setNextPartHint(true)).not.toThrow();
+    await renderOnce();
+    expect(captureCharFrame()).not.toContain("[n] next part");
+  } finally {
+    renderer.destroy();
+  }
+});
+
+// A learner message (the conversational path) drops the hint — the just-finished activity's affordance must
+// not linger onto the new turn. The footer Enter starts the thinking ticker, so a fake ticker is injected
+// (no real interval to leak past this test) and the shell is destroyed before the renderer.
+test("submitting a learner message clears the next-part hint", async () => {
+  const setup = await setupRenderer(70, 14);
+  const client = new ScriptedClient([{ method: "emitEvent", reply: { ok: { ingested: true } } }]);
+  const shell = new Shell(setup.renderer, client, {
+    mode: "alternate-screen",
+    input: { clock: () => 0 },
+    ticker: fakeTicker().ticker,
+  });
+  try {
+    shell.setNextPartHint(true);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("[n] next part");
+    // The learner types to the tutor instead — submitting drops the hint (the conversational path stays).
+    shell.input?.focus();
+    setup.mockInput.typeText("next please");
+    setup.mockInput.pressEnter();
+    await settle();
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("[n] next part");
+  } finally {
+    shell.destroy();
+    setup.renderer.destroy();
+  }
+});
+
 // --- PART A: the thinking line counts elapsed seconds (legible wait) -----------------------
 
 // A controllable ticker: capture the ~1s refresh callback so the test fires it by hand (deterministic,

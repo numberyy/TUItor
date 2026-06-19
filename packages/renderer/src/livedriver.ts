@@ -305,6 +305,10 @@ export class LiveDriver {
   private applyMount(op: Extract<CanvasOp, { type: "mount" }>): void {
     // The agent has responded with something to show — clear the "thinking…" line (no-op if none).
     this.shell.setThinking(false);
+    // A NEW mount is a fresh (incomplete) activity, so drop any lingering "[n] next part" hint from the
+    // just-finished one — the felt-stuck affordance must never carry onto an un-attempted activity (the
+    // symmetric reset to the per-prefab onComplete edge that raised it). A no-op when none is showing.
+    this.shell.setNextPartHint(false);
     // A re-mount of a live handle (warm-resume snapshot after a delta, or the daemon re-sending)
     // replaces the old renderable rather than stacking a second under the same handle.
     this.dropHandle(op.handle);
@@ -385,6 +389,12 @@ export class LiveDriver {
     // prefab calls it on the learner's continue. COALESCES at the daemon (the wake policy), like the
     // mechanical advance it is. Wired for every interactive prefab; only the exploratory ones use it.
     const onContinue = resolved.interactive ? () => this.emitWidgetContinue(op.handle) : undefined;
+    // The completion-edge (felt-stuck forward affordance): a graded prefab fires this ONCE when it crosses
+    // into its terminal state, so the shell surfaces the "[n] next part →" hint beside the input. Wired for
+    // every interactive prefab (the exploratory ones never fire it — they advance on the live [enter]
+    // continue, not a graded-done edge); a fresh mount clears it again (applyMount top). No new wake path —
+    // pressing [n] still calls the onContinue above → widget_continue → the agent mounts the next rung.
+    const onComplete = resolved.interactive ? () => this.shell.setNextPartHint(true) : undefined;
     // The revisit wake (G13/I3): the persistent overview-map is the back-navigation surface across the
     // lesson — selecting a prior Concept re-opens it. The renderer cannot re-author a past Concept's
     // widgets, so a revisit wakes the agent (the driver owns the clock the event needs). Wired only for
@@ -393,7 +403,13 @@ export class LiveDriver {
       op.artifact.kind === "prefab" && op.artifact.name === "overview-map"
         ? (concept: string) => this.wakeForRevisit(concept)
         : undefined;
-    const { renderable } = resolved.mountOn(this.shell, op.placement, onContinue, onRevisit);
+    const { renderable } = resolved.mountOn(
+      this.shell,
+      op.placement,
+      onContinue,
+      onRevisit,
+      onComplete,
+    );
     this.mounted.set(op.handle, renderable);
     // The overview-map as a LIVE revisit surface (G13/I3): it is focusable and key-handling only when
     // onRevisit is wired AND its renderable took focusable (a non-empty plan). It is re-mounted on every

@@ -26,6 +26,23 @@ export const MESSAGE_TUTOR_HINT = "[tab] message tutor";
 // at the widget tokenlessly, then presses [enter] to continue (which emits the widget_continue wake).
 export const DEFAULT_EXPLORATORY_CUE = "explore, then [enter] to continue";
 
+// The forward affordance shown ONLY in a graded widget's terminal/complete state (felt-stuck core):
+// once the learner has attempted/submitted/finished, "[n] next part" advances the lesson (it calls the
+// onContinue the widget already receives → widget_continue wake → the agent mounts the next rung). It is
+// NEVER shown before completion (reveal-requires-attempt + the encode-before-test gate stay intact), so
+// it lives in a SEPARATE composer from cueLine — a healthy/in-progress cue never gains it.
+export const NEXT_PART_CUE = "[n] next part";
+
+// Compose a graded widget's DONE-state cue: "[n] next part" first (the forward move), then the standing
+// "[tab] message tutor" affordance, muted — the same two-part "how to proceed · how to reach the tutor"
+// reading cueLine gives, but for a finished activity that has nothing left to submit. Used by every
+// graded prefab's terminal state so the done-cue wording is identical widget-to-widget.
+export function doneCue(): StyledText {
+  const chunks: TextChunk[] = [dim(NEXT_PART_CUE)];
+  chunks.push(dim("   "), fg(theme.muted)(MESSAGE_TUTOR_HINT));
+  return { chunks } as StyledText;
+}
+
 // The revisit cue (G13/I3): the overview-map as the back-navigation surface across the lesson. The
 // learner moves a cursor over the plan checklist and presses [enter] to re-open a prior Concept (which
 // wakes the agent to re-teach it). Shown only when the map is a live revisit surface (onRevisit wired).

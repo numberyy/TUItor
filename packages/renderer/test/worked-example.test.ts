@@ -72,3 +72,39 @@ test("a worked example walks study-then-predict: the predict step shows the prom
     setup.dispose();
   }
 });
+
+// Honest degradation (degradation-ladder invariant): a 0-step worked-example must NOT render as a
+// misleading instant "done"/"end of the worked example" stub (which falsely implies completed study) and
+// must NOT offer "[space] start" into an empty walk. The daemon precondition blocks authoring this, but a
+// slip must degrade to an explicit empty placeholder, never a dead stub that strands the learner. (The
+// renderer prop type permits steps:[]; only the wire schema requires min(1), which the daemon now owns as
+// a teachable Refusal — this guard is the renderer floor under that.)
+test("a 0-step worked example degrades to an honest empty placeholder, never a dead 'done' stub", async () => {
+  const empty: WorkedExampleProps = { ...PROPS, steps: [] };
+  const setup = await mountInteractive(workedExamplePrefab, empty, new ScriptedClient(), 78, 16);
+  try {
+    const root = setup.renderer.root.getRenderable("worked-example-binary-search-midpoint");
+    expect(root).toBeDefined();
+
+    await setup.renderOnce();
+    let frame = setup.captureCharFrame();
+    // The honest empty placeholder, in body and status…
+    expect(frame).toContain("(this worked example has no steps to show)");
+    expect(frame).toContain("nothing to walk");
+    // …and NONE of the dead-stub / start-into-nothing strings.
+    expect(frame).not.toContain("— end of the worked example —");
+    expect(frame).not.toContain("done");
+    expect(frame).not.toContain("[space] start");
+
+    // [space] is a no-op on an empty walk (handleKey early-returns because `done` is true from the start),
+    // so it never flips into the misleading terminal "done" state — the placeholder holds.
+    root?.onKeyDown?.(key("space"));
+    await setup.renderOnce();
+    frame = setup.captureCharFrame();
+    expect(frame).toContain("(this worked example has no steps to show)");
+    expect(frame).not.toContain("— end of the worked example —");
+    expect(frame).not.toContain("done");
+  } finally {
+    setup.dispose();
+  }
+});

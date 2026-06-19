@@ -12,7 +12,7 @@ import type { AttemptContext, HintLadder } from "@tuitor/schemas";
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
-import { cueLine } from "./cue";
+import { cueLine, doneCue } from "./cue";
 import { hintAffordance } from "./hint";
 import { runGuarded } from "./run-guarded";
 
@@ -60,8 +60,8 @@ export const quizPrefab: PrefabDef<QuizProps> = {
       { name: "revealed", payloadSchema: { type: "object" } },
     ],
   }),
-  mount({ ctx, props, client }) {
-    return new QuizRenderable(ctx, props, client);
+  mount({ ctx, props, client, onContinue, onComplete }) {
+    return new QuizRenderable(ctx, props, client, onContinue, onComplete);
   },
 };
 
@@ -80,11 +80,21 @@ class QuizRenderable extends BoxRenderable {
   private readonly optionLine: TextRenderable;
   private readonly statusLine: TextRenderable;
   private busy = false;
+  // The forward affordance latch (felt-stuck core): fired once so a double-[n] in the done state advances
+  // the lesson once. onComplete is edge-fired inline at the recorded-attempt transition, so it needs no
+  // separate latch here (each of MCQ submit / short-answer self-grade fires it exactly once).
+  private continued = false;
 
   constructor(
     ctx: RenderContext,
     private readonly props: QuizProps,
     private readonly client: DispatchClient,
+    // The explicit-continue wake (felt-stuck core): once an attempt is RECORDED the learner presses [n] to
+    // advance, emitting a widget_continue so the agent mounts the next rung. Absent on a non-live mount.
+    private readonly onContinue?: () => void,
+    // The completion edge: fired once when an attempt is recorded (MCQ submit, or the short-answer
+    // self-grade — NOT the reveal-pending awaitingSelfGrade window), so the host raises the [n] hint.
+    private readonly onComplete?: () => void,
   ) {
     super(ctx, {
       id: `quiz-${props.item}`,
@@ -172,8 +182,14 @@ class QuizRenderable extends BoxRenderable {
       return;
     }
     if (this.submitted) {
-      // After submission, only reveal remains live; rapid repeats here are inert.
+      // After submission, reveal remains live AND — once an attempt is recorded (an MCQ submit, or the
+      // short-answer self-grade; NOT the reveal-pending awaitingSelfGrade window above, handled before
+      // this) — [n] advances the lesson once (latched). Rapid repeats here are otherwise inert.
       if (k.name === "r") void this.run(() => this.reveal());
+      else if (k.name === "n" && !this.awaitingSelfGrade && !this.continued) {
+        this.continued = true;
+        this.onContinue?.();
+      }
       return;
     }
     if (this.props.mode.format === "mcq") {
@@ -258,9 +274,12 @@ class QuizRenderable extends BoxRenderable {
     this.statusLine.content = {
       chunks: [
         correct ? fg(theme.correct)("✓ correct") : fg(theme.wrong)("✗ not quite"),
-        dim("   [r] reveal"),
+        dim("   [r] reveal   "),
+        ...doneCue().chunks,
       ],
     } as StyledText;
+    // An MCQ attempt is recorded — fire the completion edge so the host raises the "[n] next part" hint.
+    this.onComplete?.();
   }
 
   // Short-answer self-grade: the learner's own verdict on the two-button scale becomes the
@@ -285,8 +304,11 @@ class QuizRenderable extends BoxRenderable {
         },
       });
       this.statusLine.content = {
-        chunks: [fg(theme.muted)(`graded: ${selfGrade}`)],
+        chunks: [fg(theme.muted)(`graded: ${selfGrade}   `), ...doneCue().chunks],
       } as StyledText;
+      // The short-answer attempt is recorded (the self-grade, NOT the earlier submit) — fire the
+      // completion edge so the host raises the "[n] next part" hint.
+      this.onComplete?.();
     });
   }
 
@@ -319,7 +341,12 @@ class QuizRenderable extends BoxRenderable {
         ? (this.props.mode.options[this.props.mode.answerIndex] ?? "")
         : "(see explanation)";
     this.statusLine.content = {
-      chunks: [fg(theme.accent)("answer: "), fg(theme.text)(answer)],
+      chunks: [
+        fg(theme.accent)("answer: "),
+        fg(theme.text)(answer),
+        fg(theme.text)("   "),
+        ...doneCue().chunks,
+      ],
     } as StyledText;
   }
 }

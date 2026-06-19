@@ -113,6 +113,10 @@ export type Resolved = {
     // The revisit seam (G13/I3): forwarded to Shell.mount so the overview-map can wake the agent to
     // re-open a prior Concept. The live driver supplies it; absent on the Floor path and non-map prefabs.
     onRevisit?: (concept: string) => void,
+    // The completion-edge seam (felt-stuck forward affordance): forwarded to Shell.mount so a graded
+    // prefab can tell the host it reached its terminal state (the host shows the [n] next-part hint). The
+    // live driver supplies it for every interactive prefab; absent on the Floor path.
+    onComplete?: () => void,
   ): { id: string; renderable: import("@opentui/core").Renderable };
 };
 
@@ -145,7 +149,7 @@ export function resolveArtifact(artifact: MountArtifact): Resolved {
   return {
     floored: false,
     interactive: found.interactive,
-    mountOn: (shell, placement, onContinue, onRevisit) =>
-      shell.mount(found.def, parsed.data, placement, onContinue, onRevisit),
+    mountOn: (shell, placement, onContinue, onRevisit, onComplete) =>
+      shell.mount(found.def, parsed.data, placement, onContinue, onRevisit, onComplete),
   };
 }

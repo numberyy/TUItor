@@ -906,3 +906,58 @@ test("an exploratory widget's explicit [enter] emits a widget_continue wake with
     setup.renderer.destroy();
   }
 });
+
+// The felt-stuck forward affordance, end-to-end through the driver: a GRADED widget driven to its done
+// state fires onComplete → the shell surfaces the "[n] next part →" hint by the input; pressing [n] in the
+// done state emits a widget_continue (the EXISTING wake — no new daemon event); and the next mount (a fresh,
+// un-attempted activity) resets the hint so [n] never lingers onto it.
+test("a graded widget driven to done raises the shell [n] hint, [n] reuses widget_continue, the next mount clears it", async () => {
+  const setup = await setupRenderer(64, 18);
+  const client = new ScriptedClient();
+  // Input-bearing Shell so the message-bar hint actually renders (it is a no-op without an input).
+  const shell = new Shell(setup.renderer, client, {
+    mode: "alternate-screen",
+    input: { clock: () => 0 },
+  });
+  let now = 0;
+  const driver = new LiveDriver(shell, client, "a1", undefined, () => (now += 1000));
+  // Spy the edge so we can assert it fires ONCE on the real terminal transition (not per-frame), and is
+  // reset by the next mount — the message-bar hint itself is driven only by this edge.
+  const calls: boolean[] = [];
+  const realSet = shell.setNextPartHint.bind(shell);
+  shell.setNextPartHint = (on: boolean) => {
+    calls.push(on);
+    realSet(on);
+  };
+  try {
+    // No complete activity yet → the message-bar hint (distinctively "next part →") is absent.
+    driver.apply(QUIZ_OP);
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("next part →");
+    // Submit the MCQ (records an attempt) → onComplete fires the edge ONCE → the shell raises the hint.
+    const quiz = driver.active();
+    expect(quiz).toBeDefined();
+    quiz?.onKeyDown?.({ name: "return", ctrl: false, meta: false, shift: false } as never);
+    await settle();
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).toContain("next part →"); // the hint beside the input
+    expect(calls.filter((on) => on === true)).toHaveLength(1); // edge fired once, not per-frame
+    // [n] in the done state advances via the EXISTING wake: a widget_continue with the quiz's mount handle.
+    quiz?.onKeyDown?.({ name: "n", ctrl: false, meta: false, shift: false } as never);
+    await settle();
+    const continues = client.calls.filter(
+      (c) =>
+        c.method === "emitEvent" &&
+        (c.params.event as { kind?: string })?.kind === "widget_continue",
+    );
+    expect(continues).toHaveLength(1);
+    expect((continues[0]?.params.event as { handle: string }).handle).toBe("q1");
+    // The agent mounts the next (fresh, un-attempted) activity → the hint resets, never lingering onto it.
+    driver.apply(MARKDOWN("# the following idea\n\non we go"));
+    await setup.renderOnce();
+    expect(setup.captureCharFrame()).not.toContain("next part →");
+  } finally {
+    shell.destroy();
+    setup.renderer.destroy();
+  }
+});

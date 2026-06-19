@@ -12,6 +12,7 @@ import {
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { doneCue } from "./cue";
 import { runGuarded } from "./run-guarded";
 
 // Exit-ticket Prefab (CONTEXT: exit ticket — the closing bookend to the cold-resume recap
@@ -33,20 +34,28 @@ export const exitTicketPrefab: PrefabDef<ExitTicketProps> = {
     },
     events: [{ name: "exit_ticket_completed", payloadSchema: { type: "object" } }],
   }),
-  mount({ ctx, props, client }) {
-    return new ExitTicketRenderable(ctx, props, client);
+  mount({ ctx, props, client, onContinue, onComplete }) {
+    return new ExitTicketRenderable(ctx, props, client, onContinue, onComplete);
   },
 };
 
 class ExitTicketRenderable extends BoxRenderable {
   private done = false;
   private busy = false;
+  // The forward affordance latch (felt-stuck core): fired once so a double-[n] in the done state advances
+  // the lesson once. onComplete is edge-fired inline at the finish transition (one call site).
+  private continued = false;
   private readonly statusLine: TextRenderable;
 
   constructor(
     ctx: RenderContext,
     private readonly props: ExitTicketProps,
     private readonly client: DispatchClient,
+    // The explicit-continue wake (felt-stuck core): once the ticket is finished the learner presses [n] to
+    // advance, emitting a widget_continue so the agent moves on. Absent on a non-live mount.
+    private readonly onContinue?: () => void,
+    // The completion edge: fired once when the ticket finishes, so the host raises the "[n] next part" hint.
+    private readonly onComplete?: () => void,
   ) {
     super(ctx, {
       id: "exit-ticket",
@@ -79,7 +88,15 @@ class ExitTicketRenderable extends BoxRenderable {
   }
 
   private handleKey(k: KeyEvent): void {
-    if (this.busy || this.done) return;
+    // Once finished, the only affordance is [n] next part — advance the lesson once (latched).
+    if (this.done) {
+      if (k.name === "n" && !this.continued) {
+        this.continued = true;
+        this.onContinue?.();
+      }
+      return;
+    }
+    if (this.busy) return;
     if (k.name === "return") void this.run(() => this.finish());
   }
 
@@ -109,7 +126,9 @@ class ExitTicketRenderable extends BoxRenderable {
     });
     this.done = true;
     this.statusLine.content = {
-      chunks: [fg(theme.correct)("done — see you next time")],
+      chunks: [fg(theme.correct)("done — see you next time   "), ...doneCue().chunks],
     } as StyledText;
+    // The ticket finished — fire the completion edge so the host raises the "[n] next part" hint.
+    this.onComplete?.();
   }
 }

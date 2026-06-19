@@ -12,7 +12,7 @@ import {
 import type { AttemptContext, HintLadder, WorkedExampleStep } from "@tuitor/schemas";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
-import { cueLine } from "./cue";
+import { cueLine, doneCue } from "./cue";
 
 // Worked-example / step-reveal Prefab (audit P0-2). The first INTERACTIVE prefab that is an ENCODING
 // event, not an assessment: every other interactive prefab (quiz/flashcard/editor/explain-back) is a
@@ -53,8 +53,8 @@ export const workedExamplePrefab: PrefabDef<WorkedExampleProps> = {
     },
     events: [{ name: "walked", payloadSchema: { type: "object" } }],
   }),
-  mount({ ctx, props }) {
-    return new WorkedExampleRenderable(ctx, props);
+  mount({ ctx, props, onContinue, onComplete }) {
+    return new WorkedExampleRenderable(ctx, props, onContinue, onComplete);
   },
 };
 
@@ -68,12 +68,23 @@ class WorkedExampleRenderable extends BoxRenderable {
   // Whether the CURRENT step's content has been revealed (a predict step reveals on commit; a plain step
   // reveals on entry). Gates [space]/[enter]: on a predict step the first commit reveals, the next advances.
   private revealed = false;
+  // The forward affordance latches (felt-stuck core): `continued` fires the next-part wake once so a
+  // double-[n] in the done state advances once; `completed` fires the onComplete edge once so a re-render
+  // of the terminal frame never re-raises the shell's [n] hint.
+  private continued = false;
+  private completed = false;
   private readonly bodyLine: TextRenderable;
   private readonly statusLine: TextRenderable;
 
   constructor(
     ctx: RenderContext,
     private readonly props: WorkedExampleProps,
+    // The explicit-continue wake (felt-stuck core): in the DONE state the learner presses [n] to advance,
+    // which emits a widget_continue so the agent mounts the next rung. Absent on a non-live mount.
+    private readonly onContinue?: () => void,
+    // The completion edge: fired once when the final advance lands the walk in its done state, so the host
+    // surfaces the "[n] next part" hint by the input. Absent on a non-live mount.
+    private readonly onComplete?: () => void,
   ) {
     super(ctx, {
       id: `worked-example-${props.item}`,
@@ -122,7 +133,15 @@ class WorkedExampleRenderable extends BoxRenderable {
 
   private handleKey(k: KeyEvent): void {
     const done = this.step >= this.props.steps.length;
-    if (done) return;
+    if (done) {
+      // In the terminal state the only affordance is [n] next part — advance the lesson once (latched so a
+      // double-[n] fires the wake once). A 0-step walk never reaches here (it shows "nothing to walk").
+      if (k.name === "n" && !this.continued) {
+        this.continued = true;
+        this.onContinue?.();
+      }
+      return;
+    }
     const s = this.current();
     // On a predict step that has not been revealed, the learner is typing a prediction; [enter] commits
     // it (reveals `content`). Plain typing edits the prediction buffer.
@@ -154,6 +173,12 @@ class WorkedExampleRenderable extends BoxRenderable {
       // A plain step reveals on entry; a predict step waits for the learner's prediction first.
       this.revealed = !next?.predict;
       this.repaint();
+      // The final advance crossed into the done state — fire the completion edge once so the host raises
+      // the "[n] next part" hint. Latched so no re-render re-fires it.
+      if (this.step >= this.props.steps.length && !this.completed) {
+        this.completed = true;
+        this.onComplete?.();
+      }
     }
   }
 
@@ -163,6 +188,16 @@ class WorkedExampleRenderable extends BoxRenderable {
   }
 
   private renderBody(): StyledText {
+    // A 0-step worked-example must DEGRADE HONESTLY, never dead-end as a misleading "done" stub (the
+    // degradation-ladder invariant: a slip never strands the learner). The daemon precondition blocks
+    // authoring this, but a render guard keeps the floor honest — an explicit empty placeholder, not the
+    // terminal "— end of the worked example —" that falsely implies completed study. Healthy worked-
+    // examples (steps>=1) never enter this branch, so their frames stay byte-identical.
+    if (this.props.steps.length === 0) {
+      return {
+        chunks: [fg(theme.muted)("(this worked example has no steps to show)")],
+      } as StyledText;
+    }
     if (this.step < 0) {
       return {
         chunks: [dim(`a worked example in ${this.props.steps.length} steps`)],
@@ -196,11 +231,18 @@ class WorkedExampleRenderable extends BoxRenderable {
     // The advancement cue (G10): a worked example advances step-by-step on [space] (its mount is an
     // encoding event, so finishing wakes the agent). The walkable states name the [space] action and
     // keep "[tab] message tutor" discoverable; the prediction-typing and terminal states stay plain.
+    // A 0-step walk has nothing to advance through (handleKey is a no-op because `done` is true from the
+    // start when length===0), so do not offer "[space] start" into an empty walk — show an honest cue.
+    if (this.props.steps.length === 0) {
+      return { chunks: [fg(theme.muted)("nothing to walk")] } as StyledText;
+    }
     if (this.step < 0) {
       return cueLine("[space] start");
     }
     if (this.step >= this.props.steps.length) {
-      return { chunks: [fg(theme.muted)("done")] } as StyledText;
+      // Done: offer the forward affordance ("[n] next part   [tab] message tutor") so the learner is never
+      // stranded after the walk — the same cue every graded widget's terminal state shows.
+      return doneCue();
     }
     const s = this.props.steps[this.step];
     if (s?.predict && !this.revealed) {

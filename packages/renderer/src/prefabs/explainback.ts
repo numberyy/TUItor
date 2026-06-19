@@ -12,6 +12,7 @@ import {
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { doneCue } from "./cue";
 import { runGuarded } from "./run-guarded";
 
 // Explain-back Prefab (G-2; live-session loop design §3). When the judge graded an explain-back
@@ -57,20 +58,28 @@ export const explainBackPrefab: PrefabDef<ExplainBackProps> = {
     },
     events: [{ name: "attempted", payloadSchema: { type: "object" } }],
   }),
-  mount({ ctx, props, client }) {
-    return new ExplainBackRenderable(ctx, props, client);
+  mount({ ctx, props, client, onContinue, onComplete }) {
+    return new ExplainBackRenderable(ctx, props, client, onContinue, onComplete);
   },
 };
 
 class ExplainBackRenderable extends BoxRenderable {
   private graded = false;
   private busy = false;
+  // The forward affordance latch (felt-stuck core): fired once so a double-[n] in the done state advances
+  // the lesson once. onComplete is edge-fired inline at the graded transition (one call site).
+  private continued = false;
   private readonly statusLine: TextRenderable;
 
   constructor(
     ctx: RenderContext,
     private readonly props: ExplainBackProps,
     private readonly client: DispatchClient,
+    // The explicit-continue wake (felt-stuck core): once the self-grade is in the learner presses [n] to
+    // advance, emitting a widget_continue so the agent moves on. Absent on a non-live mount.
+    private readonly onContinue?: () => void,
+    // The completion edge: fired once when the self-grade records, so the host raises the "[n] next part" hint.
+    private readonly onComplete?: () => void,
   ) {
     super(ctx, {
       id: `explain-back-${props.verdictId}`,
@@ -121,7 +130,15 @@ class ExplainBackRenderable extends BoxRenderable {
   }
 
   private handleKey(k: KeyEvent): void {
-    if (this.busy || this.graded) return;
+    // Once graded, the only affordance is [n] next part — advance the lesson once (latched).
+    if (this.graded) {
+      if (k.name === "n" && !this.continued) {
+        this.continued = true;
+        this.onContinue?.();
+      }
+      return;
+    }
+    if (this.busy) return;
     if (k.name === "1") void this.run(() => this.grade(GRADES.missed));
     else if (k.name === "2") void this.run(() => this.grade(GRADES.got));
   }
@@ -159,7 +176,9 @@ class ExplainBackRenderable extends BoxRenderable {
     }
     this.graded = true;
     this.statusLine.content = {
-      chunks: [fg(theme.correct)(`graded: ${selfGrade}`)],
+      chunks: [fg(theme.correct)(`graded: ${selfGrade}   `), ...doneCue().chunks],
     } as StyledText;
+    // The self-grade recorded — fire the completion edge so the host raises the "[n] next part" hint.
+    this.onComplete?.();
   }
 }

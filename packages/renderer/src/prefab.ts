@@ -30,6 +30,13 @@ export type PrefabMount<P> = {
   // clock the prefab does not own. Absent on a non-live mount: the map still renders + the cursor still
   // moves; only the revisit is inert. Prefabs that are not a revisit surface ignore it.
   onRevisit?: (concept: string) => void;
+  // The completion-edge seam (felt-stuck forward affordance). A GRADED prefab (quiz/editor/flashcard/
+  // worked-example/exit-ticket/explain-back/execution-stepper) fires this ONCE at the instant it crosses
+  // into its terminal/complete state (submitted/graded/done, or the last step/frame), so the host can
+  // surface the "[n] next part" hint by the message input. A one-shot edge signal, latched so a re-render
+  // never re-fires it — not a per-frame poll. The live driver wires it to Shell.setNextPartHint(true).
+  // Absent on a non-live mount (playback/test/embedded): the widget still completes; only the hint is inert.
+  onComplete?: () => void;
 };
 
 export type PrefabDef<P> = {
