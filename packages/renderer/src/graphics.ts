@@ -1,4 +1,3 @@
-import { ptr } from "bun:ffi";
 import {
   BoxRenderable,
   type OptimizedBuffer,
@@ -11,39 +10,78 @@ import { theme } from "./theme";
 
 // In-terminal raster graphics for chart nodes (roadmap Phase 4 "Richer in-terminal only").
 //
-// SPIKE VERDICT (@opentui/core 0.4.1): the raw kitty/sixel GRAPHICS PROTOCOL is NOT hostable here.
-// opentui detects `kitty_graphics`/`sixel` as capability booleans (native probe, exposed on
-// `ctx.capabilities`) and recognizes kitty-graphics query responses, but ships NO image-transmission
-// API, no image renderable, and a PRIVATE `writeOut` — and it owns the framebuffer exclusively,
-// re-diffing cells every frame. Hand-injecting a `_G`/sixel escape over a reserved cell region would
-// be clobbered by the next diff, and there is no passthrough hook to reserve a region (so the tmux
-// passthrough question is moot — there is no foreign escape to pass through). Doing it anyway would
-// mean reaching into opentui internals: exactly the fragile hack the brief says to refuse.
+// The raw kitty/sixel GRAPHICS PROTOCOL is DEFERRED (ADR-0028) — not impossible, just a native
+// opentui fork we are not taking yet. Correcting the earlier spike comment: (1) `writeOut` is
+// PUBLIC via `resolveRenderLib().writeOut(rendererPtr, …)`, not private. (2) The real blocker to
+// hosting real images is that opentui stores exactly ONE codepoint per cell (so a cell cannot
+// carry kitty's Unicode-placeholder combining diacritics) AND has NO post-flush per-frame hook to
+// re-emit an escape after each diff — NOT "an injected escape is clobbered by the next diff". The
+// caged spike that exercises the protocol in a real kitty lives in `kitty-spike.ts`, off by default.
+// Full proof + seams: docs/adr/0028-defer-real-graphics-protocol-images.md and
+// docs/scratchpad/2026-06-16-graphics-protocol-feasibility.md.
 //
-// What opentui DOES ship is a first-class native raster path: `OptimizedBuffer.drawSuperSampleBuffer`
-// blits real RGBA pixels into the cell buffer as high-resolution block/quadrant glyphs (▄▀█). It
-// integrates with the frame diff (no clobbering), works on EVERY terminal including TERM=xterm, and
-// is captured deterministically by captureCharFrame (glyphs, not raw bytes). So the raster path here
-// is a real plotted image rendered through that buffer — strictly richer than the braille dots — gated
-// on a graphics-capable terminal, with the existing braille chart as the byte-identical fallback (the
-// degradation ladder already in scene.ts). The gate is conservative: a non-graphics terminal (and the
-// headless test renderer, whose `capabilities` default to null) always takes the braille path, so the
-// existing golden frames stay byte-identical.
+// What this file ships instead is OUR OWN higher-resolution rasterizer (replacing opentui's native
+// FIXED 2×2 quadrant blit): we downsample the plotted RGBA in JS and `setCell` a legacy-computing
+// block glyph per cell, chosen from a verified codepoint table by an on/off subpixel mask, with a
+// true fg+bg color per cell and a labeled value gutter. Resolution is TUITOR_BLOCK_RES =
+// sextant (2×3, default) | quad (2×2, safe downgrade) | octant (2×4, follow-up — see TIER). It works
+// on EVERY terminal including inside tmux (pure cells, no escapes) and is captured deterministically
+// by captureCharFrame (glyphs, not raw bytes). A non-graphics terminal still takes the braille
+// fallback in scene.ts, byte-identical.
 
-// Supersample resolution. opentui's drawSuperSampleBuffer maps 2 px → 1 cell in BOTH axes (2×2
-// quadrant-block supersampling), so 2 px/cell each way makes the raster plot occupy EXACTLY the same
-// cell footprint as the braille chart it replaces (PLOT_W×PLOT_H cells) — the surrounding scene layout
-// is unchanged, and the image never bleeds past the node's rows.
-const PX_PER_CELL = 2;
-const PLOT_W = 32; // cells — mirrors scene.ts CHART_WIDTH
+const PLOT_W = 32; // cells — mirrors scene.ts CHART_WIDTH (total node width, gutter + plot)
 const PLOT_H = 4; // cells — mirrors scene.ts CHART_HEIGHT
+const GUTTER_W = 6; // left value-gutter cells (max top / min bottom + axis bar); plot = PLOT_W - GUTTER_W
+
+// Per-tier subpixel grid + bit→glyph table. bit index = row-major over the sx*sy subgrid,
+// weight = 1<<(r*sx + c): top-left=1, then left→right, top→bottom.
+//
+// QUADRANT 2×2 (16 entries; weights TL=1,TR=2,BL=4,BR=8). Block Elements are SCATTERED across
+// U+2580..U+259F, not contiguous, so this is a literal lookup (verified by /tmp/quad.py).
+const QUAD = Uint32Array.from([
+  0x0020, 0x2598, 0x259d, 0x2580, 0x2596, 0x258c, 0x259e, 0x259b, 0x2597, 0x259a, 0x2590, 0x259c,
+  0x2584, 0x2599, 0x259f, 0x2588,
+]);
+
+// SEXTANT 2×3 (64 entries; weights TL=1,TR=2,ML=4,MR=8,BL=16,BR=32). Unicode 13 "Symbols for Legacy
+// Computing": U+1FB00..U+1FB3B are the 60 non-reserved combos in strict increasing-mask order, with 4
+// reserved combos substituting existing glyphs — 0→space, 21→U+258C ▌, 42→U+2590 ▐, 63→U+2588 █.
+// Precomputed literal (source of truth: /tmp/sextant.py) so it is auditable with zero startup cost.
+const SEXTANT = Uint32Array.from([
+  0x0020, 0x1fb00, 0x1fb01, 0x1fb02, 0x1fb03, 0x1fb04, 0x1fb05, 0x1fb06, 0x1fb07, 0x1fb08, 0x1fb09,
+  0x1fb0a, 0x1fb0b, 0x1fb0c, 0x1fb0d, 0x1fb0e, 0x1fb0f, 0x1fb10, 0x1fb11, 0x1fb12, 0x1fb13, 0x258c,
+  0x1fb14, 0x1fb15, 0x1fb16, 0x1fb17, 0x1fb18, 0x1fb19, 0x1fb1a, 0x1fb1b, 0x1fb1c, 0x1fb1d, 0x1fb1e,
+  0x1fb1f, 0x1fb20, 0x1fb21, 0x1fb22, 0x1fb23, 0x1fb24, 0x1fb25, 0x1fb26, 0x1fb27, 0x2590, 0x1fb28,
+  0x1fb29, 0x1fb2a, 0x1fb2b, 0x1fb2c, 0x1fb2d, 0x1fb2e, 0x1fb2f, 0x1fb30, 0x1fb31, 0x1fb32, 0x1fb33,
+  0x1fb34, 0x1fb35, 0x1fb36, 0x1fb37, 0x1fb38, 0x1fb39, 0x1fb3a, 0x1fb3b, 0x2588,
+]);
+
+// TUITOR_BLOCK_RES tier. octant (2×4) is a DOCUMENTED FOLLOW-UP: the Unicode 16 block U+1CD00..
+// U+1CDE5 is not a naive contiguous range — 16 of the 256 combos reuse the 2×2 quadrant family and
+// are NOT in the octant block, and the remaining 240 occupy U+1CD00.. in NamesList interleave order
+// that cannot be reproduced confidently offline without the UCD data file. So octant is ACCEPTED but
+// currently DELEGATES to the verified sextant tier (sx:2, sy:3) rather than emit fabricated codepoints —
+// it renders correctly today. The downsample loop is parameterized by sx/sy, so octant becomes a true
+// 2×4 render only once a verified 256-entry U+1CD00.. table is added AND TIER.octant is set to {sx:2,sy:4}.
+// TODO(octant): ship the verified 256-entry table; see this file's header + ADR-0028 + scratchpad.
+const TIER = {
+  quad: { sx: 2, sy: 2, table: QUAD },
+  sextant: { sx: 2, sy: 3, table: SEXTANT },
+  octant: { sx: 2, sy: 3, table: SEXTANT },
+} as const;
+
+function blockRes(): keyof typeof TIER {
+  const v = process.env.TUITOR_BLOCK_RES;
+  return v === "octant" || v === "quad" ? v : "sextant";
+}
 
 // A terminal that can host real raster graphics. Honest about the layers: `kitty_graphics`/`sixel` are
 // opentui's NATIVE-probed capability booleans (a true DA1/kitty query happened); the terminal-name
 // check covers iTerm2 / WezTerm / kitty, which advertise graphics by name even when the boolean probe
 // is conservative. `null` caps (the headless test renderer, or before the probe lands) → not capable,
 // so the braille fallback is the default and the existing snapshots never move. This is the sole
-// capability seam: scene.ts asks this, nothing sniffs TERM_PROGRAM by hand.
+// raster-vs-braille seam: scene.ts asks this, nothing sniffs TERM_PROGRAM by hand. (The TUITOR_BLOCK_RES
+// resolution is chosen ONLY after this said yes; it never gates the raster-vs-braille decision.)
 export function rasterCapable(caps: TerminalCapabilities | null | undefined): boolean {
   if (!caps) return false;
   if (caps.kitty_graphics || caps.sixel) return true;
@@ -69,17 +107,21 @@ function headerLines(node: ChartNode): string[] {
   return lines;
 }
 
-// Rasterize the chart's first series into an RGBA pixel buffer at supersample resolution. Pure: the
-// pixels are a function of the points alone (the interpreter owns every pixel, same discipline as the
-// braille render). Line kind draws a connected stroke; bar kind draws filled columns. An empty/flat
-// series yields a transparent buffer (the header still reports "(no data)"), never a crash.
-export function plotChartRgba(node: ChartNode): {
+// Rasterize the chart's first series into an RGBA pixel buffer at the requested pixel resolution. Pure:
+// the pixels are a function of the points alone (the interpreter owns every pixel, same discipline as
+// the braille render). Line kind draws a connected stroke; bar kind draws filled columns. `w`/`h` are
+// the downsample target (plotCells*sx by PLOT_H*sy) so the caller picks the tier; the put()/line/bar
+// math is already parameterized by w/h. An empty series yields a transparent buffer (the header still
+// reports "(no data)"), never a crash.
+export function plotChartRgba(
+  node: ChartNode,
+  w: number,
+  h: number,
+): {
   rgba: Uint8Array;
   width: number;
   height: number;
 } {
-  const w = PLOT_W * PX_PER_CELL;
-  const h = PLOT_H * PX_PER_CELL;
   const rgba = new Uint8Array(w * h * 4);
   const points = node.series[0]?.points ?? [];
   const accent = RGBA.fromHex(theme.accent);
@@ -101,6 +143,10 @@ export function plotChartRgba(node: ChartNode): {
   const max = Math.max(...points);
   const span = max - min || 1;
   const yOf = (p: number): number => h - 1 - Math.round(((p - min) / span) * (h - 1));
+  // bar: filled vertical columns. node.xLabels (per-bar category labels) are intentionally NOT drawn on
+  // the raster tier — there is no spare row inside the fixed PLOT_W×(header+PLOT_H) footprint; the braille
+  // fallback (scene.ts chartBarChunks) labels each bar per-row, and min/max/last sits in the shared header
+  // for both tiers. Folding labels in here is a follow-up if bar categories prove load-bearing.
   if (node.kind === "bar") {
     const barMax = Math.max(...points, 0);
     const barSpan = barMax || 1;
@@ -137,11 +183,22 @@ export function plotChartRgba(node: ChartNode): {
   return { rgba, width: w, height: h };
 }
 
-// A chart rendered as a real raster image via opentui's supersampled pixel blit. Sized to the SAME
-// cell footprint as the braille chart (header rows + PLOT_H), so swapping it in leaves the scene layout
-// untouched. renderSelf draws the header text rows, then blits the plotted image below them; both are a
-// pure function of the data, so a frame is deterministic (no async layout pass). This is mounted only on
-// a graphics-capable terminal — scene.ts keeps the braille TextRenderable as the fallback.
+// The neutral plot "field" drawn as every cell's background, so a partial cell's off-subpixels read as
+// field and the cell carries a genuine fg(data)+bg(field) pair (the truecolor mandate). A fully-on cell
+// uses the full-block glyph, so its fg fills the cell regardless of bg. Dim by design — captureCharFrame
+// records glyphs, so this never moves a golden frame.
+const FIELD = RGBA.fromInts(0x12, 0x12, 0x12, 255);
+
+function fmtLabel(v: number): string {
+  const s = Number.isInteger(v) ? String(v) : v.toFixed(1);
+  return s.length > GUTTER_W - 1 ? s.slice(0, GUTTER_W - 1) : s;
+}
+
+// A chart rendered as a real raster image via OUR own JS rasterizer. Sized to the SAME cell footprint
+// as the braille chart (header rows + PLOT_H), so swapping it in leaves the scene layout untouched.
+// renderSelf draws the header rows, a left value-gutter (data max at the top plot row, data min at the
+// bottom, an axis bar), then the downsampled glyph plot; all are a pure function of the data, so a frame
+// is deterministic. Mounted only on a graphics-capable terminal — scene.ts keeps braille as the fallback.
 export class RasterChartRenderable extends BoxRenderable {
   private readonly node: ChartNode;
   private readonly header: string[];
@@ -159,27 +216,72 @@ export class RasterChartRenderable extends BoxRenderable {
   }
 
   protected renderSelf(buffer: OptimizedBuffer): void {
-    // Clip everything to the node's own rectangle. drawSuperSampleBuffer writes raw cells and does
-    // NOT honor the parent's clip on its own, so without this a mis-sized image could overwrite the
-    // surrounding border or a neighboring widget. The scissor keeps the raster strictly inside the
-    // PLOT_W×(header+PLOT_H) footprint — the degradation mandate's "never corrupt the frame".
+    // Clip everything to the node's own rectangle. setCell writes raw cells and does NOT honor the
+    // parent's clip on its own, so without this a mis-placed cell could overwrite the surrounding
+    // border or a neighbor. The scissor keeps the plot strictly inside the PLOT_W×(header+PLOT_H)
+    // footprint — the degradation mandate's "never corrupt the frame".
     buffer.pushScissorRect(this.x, this.y, this.width, this.height);
     const muted = RGBA.fromHex(theme.muted);
+    const border = RGBA.fromHex(theme.border);
     this.header.forEach((line, i) => {
       buffer.drawText(line, this.x, this.y + i, muted);
     });
-    const { rgba, width } = plotChartRgba(this.node);
-    // `ptr()` (bun:ffi) hands the native blit a real pointer to the pixel bytes — the same FFI
-    // boundary opentui crosses internally. `rgba` stays referenced through the synchronous call, so
-    // it cannot be collected mid-blit.
-    buffer.drawSuperSampleBuffer(
-      this.x,
-      this.y + this.header.length,
-      ptr(rgba),
-      rgba.length,
-      "rgba8unorm",
-      width * 4,
-    );
+
+    const plotY0 = this.y + this.header.length;
+    const plotX0 = this.x + GUTTER_W;
+    const plotCellsW = PLOT_W - GUTTER_W;
+    const points = this.node.series[0]?.points ?? [];
+
+    // Left value-gutter: data max at the top plot row, data min at the bottom (right-aligned), plus a
+    // vertical axis bar in the gutter's last column — the value scale lives ON the plot, not just the
+    // header. An empty series skips the labels (header already says "(no data)").
+    if (points.length > 0) {
+      const max = Math.max(...points);
+      const min = Math.min(...points);
+      buffer.drawText(fmtLabel(max).padStart(GUTTER_W - 1), this.x, plotY0, muted);
+      buffer.drawText(fmtLabel(min).padStart(GUTTER_W - 1), this.x, plotY0 + PLOT_H - 1, muted);
+    }
+    for (let r = 0; r < PLOT_H; r++) {
+      buffer.drawText("│", this.x + GUTTER_W - 1, plotY0 + r, border);
+    }
+
+    // Downsample the plotted RGBA into glyph cells: one setCell per plot cell, glyph chosen from the
+    // tier table by the on/off subpixel mask, fg = mean of the "on" subpixel colors (the accent, so an
+    // antialiased/partial cell still carries the series color), bg = the neutral field.
+    const { sx, sy, table } = TIER[blockRes()];
+    const w = plotCellsW * sx;
+    const h = PLOT_H * sy;
+    const { rgba } = plotChartRgba(this.node, w, h);
+    for (let cy = 0; cy < PLOT_H; cy++) {
+      for (let cx = 0; cx < plotCellsW; cx++) {
+        let mask = 0;
+        let onR = 0;
+        let onG = 0;
+        let onB = 0;
+        let onCount = 0;
+        for (let r = 0; r < sy; r++) {
+          for (let c = 0; c < sx; c++) {
+            const i = ((cy * sy + r) * w + (cx * sx + c)) * 4;
+            if ((rgba[i + 3] ?? 0) > 0) {
+              mask |= 1 << (r * sx + c);
+              onR += rgba[i] ?? 0;
+              onG += rgba[i + 1] ?? 0;
+              onB += rgba[i + 2] ?? 0;
+              onCount++;
+            }
+          }
+        }
+        if (mask === 0) continue; // leave the cell as the box background (empty series → no blocks)
+        const glyph = String.fromCodePoint(table[mask] ?? 0x20);
+        const fg = RGBA.fromInts(
+          Math.round(onR / onCount),
+          Math.round(onG / onCount),
+          Math.round(onB / onCount),
+          255,
+        );
+        buffer.setCell(plotX0 + cx, plotY0 + cy, glyph, fg, FIELD);
+      }
+    }
     buffer.popScissorRect();
   }
 }

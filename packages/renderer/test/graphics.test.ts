@@ -5,15 +5,18 @@ import { rasterCapable } from "../src/graphics";
 import { SceneRenderable } from "../src/scene";
 import { setupRenderer } from "./helpers";
 
-// Phase 4 raster graphics: capability DETECTION + fallback SELECTION (not raw pixels). The brief is
-// explicit — assert which path is chosen and that the braille fallback stays byte-identical for a
-// non-graphics terminal (TERM=xterm and the headless default), never the exact pixel block glyphs.
+// Phase 4 raster graphics: capability DETECTION + fallback SELECTION + tier glyphs + labeled axes. The
+// brief is explicit — assert which path is chosen and that the braille fallback stays byte-identical for
+// a non-graphics terminal (TERM=xterm and the headless default), never the exact pixel layout.
 //
-// SPIKE VERDICT recorded here for the next reader: @opentui/core 0.4.1 cannot host the raw kitty/sixel
-// GRAPHICS PROTOCOL — no image-transmission API, private writeOut, exclusive framebuffer ownership that
-// would clobber an injected _G/sixel escape, no passthrough hook (so tmux passthrough is moot). The
-// raster path instead uses opentui's native supersampled pixel blit (drawSuperSampleBuffer), which
-// renders RGBA as high-res block glyphs on EVERY terminal and is captured deterministically.
+// The raw kitty/sixel GRAPHICS PROTOCOL is DEFERRED (ADR-0028), not impossible. Correcting the earlier
+// in-code verdict: (1) `writeOut` is PUBLIC via `resolveRenderLib().writeOut(rendererPtr, …)`, not
+// private. (2) The real blocker to hosting real images is that opentui stores ONE codepoint per cell
+// (cannot carry kitty's Unicode-placeholder combining diacritics) AND has NO post-flush per-frame hook —
+// NOT "an injected escape is clobbered by the next diff". The raster path instead uses OUR own JS
+// rasterizer (sextant 2×3 default, quad 2×2 / octant flags via TUITOR_BLOCK_RES) — legacy-computing
+// block glyphs with true fg+bg per cell, on EVERY terminal, captured deterministically. The caged
+// real-image spike lives in kitty-spike.test.ts. See docs/adr/0028-defer-real-graphics-protocol-images.md.
 
 const LOSS: Scene = {
   version: 1,
@@ -26,7 +29,11 @@ const LOSS: Scene = {
 };
 
 const BRAILLE = /[⠀-⣿]/; // braille dot block
-const RASTER_BLOCKS = /[▀-▟]/; // box/quadrant block elements the supersample blit emits
+// Block glyphs our rasterizer emits: quadrant Block Elements U+2580..U+259F PLUS the sextant
+// Symbols-for-Legacy-Computing range U+1FB00..U+1FB3B (the default tier). Octant U+1CD00.. is a
+// documented follow-up and only joins this range when that table ships.
+const RASTER_BLOCKS = /[▀-▟\u{1FB00}-\u{1FB3B}]/u;
+const QUADRANT_BLOCKS = /[\u{2580}-\u{259F}]/u; // the quad-tier downgrade glyphs
 
 async function chartFrame(scene: Scene, graphics: boolean): Promise<string> {
   const { renderer, renderOnce, captureCharFrame } = await setupRenderer(54, 12);
@@ -97,7 +104,7 @@ describe("chart raster path — fallback selection", () => {
   test("the raster image stays inside the node's border (no frame corruption)", async () => {
     const raster = await chartFrame(LOSS, true);
     // Every content row sits between the chart's left/right border bars — the scissor clip keeps the
-    // supersample blit from overwriting the box border or a neighbor (the degradation mandate).
+    // rasterizer's setCell writes from overwriting the box border or a neighbor (the degradation mandate).
     const rows = raster.split("\n");
     const bordered = rows.filter((r) => r.startsWith("│") && r.trimEnd().endsWith("│"));
     expect(bordered.length).toBeGreaterThan(0);
@@ -115,6 +122,47 @@ describe("chart raster path — fallback selection", () => {
     // no series → no plotted pixels, but the box still renders cleanly with no raster blocks
     expect(frame).toContain("┌─chart");
     expect(RASTER_BLOCKS.test(frame)).toBe(false);
+  });
+
+  test("the default tier (sextant) renders Symbols-for-Legacy-Computing glyphs", async () => {
+    const prev = process.env.TUITOR_BLOCK_RES;
+    delete process.env.TUITOR_BLOCK_RES; // default → sextant
+    try {
+      const raster = await chartFrame(LOSS, true);
+      expect(/[\u{1FB00}-\u{1FB3B}]/u.test(raster)).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.TUITOR_BLOCK_RES;
+      else process.env.TUITOR_BLOCK_RES = prev;
+    }
+  });
+
+  test("TUITOR_BLOCK_RES=quad downgrades to quadrant glyphs and stays inside the border", async () => {
+    const prev = process.env.TUITOR_BLOCK_RES;
+    process.env.TUITOR_BLOCK_RES = "quad";
+    try {
+      const raster = await chartFrame(LOSS, true);
+      // quadrant-only: the quad table never emits a U+1FB00.. sextant glyph
+      expect(QUADRANT_BLOCKS.test(raster)).toBe(true);
+      expect(/[\u{1FB00}-\u{1FB3B}]/u.test(raster)).toBe(false);
+      const rows = raster.split("\n");
+      expect(rows.some((r) => r.startsWith("┌─chart"))).toBe(true);
+      expect(rows.some((r) => /^└─+┘$/.test(r.trimEnd()))).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.TUITOR_BLOCK_RES;
+      else process.env.TUITOR_BLOCK_RES = prev;
+    }
+  });
+
+  test("the value gutter labels the data max at the top and min at the bottom of the plot", async () => {
+    const raster = await chartFrame(LOSS, true);
+    const rows = raster.split("\n");
+    const plotRows = rows.filter((r) => RASTER_BLOCKS.test(r));
+    expect(plotRows.length).toBeGreaterThan(0);
+    const firstPlot = plotRows[0] ?? "";
+    const lastPlot = plotRows[plotRows.length - 1] ?? "";
+    // max (10) sits on the top plot row's gutter, min (2.4) on the bottom plot row's gutter
+    expect(firstPlot).toContain("10");
+    expect(lastPlot).toContain("2.4");
   });
 });
 

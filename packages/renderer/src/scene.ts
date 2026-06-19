@@ -2,12 +2,14 @@ import {
   BoxRenderable,
   bg,
   bold,
+  type CliRenderer,
   dim as dimChunk,
   fg,
   italic,
   type KeyEvent,
   type Renderable,
   type RenderContext,
+  type RendererHandle,
   type StyledText,
   type TextChunk,
   TextRenderable,
@@ -45,6 +47,7 @@ import {
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { RasterChartRenderable, rasterCapable } from "./graphics";
+import { kittySpikeEnabled, tryKittyChart } from "./kitty-spike";
 import { cueLine } from "./prefabs/cue";
 import { flashcardPrefab } from "./prefabs/flashcard";
 import { quizPrefab } from "./prefabs/quiz";
@@ -679,11 +682,33 @@ function renderTable(ctx: RenderContext, node: TableNode): TextRenderable {
 const CHART_HEIGHT = 4; // cells tall → 16 braille dot-rows
 const CHART_WIDTH = 32; // cells wide
 
+// The renderer's native output handle, if `ctx` is the CliRenderer (it is on every live mount). Used
+// only by the caged kitty spike to target opentui's real output stream; an honest `in` narrowing, not
+// an `as unknown` cast, so a RenderContext that is not a CliRenderer yields undefined instead of a
+// bogus handle.
+function rendererHandleOf(ctx: RenderContext): RendererHandle | undefined {
+  return "rendererPtr" in ctx ? (ctx as CliRenderer).rendererPtr : undefined;
+}
+
 function renderChart(ctx: RenderContext, node: ChartNode): Renderable {
-  // Graphics-capable terminal → a real raster image (opentui's supersampled pixel blit, roadmap
-  // Phase 4); every other terminal (and the headless test renderer, whose capabilities default to
-  // null) → the braille chart below, byte-identical. The degradation ladder already lands on braille;
-  // this only adds a richer top rung where the terminal can host it.
+  // Caged real-image spike (ADR-0028), off by default: only when TUITOR_KITTY_IMAGES=1 AND a
+  // kitty/Ghostty terminal AND no multiplexer; otherwise it returns null and we fall through. Dead in
+  // every test and the default app (the env flag is unset). The spike writes to opentui's native
+  // output via the renderer's `rendererPtr`, which lives ONLY on the CliRenderer — never on the
+  // RenderContext this function carries — so we read it off the renderer here and thread it in. The
+  // live mount always passes the CliRenderer as ctx (Shell.mountScene → mountScene → renderChart); if
+  // a context without that handle ever reaches here, the spike declines rather than write to nothing.
+  if (kittySpikeEnabled(ctx.capabilities)) {
+    const handle = rendererHandleOf(ctx);
+    if (handle !== undefined) {
+      const k = tryKittyChart(ctx, node, handle);
+      if (k) return k;
+    }
+  }
+  // Graphics-capable terminal → a real raster image via our own JS rasterizer (sextant 2×3 by default,
+  // TUITOR_BLOCK_RES; roadmap Phase 4); every other terminal (and the headless test renderer, whose
+  // capabilities default to null) → the braille chart below, byte-identical. The degradation ladder
+  // already lands on braille; this only adds a richer top rung where the terminal can host it.
   if (rasterCapable(ctx.capabilities)) return new RasterChartRenderable(ctx, node);
   const chunks = node.kind === "bar" ? chartBarChunks(node) : chartLineChunks(node);
   const head = [
