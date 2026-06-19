@@ -52,6 +52,7 @@ import {
   SyllabusStateParams,
   TrustSourceParams,
   UsageReport,
+  type WorkedExampleStep,
 } from "@tuitor/schemas";
 import { z } from "zod";
 import {
@@ -671,6 +672,41 @@ const ROUTES = {
   propose: route({
     params: z.object({ proposal: ItemProposalSchema, session: z.string() }),
     handle: ({ reg }, p) => {
+      // Defensive artifactRef validation (closes the offline-review dead-stub door). ArtifactRef.props is
+      // a loose z.record on the wire, so a worked-example ref carrying {version:1} (no steps) is accepted
+      // and STORED — and offline review re-mounts that ref, hitting the renderer's instant-"done" stub.
+      // The live MOUNT route already validates a worked-example's props; the PROPOSE seam is the path the
+      // stub actually leaks through, so validate the worked-example ref here too: parse its props against
+      // the SAME WorkedExampleComposedProps the mount route uses, then run the empty-steps precondition —
+      // so a stub is refused at propose, naming the field, and offline review never re-mounts a dead stub.
+      // Scoped to worked-example refs ONLY (the one prefab with a step-walked render that dead-ends on
+      // zero steps): every other prefab/scene ref keeps its loose, forward-compatible record untouched —
+      // the artifactRef has always been loose metadata, and only this shape carries the dead-stub hazard.
+      const ref = p.proposal.artifactRef;
+      const refSchema =
+        ref.artifact === "prefab" && ref.name === "worked-example"
+          ? PREFAB_PROPS_SCHEMAS["worked-example"]
+          : undefined;
+      if (ref.artifact === "prefab" && ref.name === "worked-example" && refSchema) {
+        // The empty case gets the teachable pedagogy Refusal FIRST (mirroring the mount route), ahead of
+        // the schema's raw min(1) message — a steps-less worked-example ref is the dead-stub offline review
+        // re-mounts, so name the rule, not the Zod error. A present-but-malformed steps array still falls
+        // through to the schema's field-level message below.
+        const rawSteps = (ref.props as { steps?: unknown }).steps;
+        if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+          const we = reg.mayMountWorkedExample(
+            (Array.isArray(rawSteps) ? rawSteps : []) as WorkedExampleStep[],
+          );
+          if (!we.ok) return we;
+        }
+        const refParsed = refSchema.safeParse(ref.props);
+        if (!refParsed.success) {
+          return refuseResult(
+            "propose",
+            `artifactRef prefab "worked-example" props invalid: ${refParsed.error.message} — offline review re-mounts this ref, so fix the named field(s) so it never re-mounts a broken or empty stub`,
+          );
+        }
+      }
       // Struggle-seeded misconception refs must reference the Track's controlled vocabulary
       // (plans/11 §5) — an existing tag, or one minted via mintMisconception. A free-form string
       // is refused with the mint alternative, so the vocabulary never fragments (the same posture
@@ -1419,6 +1455,22 @@ const ROUTES = {
             "mount",
             `unknown prefab "${artifact.name}" — known prefabs: ${Object.keys(PREFAB_PROPS_SCHEMAS).join(", ")}`,
           );
+        }
+        // Empty-worked-example precondition (live-dogfood BUG 3) — the pedagogy rule OWNS the empty case,
+        // not the schema's incidental min(1) message. Run it BEFORE the schema parse so a steps-less
+        // worked-example gets the teachable Registrar Refusal ("pedagogically void… author at least one
+        // step") instead of a raw Zod "Too small" string the agent cannot act on, sited with the other
+        // mount preconditions (mayMountInteractive / mayMountTeachingScene below). Read `steps`
+        // defensively from the unvalidated record: only the fully-empty/missing-array case is pre-empted
+        // here; a present-but-malformed steps array still falls through to the schema's field-level message.
+        if (artifact.name === "worked-example") {
+          const rawSteps = (artifact.props as { steps?: unknown }).steps;
+          if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+            const we = reg.mayMountWorkedExample(
+              (Array.isArray(rawSteps) ? rawSteps : []) as WorkedExampleStep[],
+            );
+            if (!we.ok) return we;
+          }
         }
         const parsed = schema.safeParse(artifact.props);
         if (!parsed.success) {

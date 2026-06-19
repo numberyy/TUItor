@@ -19,6 +19,7 @@ import {
   type SyllabusState,
   type SyllabusStateEntry,
   type SyllabusStatus,
+  type WorkedExampleStep,
 } from "@tuitor/schemas";
 import {
   curveRetrievability,
@@ -1194,6 +1195,28 @@ export class Registrar {
         );
       }
       if (step.gate) gateSeen = true;
+    }
+    return ok(true);
+  }
+
+  // A worked-example with NO steps is pedagogically void: the renderer walks an ordered step sequence, so
+  // zero steps renders as an instant terminal stub (nothing studied, an immediate "done"). The owning rule
+  // lives here as a precondition — not an incidental Zod message — so the refusal is a first-class,
+  // teachable Refusal the agent can act on (the mayMountTeachingScene/mayMountInteractive posture). Pure
+  // structural check (no DB): a property of the authored prefab, like the watched-reveal check above. A
+  // healthy worked-example (≥1 step) is untouched.
+  mayMountWorkedExample(steps: WorkedExampleStep[]): Result<true> {
+    if (steps.length === 0) {
+      return refuse(
+        "mount",
+        "a worked-example with no steps is pedagogically void — it renders as an instant 'done' stub with nothing to study; author at least one step (an orient/anchor step, then the predicted steps)",
+        [
+          {
+            method: "mount",
+            description: "add steps[] (≥1): an anchor step, then predict-gated steps",
+          },
+        ],
+      );
     }
     return ok(true);
   }
