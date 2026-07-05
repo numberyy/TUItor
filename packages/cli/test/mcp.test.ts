@@ -459,20 +459,16 @@ describe("MCP server build", () => {
     }
   }
 
-  test("the surface has graduated: every tool description carries the STABLE marker, none EXPERIMENTAL", () => {
+  test("the v1 surface has graduated: every v1 tool description carries the STABLE marker, none EXPERIMENTAL", () => {
     const tools = registeredTools();
-    const names = Object.keys(tools);
-    expect(names).toEqual(
-      expect.arrayContaining([
-        "get_due_reviews",
-        "get_learner_profile",
-        "record_outcome",
-        "create_review_item",
-      ]),
-    );
-    for (const name of names) {
+    // The four v1 tools are the graduated frozen surface. A LATER-appended tool (surface v2's
+    // experimental create_lesson_handoff) legitimately carries the EXPERIMENTAL marker until it earns
+    // graduation on usage evidence (STABILITY.md) — the graduation claim here is about the v1 four.
+    const v1 = ["get_due_reviews", "get_learner_profile", "record_outcome", "create_review_item"];
+    expect(Object.keys(tools)).toEqual(expect.arrayContaining(v1));
+    for (const name of v1) {
       const desc = tools[name]?.description ?? "";
-      // STABLE (MCP surface v1). — the graduated, frozen marker; the experimental wording is gone.
+      // STABLE (MCP surface vN). — the graduated, frozen marker; the experimental wording is gone.
       expect(desc).toContain(`STABLE (MCP surface v${MCP_SURFACE_VERSION})`);
       expect(desc).not.toContain("EXPERIMENTAL");
     }

@@ -15,15 +15,16 @@ import { z } from "zod";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 
 // The learner-model MCP server (v0.2; roadmap 02 D-8, prerequisites "MCP-lite transport"). The first
-// PUBLIC protocol surface: a stdio MCP server exposing four tools — get_due_reviews,
+// PUBLIC protocol surface: a stdio MCP server exposing four v1 tools — get_due_reviews,
 // get_learner_profile, record_outcome, create_review_item — each a thin 1:1 proxy over the daemon
-// socket as the `mcp` caller. STABLE as of v1.0 (the surface freeze, roadmap 06): the tool names,
-// their input shapes, and their output JSON are frozen under the additive-evolution guarantee
-// (docs/STABILITY.md) — new tools/fields APPEND, nothing is repurposed, and removal of any frozen
-// surface requires a published deprecation cycle. Nobody bypasses the Registrar: a write is an
-// ordinary attempt Signal through the `record` route, and the tool boundary refuses anything an
-// external agent must not submit (a judged GradeReport). Zero-token by construction — it never wakes
-// the tutor or the judge, it only reads and records.
+// socket as the `mcp` caller, plus the surface-v2 EXPERIMENTAL create_lesson_handoff (the flagship
+// "teach me what you just did" handoff, plans/04 §7). The v1 four are STABLE as of v1.0 (the surface
+// freeze, roadmap 06): the tool names, their input shapes, and their output JSON are frozen under the
+// additive-evolution guarantee (docs/STABILITY.md) — new tools/fields APPEND, nothing is repurposed,
+// and removal of any frozen surface requires a published deprecation cycle. Nobody bypasses the
+// Registrar: a write is an ordinary attempt Signal through the `record` route, and the tool boundary
+// refuses anything an external agent must not submit (a judged GradeReport). Zero-token by
+// construction — it never wakes the tutor or the judge, it only reads and records.
 //
 // Auth/transport: stdio (the host MCP client spawns `tuitor mcp` and speaks JSON-RPC over its
 // stdin/stdout). The daemon is auto-spawned like every other CLI path (connectOrSpawn). The MCP
@@ -34,8 +35,9 @@ import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 // learner-model MCP surface's OWN version, separate from the CLI package version and the wire
 // PROTOCOL_VERSION: it bumps when a tool is added, a field is added, or a deprecation cycle
 // completes — never silently, and every bump lands in CHANGELOG.md under the MCP heading. v1 is the
-// frozen surface graduated at TUItor v1.0.
-export const MCP_SURFACE_VERSION = 1;
+// frozen surface graduated at TUItor v1.0; v2 appends the experimental create_lesson_handoff (the
+// changelog's "### MCP surface v2" entry).
+export const MCP_SURFACE_VERSION = 2;
 
 // One tool's stability declaration on the frozen surface (roadmap 06 surface freeze). `tier` is the
 // stability tier the host client can trust (`stable` since v1.0); `since` is the surface version the
@@ -43,7 +45,10 @@ export const MCP_SURFACE_VERSION = 1;
 // deprecation marker — a tool is NEVER removed silently, it is first marked here, surfaced in its
 // description, and removed only after the stated cycle (docs/STABILITY.md). The marker is data, so a
 // host client (and the changelog) reads the deprecation uniformly. A field-level deprecation works
-// the same way: the marker lives in the field's description, additive to the input schema.
+// the same way: the marker lives in the field's description, additive to the input schema. A NEW tool
+// starts `experimental` (STABILITY.md: a surface graduates experimental → stable only on usage
+// evidence, never on ambition) — it may change or vanish without a deprecation cycle, and its
+// description says so at the boundary.
 type ToolStability = { tier: StabilityTier; since: number; deprecated?: Deprecated };
 
 // Render a tool's stability declaration into a one-line prefix the host client sees on the
@@ -58,30 +63,52 @@ function stabilityPrefix(s: ToolStability): string {
     const why = s.deprecated.reason ? `: ${s.deprecated.reason}` : ".";
     return `DEPRECATED (since ${s.deprecated.since}, removed after ${s.deprecated.removeAfter}${use})${why}`;
   }
+  // An experimental tool warns at the boundary (STABILITY.md's experimental tier): the host client
+  // should not build a frozen dependency on it — it may change without a deprecation cycle.
+  if (s.tier === "experimental") {
+    return `EXPERIMENTAL (MCP surface v${MCP_SURFACE_VERSION}; may change without a deprecation cycle).`;
+  }
   return `${s.tier.toUpperCase()} (MCP surface v${MCP_SURFACE_VERSION}).`;
 }
 
 // The Dispatch seam the tool handlers run over — send a method + params, get a response. The socket
 // client satisfies it in production; a recording stub satisfies it in tests, so the handlers are
-// testable against a real daemon socket without ever constructing the MCP transport.
+// testable against a real daemon socket without ever constructing the MCP transport. `session`, when
+// given, names the session this call runs AS (params injection + envelope context): the review tools
+// omit it and ride the server run's shared review session, but create_lesson_handoff authors into its
+// OWN per-handoff session on the handoff Track — and ratify reads its session from the envelope
+// context, so without the override a bootstrapped review session would silently claim the handoff's
+// ratifications. Additive and optional, so every existing 3-arg caller still satisfies the seam.
 export interface McpCaller {
-  send(method: string, params: Record<string, unknown>, nowMs: number): Promise<DispatchResponse>;
+  send(
+    method: string,
+    params: Record<string, unknown>,
+    nowMs: number,
+    session?: string,
+  ): Promise<DispatchResponse>;
 }
 
 // The frozen MCP surface: one ToolStability declaration per tool (the versioned changelog contract,
-// docs/STABILITY.md). All four tools are STABLE since surface v1 (the v1.0 freeze). To deprecate a
+// docs/STABILITY.md). The four v1 tools are STABLE since surface v1 (the v1.0 freeze). To deprecate a
 // tool additively, set its `deprecated` marker here — `stabilityPrefix` then surfaces it at the tool
 // boundary, and the tool keeps working through the stated removal cycle. A NEW tool appends a row
-// with `since: 2` (and bumps MCP_SURFACE_VERSION) — never repurposing an existing one. Exported so
-// the surface contract is testable (the graduated-surface + deprecation-round-trip tests read it).
+// with `since: 2` (and bumps MCP_SURFACE_VERSION) — never repurposing an existing one; it starts
+// `experimental` per STABILITY.md and graduates only on usage evidence (create_lesson_handoff is
+// exactly such an append). Exported so the surface contract is testable (the graduated-surface +
+// deprecation-round-trip tests read it).
 export const MCP_SURFACE: Record<
-  "get_due_reviews" | "get_learner_profile" | "record_outcome" | "create_review_item",
+  | "get_due_reviews"
+  | "get_learner_profile"
+  | "record_outcome"
+  | "create_review_item"
+  | "create_lesson_handoff",
   ToolStability
 > = {
   get_due_reviews: { tier: "stable", since: 1 },
   get_learner_profile: { tier: "stable", since: 1 },
   record_outcome: { tier: "stable", since: 1 },
   create_review_item: { tier: "stable", since: 1 },
+  create_lesson_handoff: { tier: "experimental", since: 2 },
 };
 
 // The MCP server's own review session (the external agent's review sitting maps to one server run).
@@ -341,7 +368,191 @@ export async function createReviewItem(
   return textResult({ item: itemId, concept: conceptId, scheduled: true });
 }
 
-// Build the MCP server with the three tools registered over `caller`. `clock` supplies nowMs (a wall
+// What create_lesson_handoff accepts (MCP surface v2, EXPERIMENTAL): the flagship "teach me what you
+// just did" payload (plans/04 §7, roadmap/04 v0.4 exit #2). `title` is the CLEAN human topic that
+// names the Track on the learner's dashboard — a short noun phrase ("The auth-flow refactor"), never
+// raw prompt text (the live-dogfood track-hygiene finding: 18 tracks titled by shouted prompts).
+// `summary` is what the coding agent did, journaled as the handoff's restriction cause (provenance of
+// where these cards came from). `items` is the handful of flashcards the lesson seed mints — capped at
+// 20 because a handoff is a seed, not a dump (a foreign agent must not flood the review queue; the cap
+// can widen later, which is additive). `source` names the handing-off agent (e.g. "claude-code").
+const HandoffItemInput = z.object({
+  front: z.string().min(1),
+  back: z.string().min(1),
+  concept: z.string().min(1).optional(),
+});
+const CreateLessonHandoffInput = {
+  title: z.string().min(1),
+  summary: z.string().min(1),
+  items: z.array(HandoffItemInput).min(1).max(20),
+  source: z.string().min(1).optional(),
+};
+
+// create_lesson_handoff: a coding agent finished a change and hands TUItor "teach the human what I
+// just did" — the summary + a handful of {front, back, concept?} cards become a review-ready lesson
+// seed: one Track (created-or-reopened by clean title, so re-handoffs on the same topic land in the
+// same Track, never a near-duplicate) holding real scheduled Items. The learner's next `tuitor` visit
+// shows the Track on the dashboard naturally — no dashboard code knows this tool exists.
+//
+// Every Item walks the SAME authoring path createReviewItem walks (upsertConcept → propose → ratify →
+// schedule, all through Dispatch as the `mcp` caller — nobody bypasses the Registrar), inside a fresh
+// per-handoff session on the handoff Track itself. That session is restricted FIRST (the same
+// restrictSession seam, origin "ingestion"): the title/summary/cards are foreign-agent text — exactly
+// the ADR-0016/0023/0027 carrier createReviewItem's RESTRICTION note walks through — so the Track's
+// Concepts and Items are all born untrusted and re-restrict whoever loads them later. Do not reorder
+// the restrict below the authoring loop.
+//
+// Item ids are content-addressed within the Track (same collision reasoning as createReviewItem's
+// itemId): re-sending the same handoff re-creates nothing (itemsExisting counts the skips), while a
+// changed card gets its own id. A mid-loop refusal fails LOUD with the per-item position — the Items
+// already minted are real and stay (each was fully proposed→ratified→scheduled), and the error names
+// how far the handoff got so the caller can fix the payload and re-send idempotently.
+export async function createLessonHandoff(
+  caller: McpCaller,
+  input: {
+    title: string;
+    summary: string;
+    items: { front: string; back: string; concept?: string }[];
+    source?: string;
+  },
+  nowMs: number,
+): Promise<ToolResult> {
+  // Normalize the title into the clean dashboard topic: trim + collapse runs of whitespace. min(1)
+  // admits all-whitespace, so a blank-after-trim title is refused here, not stored as an empty Track.
+  const title = input.title.trim().replace(/\s+/g, " ");
+  if (!title) {
+    return errorResult(
+      "create_lesson_handoff needs a non-blank `title` — it names the Track on the learner's dashboard.",
+    );
+  }
+  const track = `track:handoff:${slug(title)}`;
+  // Per-handoff session + activity ids, minted like runMcp's review bootstrap (`mcp:${now}`): the
+  // slug keys concurrent different-title handoffs apart; nowMs keys repeat handoffs apart.
+  const session = `mcp-handoff:${slug(title)}:${nowMs}`;
+  const activity = `mcp-handoff-act:${slug(title)}:${nowMs}`;
+
+  // Create-or-reopen the Track by its clean title and open this handoff's own session on it (the same
+  // learnTrack create-or-reopen `tuitor learn` uses — a re-handoff resumes the Track, it never forks a
+  // duplicate). The session override threads this session into the envelope context on EVERY call
+  // below, so ratify (which reads session from context) anchors to the handoff, not the shared review
+  // session a prior record_outcome may have bootstrapped.
+  const trackRes = unwrap(
+    await caller.send("learnTrack", { track, topic: title, session }, nowMs, session),
+  );
+  if (!trackRes.ok) return errorResult(trackRes.message);
+  const actRes = unwrap(
+    await caller.send("openActivity", { id: activity, session, kind: "review" }, nowMs, session),
+  );
+  if (!actRes.ok) return errorResult(actRes.message);
+
+  // Foreign-agent text just crossed in — restrict before authoring anything (see the header note).
+  // The journaled cause carries the handoff's provenance: who handed it off and what they said they
+  // did (summary clipped so the Journal row stays a row, not a document).
+  const summaryClip =
+    input.summary.length > 240 ? `${input.summary.slice(0, 240)}…` : input.summary;
+  const restrictRes = unwrap(
+    await caller.send(
+      "restrictSession",
+      {
+        session,
+        cause: {
+          origin: "ingestion",
+          detail: `mcp create_lesson_handoff${input.source ? ` (${input.source})` : ""}: ${title} — ${summaryClip}`,
+        },
+      },
+      nowMs,
+      session,
+    ),
+  );
+  if (!restrictRes.ok) return errorResult(restrictRes.message);
+
+  let itemsCreated = 0;
+  let itemsExisting = 0;
+  for (const [i, card] of input.items.entries()) {
+    // A card with no concept label belongs to the handoff's headline topic. Concept ids are scoped
+    // under the Track slug so a handoff's "error handling" never collides with (and re-labels) another
+    // Track's Concept of the same name — upsertConcept is a real upsert, so shared ids would migrate.
+    const conceptLabel = (card.concept ?? title).trim().replace(/\s+/g, " ") || title;
+    const conceptId = `handoff-concept:${slug(title)}:${slug(conceptLabel)}`;
+    // NUL separators, not spaces (same reason as createReviewItem's id hash): with plain spaces two
+    // DIFFERENT cards can collide across field boundaries ({front:"closure",back:"captures env"} vs
+    // {front:"closure captures",back:"env"}) and the second would be silently skipped as "existing".
+    const itemId = `handoff-item:${createHash("sha256")
+      .update([track, conceptLabel, card.front, card.back].join("\0"))
+      .digest("hex")
+      .slice(0, 16)}`;
+    const fail = (message: string): ToolResult =>
+      errorResult(
+        `create_lesson_handoff failed at item ${i + 1}/${input.items.length} ` +
+          `(${itemsCreated} created so far, all real and scheduled): ${message}`,
+      );
+
+    // Idempotent re-send: this exact card is already SCHEDULED — skip, never re-propose (propose
+    // would refuse the duplicate id). Mirrors createReviewItem's alreadyExisted check. A card at an
+    // EARLIER status is a half-authored remnant of a failed prior send (propose landed, ratify or
+    // schedule did not) — skipping it would strand it out of the queue forever, so resume the
+    // remaining steps for it instead (review finding: skip-at-any-status silently lost such cards).
+    const existing = unwrap(await caller.send("itemState", { item: itemId }, nowMs, session));
+    const existingStatus =
+      existing.ok && existing.value !== null
+        ? (existing.value as { status: "proposed" | "ratified" | "scheduled" }).status
+        : undefined;
+    if (existingStatus === "scheduled") {
+      itemsExisting++;
+      continue;
+    }
+
+    // A card seen for the first time gets the full chain; a half-authored one resumes past what
+    // already landed (its Concept upsert rode with the original propose).
+    if (existingStatus === undefined) {
+      const conceptRes = unwrap(
+        await caller.send(
+          "upsertConcept",
+          { id: conceptId, label: conceptLabel, track, prereqs: [], session },
+          nowMs,
+          session,
+        ),
+      );
+      if (!conceptRes.ok) return fail(conceptRes.message);
+
+      const proposeRes = unwrap(
+        await caller.send(
+          "propose",
+          {
+            proposal: {
+              id: itemId,
+              graderType: "self_asserted",
+              prompt: card.front,
+              body: { format: "flashcard", back: card.back },
+              hints: buildHintLadder(conceptLabel, card.back),
+              artifactRef: { artifact: "prefab", name: "flashcard", props: {} },
+              conceptLinks: [conceptId],
+              activityId: activity,
+            },
+            session,
+          },
+          nowMs,
+          session,
+        ),
+      );
+      if (!proposeRes.ok) return fail(proposeRes.message);
+    }
+
+    if (existingStatus === undefined || existingStatus === "proposed") {
+      const ratifyRes = unwrap(
+        await caller.send("ratify", { item: itemId, verdict: "kept" }, nowMs, session),
+      );
+      if (!ratifyRes.ok) return fail(ratifyRes.message);
+    }
+    const scheduleRes = unwrap(await caller.send("schedule", { item: itemId }, nowMs, session));
+    if (!scheduleRes.ok) return fail(scheduleRes.message);
+    itemsCreated++;
+  }
+
+  return textResult({ track, title, itemsCreated, itemsExisting });
+}
+
+// Build the MCP server with the surface's tools registered over `caller`. `clock` supplies nowMs (a wall
 // clock in production — the MCP server is a client, the daemon journals against its own injected
 // clock). `ensureSession` lazily bootstraps the review session+activity on the first write. Pure
 // wiring, no transport — the caller connects the returned server to a transport (stdio in
@@ -403,17 +614,34 @@ export function buildMcpServer(
     },
     async (input) => createReviewItem(caller, ensureSession, input, clock()),
   );
+  server.registerTool(
+    "create_lesson_handoff",
+    {
+      description:
+        `${stabilityPrefix(MCP_SURFACE.create_lesson_handoff)} The flagship handoff: you (a coding ` +
+        "agent) just finished a change — hand the human a review-ready lesson seed on it. Give a " +
+        "clean `title` (a short human topic naming the Track on the learner's dashboard — never raw " +
+        "prompt text), a `summary` of what you did, and `items`: a handful (max 20) of {front, back, " +
+        "concept?} flashcards. Creates-or-reopens one Track and authors every Item through the same " +
+        "propose → ratify → schedule path the tutor uses; the learner's next `tuitor` visit offers " +
+        "the lesson. Idempotent per card (re-sends skip, counted in `itemsExisting`). Returns " +
+        "{ track, title, itemsCreated, itemsExisting }. Zero tokens.",
+      inputSchema: CreateLessonHandoffInput,
+    },
+    async (input) => createLessonHandoff(caller, input, clock()),
+  );
   return server;
 }
 
 // Wrap a live socket Conn as an McpCaller. The MCP server is the renderer-role learner side over the
 // `mcp` caller; it injects the review session into the context+params of writes (reads carry no
-// session). callId is counter-backed so journal partitioning is stable per server run.
+// session), unless the handler named its own session for the call (the handoff's per-call override —
+// see McpCaller). callId is counter-backed so journal partitioning is stable per server run.
 function socketMcpCaller(conn: Conn, sessionRef: () => string | undefined): McpCaller {
   let n = 0;
   return {
-    send(method, params, nowMs) {
-      const session = sessionRef();
+    send(method, params, nowMs, sessionOverride) {
+      const session = sessionOverride ?? sessionRef();
       const withSession = session && "session" in params ? { ...params, session } : params;
       return call(conn, {
         protocolVersion: PROTOCOL_VERSION,
