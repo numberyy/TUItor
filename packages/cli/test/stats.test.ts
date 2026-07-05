@@ -23,12 +23,25 @@ function metrics(over: Partial<OffloadingMetrics>): OffloadingMetrics {
 }
 
 describe("formatStats", () => {
-  test("below the floor: rates print 'not enough data yet' with the honest count", () => {
+  test("below the floor: ONE honest block — what is known, what unlocks, which commands", () => {
     const out = formatStats(metrics({ attempts: 2 }));
     expect(out).toContain("offloading health (all tracks, 2 attempts)");
-    expect(out).toContain(`not enough data yet (2/${METRICS_MIN_ATTEMPTS} attempts)`);
-    // No fabricated percentage when undefined.
+    // What IS known, and what unlocks the numbers.
+    expect(out).toContain("2 graded attempts recorded so far — 3 more unlock the rates");
+    // Which metrics are waiting, and which commands produce graded attempts.
+    expect(out).toContain("immediate-reveal rate, mean hint depth, unassisted-success ratio");
+    expect(out).toContain("`tuitor learn`");
+    expect(out).toContain("`tuitor review`");
+    // No fabricated percentage when undefined, and no per-metric apology wall.
     expect(out).not.toContain("%");
+    expect(out).not.toContain("not enough data yet");
+  });
+
+  test("below the floor: singular grammar at 1 recorded / 1 remaining", () => {
+    expect(formatStats(metrics({ attempts: 1 }))).toContain("1 graded attempt recorded so far");
+    expect(formatStats(metrics({ attempts: METRICS_MIN_ATTEMPTS - 1 }))).toContain(
+      "1 more unlock the rates",
+    );
   });
 
   test("at/above the floor: rates print as percentages and a hint-depth number", () => {
@@ -43,6 +56,9 @@ describe("formatStats", () => {
     expect(out).toContain("immediate-reveal rate: 25.0%");
     expect(out).toContain("unassisted-success ratio: 60.0%");
     expect(out).toContain("mean hint depth: 1.50");
+    // The per-metric layout stays clean of the sparse-state copy.
+    expect(out).not.toContain("unlock the rates");
+    expect(out).not.toContain("tuitor learn");
   });
 
   test("a track scope names the track", () => {
@@ -115,11 +131,32 @@ describe("formatStats — learning-outcome trend", () => {
     expect(out).toContain("unassisted-success trend: 25.0% → 75.0% (+50.0%)");
   });
 
-  test("below the floor the trend reads 'not enough data yet' with the honest count", () => {
-    const out = formatStats(metrics({ attempts: 3 }), trend({ taughtItems: 1, attempts: 3 }));
+  test("below the trend floor (with sufficient offloading data) the trend line stays honest", () => {
+    // Offloading above the floor, trend below it: the standalone apology still prints here,
+    // because the sparse block (which would explain the floor) is absent.
+    const out = formatStats(
+      metrics({
+        attempts: 8,
+        immediateRevealRate: 0.2,
+        meanHintDepth: 1,
+        unassistedSuccessRatio: 0.5,
+      }),
+      trend({ taughtItems: 1, attempts: 3 }),
+    );
     expect(out).toContain(
       `unassisted-success trend: not enough data yet (3/${METRICS_MIN_ATTEMPTS} attempts)`,
     );
+  });
+
+  test("sparse offloading data folds the trend apology into the one sparse block", () => {
+    const out = formatStats(
+      metrics({ attempts: 2 }),
+      trend({ taughtItems: 3, retention: 0.9, attempts: 2 }),
+    );
+    // Retention is real data and still prints; the duplicate attempt-floor apology does not.
+    expect(out).toContain("retention of taught items: 90.0%");
+    expect(out).toContain("2 graded attempts recorded so far");
+    expect(out).not.toContain("not enough data yet");
   });
 
   test("a regression (negative delta) prints without a + sign and no judgement copy", () => {

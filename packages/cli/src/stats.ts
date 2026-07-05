@@ -7,9 +7,10 @@ import {
 
 // `tuitor stats` output (v0.2; roadmap 02 §5, doc 8/D-9). Pure formatter — the CLI reads the
 // metrics over Dispatch and hands them here. Plain numbers, NO judgement copy: the dashboard
-// reports, it does not scold. Below the attempt floor the rates are undefined, so they print "not
-// enough data yet (n/m attempts)" rather than a misleading rate off a thin sample (a 1/1
-// immediate-reveal rate would read as 100% offloading — noise, not signal).
+// reports, it does not scold. Below the attempt floor the rates are undefined — a 1/1
+// immediate-reveal rate would read as 100% offloading, noise, not signal — so instead of a
+// misleading rate the sparse state prints ONE honest block (see sparseLines), not the same
+// per-metric apology repeated down the screen.
 
 // One rate line: the number to 2dp as a percent, or the honest "not enough data" when undefined.
 function rateLine(
@@ -25,10 +26,33 @@ function rateLine(
   return `  ${label}: ${shown}`;
 }
 
+// Below the attempt floor every rate is undefined at once, so the sparse state is ONE block, not
+// the same "not enough data" line per metric: what IS known (the recorded count), what unlocks the
+// numbers (the remaining graded attempts), and which commands produce them. Warm and honest, still
+// no judgement copy.
+function sparseLines(attempts: number): string[] {
+  const remaining = METRICS_MIN_ATTEMPTS - attempts;
+  const recorded = attempts === 1 ? "1 graded attempt" : `${attempts} graded attempts`;
+  const more = remaining === 1 ? "1 more" : `${remaining} more`;
+  return [
+    `  ${recorded} recorded so far — ${more} unlock the rates`,
+    "  (immediate-reveal rate, mean hint depth, unassisted-success ratio)",
+    "  graded attempts come from lesson quizzes (`tuitor learn`) and due cards (`tuitor review`)",
+  ];
+}
+
 export function formatStats(m: OffloadingMetrics, trend?: RetentionTrend): string {
   const scope = m.track ? `track ${m.track}` : "all tracks";
+  const header = `offloading health (${scope}, ${m.attempts} attempts)`;
+  if (m.attempts < METRICS_MIN_ATTEMPTS) {
+    // The sparse block already explains the floor once; suppress the trend's duplicate apology
+    // (retention still prints — it is gated on taught Items, not attempts).
+    const lines = [header, ...sparseLines(m.attempts)];
+    if (trend) lines.push("", ...trendLines(trend, { floorExplained: true }));
+    return lines.join("\n");
+  }
   const lines = [
-    `offloading health (${scope}, ${m.attempts} attempts)`,
+    header,
     rateLine("immediate-reveal rate", m.immediateRevealRate, m.attempts),
     rateLine("mean hint depth", m.meanHintDepth, m.attempts, "n"),
     rateLine("unassisted-success ratio", m.unassistedSuccessRatio, m.attempts),
@@ -46,7 +70,9 @@ export function formatStats(m: OffloadingMetrics, trend?: RetentionTrend): strin
 //   - the unassisted-success trend: the EARLY vs RECENT halves of your attempt history, and the
 //     delta — a rising number means you are getting it right on your own MORE often over time.
 // The delta is signed (a leading + on a gain) so improvement reads at a glance; no judgement copy.
-function trendLines(t: RetentionTrend): string[] {
+// `floorExplained` means the sparse offloading block above already explained the attempt floor, so
+// a below-floor trend omits its own duplicate "not enough data" line.
+function trendLines(t: RetentionTrend, opts?: { floorExplained: boolean }): string[] {
   const scope = t.track ? `track ${t.track}` : "all tracks";
   const lines = [`learning outcome (${scope}, ${t.taughtItems} taught items)`];
   // Retention is gated on taught-and-reviewed Items, not the attempt floor: a single taught Item
@@ -57,9 +83,11 @@ function trendLines(t: RetentionTrend): string[] {
       : `  retention of taught items: ${(t.retention * 100).toFixed(1)}%`,
   );
   if (t.unassistedSuccessDelta === undefined) {
-    lines.push(
-      `  unassisted-success trend: not enough data yet (${t.attempts}/${METRICS_MIN_ATTEMPTS} attempts)`,
-    );
+    if (!opts?.floorExplained) {
+      lines.push(
+        `  unassisted-success trend: not enough data yet (${t.attempts}/${METRICS_MIN_ATTEMPTS} attempts)`,
+      );
+    }
   } else {
     const early = ((t.earlyUnassisted ?? 0) * 100).toFixed(1);
     const recent = ((t.recentUnassisted ?? 0) * 100).toFixed(1);

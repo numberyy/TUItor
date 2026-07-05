@@ -6,6 +6,7 @@ import { createTestRenderer } from "@opentui/core/testing";
 import { type DaemonRunHandle, runDaemon } from "@tuitor/daemon";
 import { PROTOCOL_VERSION } from "@tuitor/schemas";
 import { type Conn, call, connectOrSpawn, disconnect } from "../src/client";
+import { runReview } from "../src/index";
 import { reviewActivity, startReviewSession } from "../src/review";
 
 // `tuitor review` end-to-end over the REAL socket with NO agent and NO model (P1-2; doc 6 §8). This is
@@ -185,3 +186,55 @@ test("tuitor review drives a due-queue end-to-end: two due quizzes render, both 
 test("reviewActivity names a stable session-scoped activity", () => {
   expect(reviewActivity("review:1")).toBe("review:1:review");
 });
+
+// The empty-queue pre-flight (live dogfood): `tuitor review` with nothing due used to boot the FULL
+// alternate-screen renderer, tear it down, and only then print "…your review queue is empty (empty)."
+// — a jarring flash plus a doubled "(empty)" (the ticket's source printed verbatim). Now runReview
+// pre-flights dueReviews over the socket BEFORE any renderer exists: the injected makeRenderer here is
+// POISONED, so this test proves the empty path never touches the terminal, and the printed line is the
+// single clean sentence.
+test("tuitor review with an empty queue prints one clean line and never boots the renderer", async () => {
+  const conn = await connectOrSpawn(env);
+  // A learner with a Track but NOTHING scheduled — the exact live state. The Track must exist so the
+  // most-recent-track resolution passes and the pre-flight (not the nothing-learned line) is what fires.
+  await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "seed-empty-track",
+    caller: "renderer",
+    method: "openTrack",
+    params: { id: TRACK, topic: "Review", session: "empty-sess" },
+    context: { nowMs: 1000, session: "empty-sess" },
+  });
+  disconnect(conn);
+
+  const printed: string[] = [];
+  const errs: string[] = [];
+  const origOut = process.stdout.write.bind(process.stdout);
+  const origErr = process.stderr.write.bind(process.stderr);
+  (process.stdout.write as unknown) = (s: string | Uint8Array) => {
+    printed.push(String(s));
+    return true;
+  };
+  (process.stderr.write as unknown) = (s: string | Uint8Array) => {
+    errs.push(String(s));
+    return true;
+  };
+  try {
+    await runReview(env, {
+      // If the empty-queue path ever reaches the renderer again, this throws and runReview surfaces it
+      // on stderr — asserted empty below (never a silent pass).
+      makeRenderer: async () => {
+        throw new Error("empty queue must not boot the alternate-screen renderer");
+      },
+      record: false,
+    });
+  } finally {
+    process.stdout.write = origOut;
+    process.stderr.write = origErr;
+  }
+  const out = printed.join("");
+  expect(out).toContain("Nothing due right now — your review queue is empty.");
+  // The doubled-source wart: the old message rendered the ticket's "empty" source as "(empty)".
+  expect(out).not.toContain("(empty)");
+  expect(errs.join("")).toBe("");
+}, 15_000);

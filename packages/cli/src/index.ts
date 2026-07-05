@@ -5,6 +5,7 @@ import {
   type ConceptGraphView,
   type ConceptView,
   type DashOverview,
+  type DashTrack,
   runConceptMap,
   runDashboard,
 } from "@tuitor/renderer";
@@ -25,12 +26,22 @@ import { runBless } from "./bless";
 import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 import { runDoctor } from "./doctor";
 import { buildAnkiRows, toAnkiTsv, toJsonl } from "./export";
-import { type Caller, describeResume, type FlowDeps, learn, resume, slugTrack } from "./flow";
+import {
+  askClosingLine,
+  type Caller,
+  describeResume,
+  type FlowDeps,
+  learn,
+  resume,
+  settleAsk,
+  slugTrack,
+  titleTrack,
+} from "./flow";
 import { buildLearnPlan } from "./ingestion";
 import { runExtensions, runInstall } from "./install";
 import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
-import { startReviewSession } from "./review";
+import { type ReviewDeps, startReviewSession } from "./review";
 import { formatLibrary, formatStats } from "./stats";
 import { runStop } from "./stop";
 import { type AskTrust, applyIngestTrust, runTrust } from "./trust";
@@ -131,6 +142,11 @@ async function runLiveSession(
   seed: { display: string; agentSeed: string } | undefined,
   env: Record<string, string | undefined>,
   deps: LiveDeps = {},
+  // An optional honest one-liner shown in the opening frame before the seed echo — today the
+  // near-duplicate steering notice ("matches your existing track … resuming it"), so a steered learn
+  // never silently lands the learner somewhere they didn't ask for. A transient transcript line
+  // (Shell.showNotice), never Canvas state, so a re-attach does not replay it.
+  notice?: string,
 ): Promise<void> {
   // Pre-flight before spawning the agent and opening the alt-screen (v0.5 first-run robustness): if
   // the tutor provider does not resolve, fail loud with the actionable setup message and exit — a
@@ -149,6 +165,7 @@ async function runLiveSession(
     context: { nowMs: (deps.clock ?? Date.now)(), session },
   });
   const live = await startLiveSession(conn, session, deps);
+  if (notice !== undefined) live.shell.showNotice(notice, "info");
   if (seed !== undefined) {
     // Echo the learner's literal words into the transcript (not the agent instruction); it is emitted
     // straight over the socket (not through the footer), so without this the very first turn is one-sided.
@@ -185,7 +202,13 @@ export async function runLearn(
   const caller = socketCaller(conn, session);
   // Override sessionId so the Caller's session matches the one learn opens (one sitting, one id).
   // Posture "teach" (G1): the full curriculum — stamped on the opening Digest so the agent plans.
-  await learn(caller, plan.label, { ...deps, sessionId: () => session }, undefined, "teach");
+  const opened = await learn(
+    caller,
+    plan.label,
+    { ...deps, sessionId: () => session },
+    undefined,
+    "teach",
+  );
   if (plan.ingested && plan.path) {
     // The entry-trust decision (ADR-0027 slice 3). Default is RESTRICTED — but the learner can vouch
     // for the source: `--trust`, a remembered always-trust (persisted per-path, honored here), or the
@@ -202,11 +225,24 @@ export async function runLearn(
   }
   // Seed the agent so a fresh lesson opens on the topic (or the inlined material) — the simpler
   // honest path of design §4: an initial learner_message, immediate-wake. The material rides the
-  // conversation, not the frozen prefix, so the cache prefix is untouched.
-  await runLiveSession(conn, session, { display: plan.display, agentSeed: plan.agentSeed }, env, {
-    mode: screenModeFromEnv(env),
-  });
+  // conversation, not the frozen prefix, so the cache prefix is untouched. A steered learn (the
+  // topic near-matched an existing Track) says so in the opening frame — honest, never silent.
+  await runLiveSession(
+    conn,
+    session,
+    { display: plan.display, agentSeed: plan.agentSeed },
+    env,
+    { mode: screenModeFromEnv(env) },
+    opened.steered ? steeringNotice(opened.steered) : undefined,
+  );
   disconnect(conn);
+}
+
+// The honest opening-frame line for a steered learn: names the existing Track (by its clean display
+// title — the stored topic may still be a raw legacy prompt) and states plainly that no new Track was
+// created. One place, shared by learn and ask, so the wording cannot drift between the two verbs.
+function steeringNotice(steered: { track: string; topic: string }): string {
+  return `close match: resuming your existing track "${titleTrack(steered.topic)}" instead of starting a new one`;
 }
 
 // `tuitor ask "<question>"`: the QUICK posture (G1). The session opens with posture "answer" stamped on
@@ -227,13 +263,32 @@ export async function runAsk(
   const caller = socketCaller(conn, session);
   // The Track opens on the question itself (slugged like any topic), with posture "answer" threaded to
   // the daemon so the OPENING Digest carries it. Same session id the Caller uses (one sitting, one id).
-  await learn(caller, question, { ...deps, sessionId: () => session }, undefined, "answer");
+  const opened = await learn(
+    caller,
+    question,
+    { ...deps, sessionId: () => session },
+    undefined,
+    "answer",
+  );
   // A bare question seed — concise-answer posture, NO PLAN_FIRST (that solicits a curriculum). The
-  // posture on the Digest is the load-bearing signal; this seed just states the question.
-  await runLiveSession(conn, session, { display: question, agentSeed: question }, env, {
-    mode: screenModeFromEnv(env),
-  });
+  // posture on the Digest is the load-bearing signal; this seed just states the question. A steered
+  // ask (the question near-matched an existing Track) says so in the opening frame, same as learn.
+  await runLiveSession(
+    conn,
+    session,
+    { display: question, agentSeed: question },
+    env,
+    { mode: screenModeFromEnv(env) },
+    opened.steered ? steeringNotice(opened.steered) : undefined,
+  );
+  // The "no syllabus" promise, kept structurally: a quick ask that stayed a quick answer leaves NO
+  // Track residue (settleAsk deletes the freshly-minted, memory-empty Track; an escalated or steered
+  // ask keeps it — see flow.ts). Then the concrete conversion affordance: the closing line names the
+  // exact `tuitor learn "<topic>"` to run, so the teach offer outlives the alt-screen as a command
+  // the learner can act on, not just in-session prose.
+  const settled = await settleAsk(caller, opened, { ...deps, sessionId: () => session });
   disconnect(conn);
+  process.stdout.write(`${askClosingLine(question, settled, opened.steered?.topic)}\n`);
 }
 
 // Re-enter a specific Track: the daemon decides warm (re-attach the same Session) vs cold (a fresh
@@ -405,11 +460,44 @@ async function fetchMostRecentTrack(conn: Conn): Promise<string | undefined> {
   return (res.result.value as { track: string | null }).track ?? undefined;
 }
 
+// Every Track with at least one mapped Concept, from the same subjectOverview read the home dashboard
+// paints — flattened across Subjects + ungrouped, keeping the daemon's newest-first Track order within
+// each bucket. Used by the no-arg `tuitor model` empty state: when the newest Track has no Concepts yet
+// (live dogfood: a freshly-abandoned prompt-Track), the learner is pointed at the Tracks that DO hold
+// their map instead of a dead end. A non-ok read degrades to an empty list — the caller then prints the
+// plain empty one-liner, never a crash (the read is display-only, nothing to lose).
+async function fetchMappedTracks(conn: Conn): Promise<DashTrack[]> {
+  const now = Date.now();
+  const res = await call(conn, {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: "mapped-tracks",
+    caller: "renderer",
+    method: "subjectOverview",
+    params: { nowMs: now },
+    context: { nowMs: now },
+  });
+  if (res.result.outcome !== "ok") {
+    // Degrade to the plain empty-state, but never SILENTLY (the empty one-liner would otherwise claim
+    // "nothing mapped" when the read merely failed — an affirmatively-wrong message). The learner sees
+    // why the track list is missing; the screen still opens.
+    const why =
+      res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message;
+    process.stderr.write(`tuitor: could not read the track overview (${why})\n`);
+    return [];
+  }
+  const overview = res.result.value as DashOverview;
+  return [...overview.subjects.flatMap((s) => s.tracks), ...overview.ungrouped].filter(
+    (t) => t.concepts > 0,
+  );
+}
+
 // `tuitor model [track]`: the open learner model screen (D-9; v0.4). Paint every Concept in a Track with
 // its mastery bar, decay numbers, prereqs, and the Track's misconception tags; the learner arrows to a
 // Concept and presses enter to start a session FOCUSED on it (resumeConceptLive seeds the tutor). With no
 // track arg it targets the most-recent Track. An empty graph prints a one-liner rather than a blank
-// screen. The screen renderer is fully destroyed before the live Session opens its own.
+// screen — and the NO-ARG case additionally names the Tracks that do have mapped Concepts, so a bare
+// `tuitor model` never dead-ends on an accidentally-empty newest Track while older Tracks hold the
+// learner's real map. The screen renderer is fully destroyed before the live Session opens its own.
 export async function runModel(
   trackArg: string | undefined,
   env: Record<string, string | undefined> = process.env,
@@ -449,6 +537,25 @@ export async function runModel(
     }
     const nodes = (graphRes.result.value as { concepts: ConceptNode[] }).concepts;
     if (nodes.length === 0) {
+      // No-arg empty state (live dogfood): the newest Track is often a freshly-abandoned prompt-Track
+      // with zero Concepts while OLDER Tracks hold the learner's real map (78 Concepts elsewhere, and
+      // the command dead-ended on "Nothing mapped"). When the learner did NOT name a Track, name the
+      // Tracks that DO have mapped Concepts so the next move is a copy-paste, not a guess. An EXPLICIT
+      // empty track keeps the plain one-liner — the learner asked about that Track specifically.
+      if (trackArg === undefined) {
+        const mapped = await fetchMappedTracks(conn);
+        if (mapped.length > 0) {
+          const lines = mapped.map(
+            (t) => `  ${t.id}  ${titleTrack(t.topic)} (${t.concepts} concept(s))`,
+          );
+          process.stdout.write(
+            `Nothing mapped in ${track} (your most recent track) yet. Tracks with mapped concepts:\n` +
+              `${lines.join("\n")}\n` +
+              `Run  tuitor model <track>  to open one.\n`,
+          );
+          return;
+        }
+      }
       process.stdout.write(`Nothing mapped in ${track} yet — keep going to build it up.\n`);
       return;
     }
@@ -507,9 +614,19 @@ export async function runResume(
 // (review.ts), which reuses the Shell + the prefab registry the lesson loop already uses. No tutor
 // pre-flight: review never needs a provider (that is the whole point). A review session's `sessions` row
 // needs a valid Track FK; the Conductor's queue is cross-Track regardless, so we bind the row to the
-// learner's most-recent Track. Nothing learned yet → nothing to review, surfaced as a one-liner.
+// learner's most-recent Track. Nothing learned yet → nothing to review, surfaced as a one-liner; an
+// empty due queue is caught by a cheap sessionless dueReviews pre-flight and surfaced the same way,
+// without ever booting (and visibly flashing) the alternate-screen renderer.
+// The one nothing-due line, shared by the pre-flight and the armed-queue fallback below so the two
+// paths can never drift into different wordings (the old fallback printed the ticket's source verbatim,
+// which for an empty queue is literally "empty" — the doubled "…is empty (empty)." wart).
+const NOTHING_DUE = "Nothing due right now — your review queue is empty.";
+
 export async function runReview(
   env: Record<string, string | undefined> = process.env,
+  // The injected seams for tests — the same ReviewDeps startReviewSession takes, so a test can stand a
+  // poisoned makeRenderer in and PROVE the empty-queue path never boots the alternate screen.
+  deps: ReviewDeps = {},
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
@@ -518,14 +635,37 @@ export async function runReview(
       process.stdout.write('Nothing to review yet — run  tuitor learn "<topic>"  to start.\n');
       return;
     }
-    const review = await startReviewSession(conn, track, { mode: screenModeFromEnv(env) });
+    // Pre-flight the due queue BEFORE any renderer exists (live dogfood: an empty queue used to boot
+    // the full alternate screen, tear it down, and only then print the nothing-due line — a jarring
+    // flash for a no-op). dueReviews reads the same cross-Track population startReview arms, and this
+    // call is sessionless (no session in context), so the route's memory-out restriction seam
+    // propagates nothing and the check writes no state. A non-ok pre-flight is NOT swallowed into a
+    // fake "nothing due" — it falls through to the real session, where the Conductor (the authority)
+    // surfaces the failure loudly; only a confirmed-empty queue short-circuits.
+    const now = Date.now();
+    const due = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "review-preflight",
+      caller: "renderer",
+      method: "dueReviews",
+      params: { nowMs: now },
+      context: { nowMs: now },
+    });
+    if (due.result.outcome === "ok" && (due.result.value as unknown[]).length === 0) {
+      process.stdout.write(`${NOTHING_DUE}\n`);
+      return;
+    }
+    const review = await startReviewSession(conn, track, {
+      mode: screenModeFromEnv(env),
+      ...deps,
+    });
     if (review.queued === 0) {
-      // No due Items: tear the empty session down at once (the driver's first reviewNext is `done`,
-      // which finishes + resolves the ticket) and tell the learner there is nothing due.
-      const ticket = await review.done;
-      process.stdout.write(
-        `Nothing due right now — your review queue is empty (${ticket.source}).\n`,
-      );
+      // The pre-flight saw due Items but the Conductor armed none (graded elsewhere in the gap, or the
+      // pre-flight read was non-ok and we fell through): tear the empty session down at once (the
+      // driver's first reviewNext is `done`, which finishes + resolves the ticket) and print the same
+      // nothing-due line.
+      await review.done;
+      process.stdout.write(`${NOTHING_DUE}\n`);
       return;
     }
     process.stdout.write(`Reviewing ${review.queued} due item(s) — zero tokens, all offline.\n`);
