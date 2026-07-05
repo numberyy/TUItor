@@ -1,7 +1,7 @@
 {
   "name": "tuitor",
   "private": true,
-  "version": "0.5.0-dev",
+  "version": "1.0.0-dev",
   "description": "An agent-driven terminal learning environment: an AI tutor teaches by authoring live TUI; local-first FSRS learner memory.",
   "license": "MIT",
   "author": "Nikhil Bery",

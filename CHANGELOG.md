@@ -48,6 +48,97 @@ under a `### MCP surface vN` heading below.
   real boundary (human review before generated code runs; the socket's filesystem-permission
   boundary), what is only accident-containment (the static import scan, the PluginHost), and how
   restriction propagates through learner memory.
+- **The flagship handoff — "teach me what you just did."** A new MCP tool,
+  `create_lesson_handoff` (**experimental**, MCP surface v2 below): a coding agent that just
+  finished a change hands TUItor `{title, summary, items: [{front, back, concept?}…], source?}`
+  and gets back a review-ready lesson seed — one Track (created-or-reopened by clean title, so
+  re-handoffs never fork near-duplicates) holding a handful of scheduled flashcard Items, each
+  authored through the same propose → ratify → schedule path the tutor uses. The learner's next
+  `tuitor` visit shows the Track on the dashboard naturally. Foreign-agent text is the restriction
+  carrier: the handoff session is restricted before anything is authored, so every minted Concept
+  and Item is born untrusted and re-restricts whoever loads it later.
+- **Component search that actually finds reuse.** Library search is now SQLite FTS5 over the
+  manifest's own text — name, description, declared event names, and the authoring prompt — porter-
+  stemmed, prefix-matched, bm25-ranked, so "pendulum swing animation" finds `pendulum-swing-ascii`
+  (live dogfooding: the old description-substring match missed it, so reuse-before-generate rarely
+  fired and the library never compounded). Purely local, still **no embedding egress** — the vec0
+  table stays empty until the embedding ADR ([ADR-0029](docs/adr/0029-fts5-library-search-before-embeddings.md));
+  a SQLite build without FTS5 degrades to the substring path, never crashes.
+- **Refusals that steer, measured against a live agent.** The already-exists `generateComponent`
+  Refusal now names every stored version of the name and the next free one, and leads with the
+  cheaper move — mount the stored component by name@version (a live agent blindly probed
+  1.0.1→1.0.4, one burned model turn per guess). The encode-before-test Refusal names exactly which
+  artifacts count as encoding (a sync test pins the list to dispatch's set) and its literal
+  `coupledPretest: true` escape hatch. Malformed `propose` params get a one-line human steer naming
+  the usual cause before the Zod path dump.
+- **Track-title hygiene + near-duplicate steering.** A Track is titled by a mechanical clean title
+  ("ANIMATE A SPINNING BEYBLADE, T3 STYLE" → "Spinning beyblade") — stored on create, and applied at
+  display time so legacy raw-prompt rows read clean without a migration. A new topic that
+  near-matches an existing Track (same normalized words, or a word-boundary refinement) resumes it
+  instead of minting a duplicate, saying so in the opening frame — never silently; the dashboard
+  marks remaining near-duplicates with `≈`. And `tuitor ask` cleans up after itself: a quick answer
+  that stayed a quick answer deletes its freshly-minted, memory-empty Track and prints the exact
+  `tuitor learn "<topic>"` to convert it into a real lesson. (Live dogfooding: 18 Tracks titled by
+  raw shouted prompts, 7 of them beyblade variants.)
+- **Real-sized sources.** `tuitor learn <file>` over the 50 KB inline cap no longer hard-cuts at the
+  boundary: text is mechanically chunked (headings, then paragraphs) and compacted into a bounded
+  extract — a structural outline plus the most content-dense chunks, every elision named inline. No
+  model calls, no embeddings; it reads at most 4 MB (~80× the old effective ceiling) and says so
+  honestly past that; binary over-cap files keep the plain honest truncation.
+- **Prompt-cache health in `tuitor doctor`.** `UsageReport` gains optional
+  `cacheReadTokens`/`cacheWriteTokens` (a pure additive append — `inputTokens` keeps meaning uncached
+  input), and doctor grows a CACHE section that folds the last session's journaled usage into a
+  measured hit ratio, WARNs when the cache never hit across turns (the frozen-prefix promise being
+  broken re-bills the full prefix every turn), and says "provider reports no cache telemetry" instead
+  of faking a number.
+
+### Fixed
+
+- **Generated components actually render — the loader.** The `data:`-URL dynamic import could not
+  resolve the bare `@opentui/core` specifier every correct component imports, so **every** real
+  generated component crashed to the Floor on mount (the "7 versions of beyblade-spin-visual" rage
+  loop in the live db). The live session's component loader now writes the module to a unique temp
+  file under the CLI package — where the workspace dep resolves — imports the file URL, and removes
+  it after load. Same accident-containment posture, only import resolution changed. Live-verified.
+- **Generated components actually animate — the live-loop request.** opentui drives frame callbacks
+  only while the render loop runs, and the loop runs only under a `requestLive()` request — which
+  nothing in the codebase ever held, so every animated component froze at frame 0. The PluginHost now
+  holds a live-loop request for the lifetime of any component that registers `onFrame`, released on
+  crash/destroy; test renderers pause the loop so golden frames stay deterministic. Live-verified:
+  the pendulum visibly swings.
+- **Mount by name@version.** `generateComponent` returns `{id, name, version, rung}` — never the
+  source — so the real agent flow mounts a generated component by name alone; that mount used to fail
+  the renderer's source requirement and fall to the Floor. The mount route now resolves the STORED
+  source+manifest from the library BEFORE the trust decision (a name with nothing stored is Refused
+  with an honest "generate it first"). Three trust-facing consequences, each deliberate: the
+  Restricted review-to-unlock pane now shows the real stored source for a name-only mount (it used to
+  receive an empty string, so the unlock could never complete); a blessed component's substitution
+  carries the stored manifest alongside the reviewed source (source alone floored at the renderer);
+  and a **Trusted session mounting a stored component whose birth session was Restricted is now
+  Refused pending the same user review** — tainted origin propagates to the mount (ADR-0020), so a
+  poisoned ingest's component can never ride into a later clean session under an innocent
+  name@version. Mount artifacts also gained an optional `props` field (additive): the same stored
+  component re-mounts with new data as its frozen `host.props`, which is what makes library reuse
+  real.
+- **Empty states stop flashing and dead-ending.** `tuitor review` pre-flights the due queue before
+  any renderer exists, so an empty queue prints one line instead of booting and tearing down the full
+  alternate screen (and the doubled "…is empty (empty)." wart is gone — one shared wording). A bare
+  `tuitor model` whose most-recent Track has no Concepts now names the Tracks that DO hold a mapped
+  Concept instead of dead-ending on "Nothing mapped". Sparse `tuitor stats` prints one honest block —
+  what is recorded, what unlocks the rates — instead of the same apology per metric.
+- **Version string.** `package.json` said `0.5.0-dev` while this changelog was already at 1.0.0-dev;
+  it now says `1.0.0-dev`.
+
+### MCP surface v2
+
+- **Added `create_lesson_handoff` (experimental).** New tools start experimental
+  ([stability policy](docs/STABILITY.md)): it may change or vanish without a deprecation cycle
+  until it graduates on usage evidence, and its description says so at the tool boundary
+  (`EXPERIMENTAL (MCP surface v2; may change without a deprecation cycle).`). Takes
+  `{title, summary, items: [{front, back, concept?}…] (max 20), source?}`; returns
+  `{track, title, itemsCreated, itemsExisting}`; idempotent per card (re-sends skip and are
+  counted in `itemsExisting`). The four v1 tools are untouched — this is a pure append under the
+  additive-evolution guarantee.
 
 ### MCP surface v1
 

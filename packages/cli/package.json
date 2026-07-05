@@ -1,6 +1,6 @@
 {
   "name": "@tuitor/cli",
-  "version": "0.5.0-dev",
+  "version": "1.0.0-dev",
   "private": true,
   "type": "module",
   "bin": {
