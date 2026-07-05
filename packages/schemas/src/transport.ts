@@ -26,6 +26,13 @@ export type Hello = z.infer<typeof Hello>;
 export const Welcome = z.object({
   kind: z.literal("welcome"),
   protocolVersion: z.literal(PROTOCOL_VERSION),
+  // When this daemon process started (additive; older daemons omit it). The client compares this
+  // against the newest mtime of the daemon's own source to catch the stale-daemon-after-upgrade
+  // trap: tuitord persists across CLI runs, so a daemon started before you pulled/edited daemon
+  // code keeps serving the OLD behavior with no other visible signal (live finding: a lesson
+  // replayed a long-fixed refusal loop against a day-old daemon). Protocol version cannot catch
+  // this — the wire format rarely changes while the behavior behind it changes constantly.
+  startedAtMs: z.number().int().nonnegative().optional(),
 });
 export type Welcome = z.infer<typeof Welcome>;
 

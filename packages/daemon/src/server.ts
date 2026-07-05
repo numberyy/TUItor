@@ -34,6 +34,12 @@ import type { Dispatch } from "./dispatch";
 // directory's execute/search bit), but it is permission-based, not a per-connection
 // credential check; do not read it as the latter.
 
+// When this daemon process started — carried on every Welcome so a client can detect the
+// stale-daemon-after-upgrade trap (a persistent daemon serving pre-upgrade behavior; see the
+// Welcome schema's note). Module load time is process start for our purposes: the server module
+// loads once, at boot.
+const STARTED_AT_MS = Date.now();
+
 type Phase = "awaiting_hello" | "ready" | "closing";
 
 type ConnState = {
@@ -169,7 +175,14 @@ function handleFrame(dispatch: Dispatch, socket: Socket<ConnState>, line: string
       return;
     }
     st.phase = "ready";
-    writeFrame(socket, Welcome.parse({ kind: "welcome", protocolVersion: PROTOCOL_VERSION }));
+    writeFrame(
+      socket,
+      Welcome.parse({
+        kind: "welcome",
+        protocolVersion: PROTOCOL_VERSION,
+        startedAtMs: STARTED_AT_MS,
+      }),
+    );
     return;
   }
 

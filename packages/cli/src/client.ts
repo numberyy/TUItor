@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { type Dirent, existsSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { type DaemonPaths, probeLive, resolvePaths } from "@tuitor/daemon";
 import {
   type CanvasOp,
@@ -63,8 +64,61 @@ export async function connectOrSpawn(
     await spawnDaemon(paths, env);
   }
   const socket = await openSocket(paths.socketPath);
-  await handshake(socket);
+  const welcome = await handshake(socket);
+  // The stale-daemon trap (live finding: a lesson replayed a long-fixed refusal loop against a
+  // day-old daemon): tuitord persists across CLI runs, so after a `git pull` or an edit the old
+  // process keeps serving pre-upgrade behavior — invisibly, since the protocol version rarely
+  // moves. Compare the daemon's start time against the newest mtime of the code it runs
+  // (daemon + schemas sources; the agent is respawned per startAgent and the renderer runs in
+  // THIS process, so those are always fresh). Warn loudly before any TUI takes the screen;
+  // never block — the user may be mid-something and the running daemon still works, just old.
+  const started = welcome.startedAtMs;
+  if (started !== undefined) {
+    const newest = newestSourceMtimeMs([
+      new URL("../../daemon/src", import.meta.url).pathname,
+      new URL("../../schemas/src", import.meta.url).pathname,
+    ]);
+    if (staleDaemon(started, newest)) {
+      process.stderr.write(
+        `tuitor: the running daemon started ${new Date(started).toLocaleString()}, before its ` +
+          `source was last changed (${new Date(newest).toLocaleString()}) — it is serving the OLD ` +
+          `build. Run \`tuitor stop\`, then retry to pick up the new one.\n`,
+      );
+    }
+  }
   return { socket, paths };
+}
+
+// Pure comparison, exported for the test: a daemon that started before its own source last
+// changed is running stale code. Equal timestamps are NOT stale (a just-spawned daemon on a
+// just-edited tree races within the same millisecond).
+export function staleDaemon(startedAtMs: number, newestSourceMtimeMs: number): boolean {
+  return startedAtMs < newestSourceMtimeMs;
+}
+
+// Newest mtime across the .ts sources under `dirs` (recursive). A missing dir contributes
+// nothing — a future packaged install may not ship sources, and "cannot tell" must not warn.
+// Exported for the test.
+export function newestSourceMtimeMs(dirs: string[]): number {
+  let newest = 0;
+  const walk = (dir: string): void => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // no sources here — see above, absence is not staleness
+    }
+    for (const e of entries) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.endsWith(".ts")) {
+        const m = statSync(p).mtimeMs;
+        if (m > newest) newest = m;
+      }
+    }
+  };
+  for (const d of dirs) walk(d);
+  return newest;
 }
 
 async function openSocket(socketPath: string): Promise<Socket<ClientState>> {
@@ -171,7 +225,9 @@ export function nextCanvasOp(conn: Conn): Promise<CanvasOp | undefined> {
   });
 }
 
-async function handshake(socket: Socket<ClientState>): Promise<void> {
+async function handshake(
+  socket: Socket<ClientState>,
+): Promise<Extract<HandshakeReply, { kind: "welcome" }>> {
   const reply = nextFrame(socket);
   const hello: Hello = { kind: "hello", protocolVersion: PROTOCOL_VERSION };
   socket.data.writer.write(socket, hello);
@@ -180,6 +236,7 @@ async function handshake(socket: Socket<ClientState>): Promise<void> {
     socket.end();
     throw new Error(`handshake refused: ${parsed.refusal.reason}`);
   }
+  return parsed;
 }
 
 // Send one Dispatch envelope, await its framed response. The response is parsed against the
