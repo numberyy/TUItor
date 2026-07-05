@@ -1,5 +1,25 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
+exports[`golden explain-back @ 40 cols (notes shown, both buttons) 1`] = `
+"┌─explain back─────────────────────────┐
+│ Explain what a closure captures.     │
+│ you said: It captures the variables  │
+│ you use inside it.                   │
+│ judge: Close — say it captures the   │
+│ surrounding environment, not just    │
+│ the variables by value.              │
+│ misconceptions: capture_by_value     │
+│ self-grade: [1] missed it  [2] got   │
+│ it   [tab] message tutor             │
+└──────────────────────────────────────┘
+                                        
+                                        
+                                        
+                                        
+                                        
+"
+`;
+
 exports[`golden explain-back @ 80 cols (notes shown, both buttons) 1`] = `
 "┌─explain back─────────────────────────────────────────────────────────────────┐
 │ Explain what a closure captures.                                             │
@@ -7,7 +27,7 @@ exports[`golden explain-back @ 80 cols (notes shown, both buttons) 1`] = `
 │ judge: Close — say it captures the surrounding environment, not just the     │
 │ variables by value.                                                          │
 │ misconceptions: capture_by_value                                             │
-│ self-grade: [1] missed it  [2] got it                                        │
+│ self-grade: [1] missed it  [2] got it   [tab] message tutor                  │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -26,7 +46,7 @@ exports[`golden explain-back @ 120 cols (notes shown, both buttons) 1`] = `
 │ you said: It captures the variables you use inside it.                                                               │
 │ judge: Close — say it captures the surrounding environment, not just the variables by value.                         │
 │ misconceptions: capture_by_value                                                                                     │
-│ self-grade: [1] missed it  [2] got it                                                                                │
+│ self-grade: [1] missed it  [2] got it   [tab] message tutor                                                          │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         
@@ -37,25 +57,5 @@ exports[`golden explain-back @ 120 cols (notes shown, both buttons) 1`] = `
                                                                                                                         
                                                                                                                         
                                                                                                                         
-"
-`;
-
-exports[`golden explain-back @ 40 cols (notes shown, both buttons) 1`] = `
-"┌─explain back─────────────────────────┐
-│ Explain what a closure captures.     │
-│ you said: It captures the variables  │
-│ you use inside it.                   │
-│ judge: Close — say it captures the   │
-│ surrounding environment, not just    │
-│ the variables by value.              │
-│ misconceptions: capture_by_value     │
-│ self-grade: [1] missed it  [2] got   │
-│ it                                   │
-└──────────────────────────────────────┘
-                                        
-                                        
-                                        
-                                        
-                                        
 "
 `;

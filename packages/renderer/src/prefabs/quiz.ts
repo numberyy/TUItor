@@ -249,7 +249,9 @@ class QuizRenderable extends BoxRenderable {
         chunks: [
           fg(theme.accent)("answer: "),
           fg(theme.text)("(see explanation)  "),
-          dim("self-grade: [1] missed it  [2] got it"),
+          // The self-grade window is still a focused waiting state, so the footer keeps the shared
+          // cueLine shape — the "[tab] message tutor" affordance never drops mid-widget.
+          ...cueLine("self-grade: [1] missed it  [2] got it").chunks,
         ],
       } as StyledText;
       return;

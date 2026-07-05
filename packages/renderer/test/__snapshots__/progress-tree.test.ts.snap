@@ -1,53 +1,53 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`State (a): phase rows narrate active/done/failed phases (no raw method names), trace folded, BRIGHT prose 1`] = `
-"⠙ tutor is thinking… (0s)                                        ↑ 2.1k tok · $0.03█
+"                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                   ▄
+                                                                                   █
+                                                                                   █
+                                                                                   █
+                                                                                   █
+⠙ tutor is thinking… (0s)                                        ↑ 2.1k tok · $0.03█
 ⏺ Planning your lesson  ✖                                                          █
 ⏺ Building the activity  ✖                                                         █
 ⏺ Drawing it on the canvas  ⠙                                                      █
 Binary search doesn't scan — it checks the middle▌                                 █
                                                                                    █
-                                                                                   █
-                                                                                   █
-                                                                                   █
-                                                                                   █
-                                                                                   ▀
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
                                                                                     
 "
 `;
 
 exports[`State (b): the first mount destroys the WHOLE tree — zero residue beside the lesson 1`] = `
-"Narrow the range                                                                    
+"                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+                                                                                    
+Narrow the range                                                                    
 Binary search throws away half the range each comparison.                           
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
-                                                                                    
                                                                                     
 "
 `;

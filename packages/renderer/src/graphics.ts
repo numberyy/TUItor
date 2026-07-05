@@ -24,7 +24,7 @@ import { theme } from "./theme";
 // FIXED 2×2 quadrant blit): we downsample the plotted RGBA in JS and `setCell` a legacy-computing
 // block glyph per cell, chosen from a verified codepoint table by an on/off subpixel mask, with a
 // true fg+bg color per cell and a labeled value gutter. Resolution is TUITOR_BLOCK_RES =
-// sextant (2×3, default) | quad (2×2, safe downgrade) | octant (2×4, follow-up — see TIER). It works
+// sextant (2×3, default) | quad (2×2, safe downgrade) | octant (2×4, highest — see TIER). It works
 // on EVERY terminal including inside tmux (pure cells, no escapes) and is captured deterministically
 // by captureCharFrame (glyphs, not raw bytes). A non-graphics terminal still takes the braille
 // fallback in scene.ts, byte-identical.
@@ -56,18 +56,84 @@ const SEXTANT = Uint32Array.from([
   0x1fb34, 0x1fb35, 0x1fb36, 0x1fb37, 0x1fb38, 0x1fb39, 0x1fb3a, 0x1fb3b, 0x2588,
 ]);
 
-// TUITOR_BLOCK_RES tier. octant (2×4) is a DOCUMENTED FOLLOW-UP: the Unicode 16 block U+1CD00..
-// U+1CDE5 is not a naive contiguous range — 16 of the 256 combos reuse the 2×2 quadrant family and
-// are NOT in the octant block, and the remaining 240 occupy U+1CD00.. in NamesList interleave order
-// that cannot be reproduced confidently offline without the UCD data file. So octant is ACCEPTED but
-// currently DELEGATES to the verified sextant tier (sx:2, sy:3) rather than emit fabricated codepoints —
-// it renders correctly today. The downsample loop is parameterized by sx/sy, so octant becomes a true
-// 2×4 render only once a verified 256-entry U+1CD00.. table is added AND TIER.octant is set to {sx:2,sy:4}.
-// TODO(octant): ship the verified 256-entry table; see this file's header + ADR-0028 + scratchpad.
+// OCTANT 2×4 (256 entries; weights TL=1,TR=2, then left→right top→bottom, to BR=128 — the same
+// row-major bit order as QUAD/SEXTANT, which is exactly Unicode's octant numbering minus one).
+// The earlier TODO here claimed the layout "cannot be reproduced confidently offline"; that was
+// wrong — the UCD names pin it completely, and it has now been verified against Python 3.14's
+// unicodedata (Unicode 16.0): every derived run codepoint carries the exact BLOCK OCTANT-<digits>
+// name whose digit list IS the bit list of its mask, zero mismatches (re-verify anytime with a
+// 10-line unicodedata.name() walk over U+1CD00..U+1CDE5 — Unicode names are immutable). The layout:
+//   - Unicode 16 "Symbols for Legacy Computing Supplement" U+1CD00..U+1CDE5 holds the 230 combos
+//     with no pre-existing glyph, in STRICT increasing-mask order (first: 0x04 BLOCK OCTANT-3,
+//     last: 0xFE BLOCK OCTANT-2345678);
+//   - the other 26 combos reuse existing characters and are NOT in the run:
+//       · the 16 quadrant-representable masks (both octants of each 2×2 quadrant agree) reuse the
+//         QUAD family above — space, ▘▝▀▖▌▞▛▗▚▐▜▄▙▟, █;
+//       · 4 quarter-row masks: 0x03 → U+1FB82 UPPER ONE QUARTER BLOCK, 0x3F → U+1FB85 UPPER THREE
+//         QUARTERS BLOCK, 0xC0 → U+2582 LOWER ONE QUARTER BLOCK, 0xFC → U+2586 LOWER THREE
+//         QUARTERS BLOCK;
+//       · 4 lone corner octants parked after the main run: 0x01 → U+1CEA8, 0x02 → U+1CEAB,
+//         0x40 → U+1CEA3, 0x80 → U+1CEA0 (the "<side> HALF <upper|lower> ONE QUARTER BLOCK" strays);
+//       · 2 lone middle-row octants: 0x14 → U+1FBE6 MIDDLE LEFT ONE QUARTER BLOCK, 0x28 → U+1FBE7
+//         MIDDLE RIGHT ONE QUARTER BLOCK.
+// Because the run is a plain increasing-mask walk over the non-exception masks, the table is
+// DERIVED (seed the 26 exceptions, deal U+1CD00.. to every remaining mask in order) instead of
+// hand-writing 256 literals — the SEXTANT "auditable literal" trade-off flips at this size, and
+// the end-of-run assertion makes a drifted exception set impossible to ship silently. Exported
+// for the glyph-mapping tests.
+export const OCTANT: Uint32Array = (() => {
+  const exceptions = new Map<number, number>([
+    [0x03, 0x1fb82],
+    [0x3f, 0x1fb85],
+    [0xc0, 0x2582],
+    [0xfc, 0x2586],
+    [0x01, 0x1cea8],
+    [0x02, 0x1ceab],
+    [0x40, 0x1cea3],
+    [0x80, 0x1cea0],
+    [0x14, 0x1fbe6],
+    [0x28, 0x1fbe7],
+  ]);
+  // Quadrant-representable masks reuse QUAD: octant bit pairs (0,2)=UL, (1,3)=UR, (4,6)=LL,
+  // (5,7)=LR — a mask is representable iff each pair is both-on or both-off.
+  for (let m = 0; m < 256; m++) {
+    const ul = m & 0b0000_0101;
+    const ur = m & 0b0000_1010;
+    const ll = m & 0b0101_0000;
+    const lr = m & 0b1010_0000;
+    if (
+      (ul === 0 || ul === 0b0000_0101) &&
+      (ur === 0 || ur === 0b0000_1010) &&
+      (ll === 0 || ll === 0b0101_0000) &&
+      (lr === 0 || lr === 0b1010_0000)
+    ) {
+      exceptions.set(m, QUAD[(ul ? 1 : 0) | (ur ? 2 : 0) | (ll ? 4 : 0) | (lr ? 8 : 0)] ?? 0x20);
+    }
+  }
+  const table = new Uint32Array(256);
+  let cp = 0x1cd00;
+  for (let mask = 0; mask < 256; mask++) {
+    const reused = exceptions.get(mask);
+    table[mask] = reused ?? cp++;
+  }
+  if (cp !== 0x1cde6) {
+    // 26 exceptions + the 230-codepoint run must tile all 256 masks exactly. A miscount means the
+    // exception set drifted, and every glyph after the drift point would be a FABRICATED codepoint —
+    // failing loudly at module load beats silently rendering garbage (never-swallow-errors mandate).
+    throw new Error(
+      `octant table derivation consumed ${cp - 0x1cd00} run codepoints, expected 230 — exception set drifted`,
+    );
+  }
+  return table;
+})();
+
+// TUITOR_BLOCK_RES tier. All three tables are verified against real Unicode data (QUAD/SEXTANT by
+// the /tmp scripts noted above, OCTANT by the UCD-name check in its comment); the downsample loop
+// below is fully parameterized by sx/sy, so a tier is just a subgrid shape plus its mask→glyph table.
 const TIER = {
   quad: { sx: 2, sy: 2, table: QUAD },
   sextant: { sx: 2, sy: 3, table: SEXTANT },
-  octant: { sx: 2, sy: 3, table: SEXTANT },
+  octant: { sx: 2, sy: 4, table: OCTANT },
 } as const;
 
 function blockRes(): keyof typeof TIER {

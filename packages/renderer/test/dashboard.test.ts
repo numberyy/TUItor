@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DashboardRenderable, type DashOverview } from "../src/dashboard";
+import { DashboardRenderable, type DashOverview, displayTitle } from "../src/dashboard";
 import { setupRenderer } from "./helpers";
 
 // The home dashboard (v0.4; ADR-0022): bare `tuitor` paints Subjects → Tracks (mastery + due) and the
@@ -130,6 +130,59 @@ describe("the home dashboard renders Subjects → Tracks and selects on enter", 
     const frame = captureCharFrame();
     expect(frame).toContain("Group 1 track 7"); // selected row stays painted
     expect(frame).toContain("[↑↓] move   [enter] continue   [q] quit"); // footer not overwritten
+  });
+
+  // Track hygiene (live dogfood: 18 rows titled by raw shouted prompts, all "░░░░░ —"): legacy raw
+  // prompts clean at display time, unreviewed Tracks show their size with ONE explainer line, and a
+  // near-duplicate of an earlier row is marked "≈" (visible accretion, nothing hidden or reordered).
+  test("raw legacy prompts render as clean titles; unreviewed rows show size, not an empty bar", async () => {
+    const overview: DashOverview = {
+      subjects: [],
+      ungrouped: [
+        {
+          id: "track:beyblade-1",
+          topic: "ANIMATE A SPINNING BEYBLADE, T3 STYLE",
+          concepts: 5,
+          mastery: undefined,
+          due: 0,
+        },
+        {
+          id: "track:beyblade-2",
+          topic: "spinning beyblade physics",
+          concepts: 1,
+          mastery: undefined,
+          due: 0,
+        },
+      ],
+    };
+    const { renderer, renderOnce, captureCharFrame } = await setupRenderer(90, 16);
+    const dash = new DashboardRenderable(
+      renderer,
+      overview,
+      () => {},
+      () => {},
+    );
+    renderer.root.add(dash);
+    await renderOnce();
+    const frame = captureCharFrame();
+    // The shouted raw prompt reads as a clean title, and the raw prose is gone from the frame.
+    expect(frame).toContain("Spinning beyblade");
+    expect(frame).not.toContain("ANIMATE A SPINNING BEYBLADE");
+    // The later near-duplicate row carries the "≈" mark and the footer explains it.
+    expect(frame).toContain("≈ Spinning beyblade physics");
+    expect(frame).toContain("≈ similar topic");
+    // Unreviewed rows show their size, the explainer shows ONCE, and no empty bar is painted.
+    expect(frame).toContain("5 concepts");
+    expect(frame).toContain("1 concept");
+    expect(frame).toContain("mastery fills in after your first review");
+    expect(frame).not.toContain("░░░░░");
+  });
+
+  test("displayTitle mirrors the CLI's titleTrack (keep the duplicates in step)", () => {
+    expect(displayTitle("ANIMATE A SPINNING BEYBLADE, T3 STYLE")).toBe("Spinning beyblade");
+    expect(displayTitle("teach me binary search")).toBe("Binary search");
+    expect(displayTitle("Rust Ownership")).toBe("Rust Ownership");
+    expect(displayTitle("!!!")).toBe("Untitled");
   });
 
   test("q quits without selecting", async () => {

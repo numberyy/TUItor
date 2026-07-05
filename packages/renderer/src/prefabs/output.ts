@@ -23,6 +23,12 @@ export type OutputProps = {
   result: RunResult;
 };
 
+// Unique root id per mount (`output-<n>`), same reasoning as the markdown prefab: run panes stack
+// in the transcript across a session, the Shell tracks/folds/unmounts by renderable id, and
+// opentui's remove-by-id takes the first match — a fixed id made a later pane's teardown hit the
+// earliest one instead.
+let nextOutputId = 0;
+
 export const outputPrefab: PrefabDef<OutputProps> = {
   manifest: prefabManifest({
     name: "output",
@@ -36,7 +42,7 @@ export const outputPrefab: PrefabDef<OutputProps> = {
   }),
   mount({ ctx, props }) {
     const root = new BoxRenderable(ctx, {
-      id: "output",
+      id: `output-${nextOutputId++}`,
       border: true,
       borderColor: theme.border,
       title: `run (${props.language})`,

@@ -1,7 +1,11 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`Shell.mountScene — live gated Scene through Dispatch through the real daemon: the gate locks before an attempt and crosses after one 1`] = `
-"┌─text─────────────────────────────────────────────────────────┐
+"                                                                
+                                                                
+                                                                
+                                                                
+┌─text─────────────────────────────────────────────────────────┐
 │ s moves                                                      │
 │ ┌─quiz─────────────────────────────────────────────────────┐ │
 │ │ After \`let t = s;\`, using \`s\` is…?                       │ │
@@ -15,31 +19,27 @@ exports[`Shell.mountScene — live gated Scene through Dispatch through the real
 │ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
                                                                 
-                                                                
-                                                                
-                                                                
-                                                                
 "
 `;
 
 exports[`Shell.mountScene — live gated Scene through Dispatch through the real daemon: the gate locks before an attempt and crosses after one 2`] = `
-"┌─text─────────────────────────────────────────────────────────┐
+"                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+┌─text─────────────────────────────────────────────────────────┐
 │ use after move                                               │
 │ [n]/→ next   [←]/p back   [tab] message tutor                │
 └──────────────────────────────────────────────────────────────┘
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
                                                                 
 "
 `;

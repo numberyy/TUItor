@@ -100,6 +100,14 @@ function blockText(ctx: RenderContext, b: Block): TextRenderable {
   return new TextRenderable(ctx, { wrapMode: "word", content: inline(b.text) });
 }
 
+// Each mounted card gets a UNIQUE root id (`markdown-<n>`). The Shell tracks mounts — and folds /
+// unmounts them — by renderable id, and opentui's remove-by-id takes the FIRST match, so a fixed
+// id: "markdown" made every prose card the same handle: folding a finished markdown activity
+// deleted the tutor's EARLIER narration card out of the transcript and left the folded one behind
+// as a destroyed ghost (the live "my narration vanished" gap). Prose mounts many times per session,
+// so this is the one prefab where a fixed id was guaranteed to collide.
+let nextMarkdownId = 0;
+
 export const markdownPrefab: PrefabDef<MarkdownProps> = {
   manifest: prefabManifest({
     name: "markdown",
@@ -109,7 +117,7 @@ export const markdownPrefab: PrefabDef<MarkdownProps> = {
   }),
   mount({ ctx, props }) {
     const root = new BoxRenderable(ctx, {
-      id: "markdown",
+      id: `markdown-${nextMarkdownId++}`,
       flexDirection: "column",
       width: "100%",
     });

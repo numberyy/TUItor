@@ -13,6 +13,7 @@ import type { Item } from "@tuitor/schemas";
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
+import { cueLine, doneCue } from "./cue";
 import { runGuarded } from "./run-guarded";
 
 // Ratify card Prefab (CONTEXT: ratify-before-schedule). At an Activity boundary the learner
@@ -49,8 +50,8 @@ export const ratifyPrefab: PrefabDef<RatifyProps> = {
     },
     events: [{ name: "item_ratified", payloadSchema: { type: "object" } }],
   }),
-  mount({ ctx, props, client }) {
-    return new RatifyRenderable(ctx, props, client);
+  mount({ ctx, props, client, onContinue, onComplete }) {
+    return new RatifyRenderable(ctx, props, client, onContinue, onComplete);
   },
 };
 
@@ -76,11 +77,22 @@ class RatifyRenderable extends BoxRenderable {
   // options editor exists only for an MCQ Item.
   private promptEditor: TextareaRenderable | undefined;
   private optionsEditor: TextareaRenderable | undefined;
+  // The forward affordance latch (felt-stuck core): fired once so a double-[n] in the decided state
+  // advances the lesson once. onComplete is edge-fired inline at the decided transition (keep/drop or
+  // a confirmed edit — each latches `decided`, so it fires exactly once).
+  private continued = false;
 
   constructor(
     ctx: RenderContext,
     private readonly props: RatifyProps,
     private readonly client: DispatchClient,
+    // The explicit-continue wake (felt-stuck core): once the verdict is RECORDED the learner presses [n]
+    // to advance, emitting a widget_continue so the agent mounts the next card/rung. Absent on a
+    // non-live mount.
+    private readonly onContinue?: () => void,
+    // The completion edge: fired once when the verdict lands (keep/drop, or a confirmed edit), so the
+    // host raises the [n] hint.
+    private readonly onComplete?: () => void,
   ) {
     super(ctx, {
       id: `ratify-${props.item}`,
@@ -93,6 +105,7 @@ class RatifyRenderable extends BoxRenderable {
       paddingLeft: 1,
       paddingRight: 1,
       focusable: true,
+      focusedBorderColor: theme.accent,
     });
     this.add(
       new TextRenderable(ctx, {
@@ -118,8 +131,10 @@ class RatifyRenderable extends BoxRenderable {
         }),
       );
     }
+    // The advancement cue (G10): the verdict keys, with "[tab] message tutor" kept discoverable while
+    // the card holds focus — the same footer shape every interactive prefab shows.
     this.statusLine = new TextRenderable(ctx, {
-      content: { chunks: [dim("[k] keep  [e] edit  [d] drop")] } as StyledText,
+      content: cueLine("[k] keep  [e] edit  [d] drop"),
     });
     this.add(this.statusLine);
     this.onKeyDown = (k) => this.handleKey(k);
@@ -129,7 +144,16 @@ class RatifyRenderable extends BoxRenderable {
   // prompt textarea and ctrl-s (the confirm chord) is handled on the textarea's own onKeyDown —
   // opentui routes keys to the focused renderable, so the box's handler is dormant during editing.
   private handleKey(k: KeyEvent): void {
-    if (this.busy || this.decided || this.editing) return;
+    // Once decided, the only affordance is [n] next part — advance the lesson once (latched), the same
+    // done-state cue every graded widget offers so the learner is never stranded on a verdict.
+    if (this.decided) {
+      if (k.name === "n" && !this.continued) {
+        this.continued = true;
+        this.onContinue?.();
+      }
+      return;
+    }
+    if (this.busy || this.editing) return;
     if (k.name === "k") void this.run(() => this.decide({ verdict: "kept" }));
     else if (k.name === "d") void this.run(() => this.decide({ verdict: "dropped" }));
     else if (k.name === "e") this.openEdit();
@@ -139,7 +163,7 @@ class RatifyRenderable extends BoxRenderable {
   // renderable's onKeyDown fires for every key it sees, so ctrl-s confirms from either editor while
   // plain typing stays with the textarea.
   private handleEditKey(k: KeyEvent): void {
-    if (this.busy) return;
+    if (this.busy || this.decided) return;
     if (k.ctrl && k.name === "s") void this.run(() => this.confirmEdit());
   }
 
@@ -227,7 +251,14 @@ class RatifyRenderable extends BoxRenderable {
     }
     this.decided = true;
     this.editing = false;
-    this.statusLine.content = { chunks: [fg(theme.correct)("edited")] } as StyledText;
+    this.statusLine.content = {
+      chunks: [fg(theme.correct)("edited   "), ...doneCue().chunks],
+    } as StyledText;
+    // The edited verdict landed. Focus moved to the textarea when the editor opened, so hand it back
+    // to the card — otherwise [n] would type into the (now inert) editor instead of advancing.
+    this.focus();
+    // Fire the completion edge so the host raises the "[n] next part" hint.
+    this.onComplete?.();
   }
 
   // Exactly one verdict Signal per card for keep/drop: `decided`/`busy` latch the choice so rapid
@@ -242,7 +273,9 @@ class RatifyRenderable extends BoxRenderable {
     });
     this.decided = true;
     this.statusLine.content = {
-      chunks: [fg(theme.correct)(`${decision.verdict}`)],
+      chunks: [fg(theme.correct)(`${decision.verdict}   `), ...doneCue().chunks],
     } as StyledText;
+    // The verdict is recorded — fire the completion edge so the host raises the "[n] next part" hint.
+    this.onComplete?.();
   }
 }

@@ -12,7 +12,7 @@ import {
 import type { DispatchClient } from "../client";
 import { type PrefabDef, prefabManifest } from "../prefab";
 import { theme } from "../theme";
-import { doneCue } from "./cue";
+import { cueLine, doneCue } from "./cue";
 import { runGuarded } from "./run-guarded";
 
 // Exit-ticket Prefab (CONTEXT: exit ticket — the closing bookend to the cold-resume recap
@@ -68,6 +68,7 @@ class ExitTicketRenderable extends BoxRenderable {
       paddingLeft: 1,
       paddingRight: 1,
       focusable: true,
+      focusedBorderColor: theme.accent,
     });
     this.add(
       new TextRenderable(ctx, {
@@ -80,8 +81,10 @@ class ExitTicketRenderable extends BoxRenderable {
       const chunks: TextChunk[] = [dim("• "), fg(theme.text)(it.prompt)];
       this.add(new TextRenderable(ctx, { wrapMode: "word", content: { chunks } as StyledText }));
     }
+    // The advancement cue (G10): the finish action, with "[tab] message tutor" kept discoverable while
+    // the ticket holds focus — the same footer shape every interactive prefab shows.
     this.statusLine = new TextRenderable(ctx, {
-      content: { chunks: [dim("[enter] finish")] } as StyledText,
+      content: cueLine("[enter] finish"),
     });
     this.add(this.statusLine);
     this.onKeyDown = (k) => this.handleKey(k);

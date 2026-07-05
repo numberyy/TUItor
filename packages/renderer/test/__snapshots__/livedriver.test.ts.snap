@@ -1,45 +1,45 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`a mount op puts a prefab on the Shell (golden) 1`] = `
-"Move semantics                                                 █
+"                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                               ▄
+                                                               █
+                                                               █
+                                                               █
+                                                               █
+                                                               █
+Move semantics                                                 █
 Ownership moves.                                               █
                                                                █
-                                                               █
-                                                               █
-                                                               █
-                                                               █
-                                                               █
-                                                               ▀
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
                                                                 
 "
 `;
 
 exports[`a mount/patch sequence on a Scene applies the patch incrementally (golden before/after) 1`] = `
-"┌─text────────────────────────────────────────────────────────┐ 
+"                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+┌─text────────────────────────────────────────────────────────┐ 
 │ patched                                                     │ 
 │ [n]/→ next   [tab] message tutor                            │ 
 └─────────────────────────────────────────────────────────────┘ 
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
-                                                                
                                                                 
 "
 `;

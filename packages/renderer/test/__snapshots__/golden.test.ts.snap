@@ -245,9 +245,9 @@ exports[`golden ratify @ 40 cols 1`] = `
 │ Keep this as a review card?          │
 │ MCQ · What happens when you pass a   │
 │ String by value?                     │
-│ [k] keep  [e] edit  [d] drop         │
+│ [k] keep  [e] edit  [d] drop   [tab] │
+│  message tutor                       │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -264,7 +264,7 @@ exports[`golden ratify @ 80 cols 1`] = `
 "┌─ratify───────────────────────────────────────────────────────────────────────┐
 │ Keep this as a review card?                                                  │
 │ MCQ · What happens when you pass a String by value?                          │
-│ [k] keep  [e] edit  [d] drop                                                 │
+│ [k] keep  [e] edit  [d] drop   [tab] message tutor                           │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -284,7 +284,7 @@ exports[`golden ratify @ 120 cols 1`] = `
 "┌─ratify───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ Keep this as a review card?                                                                                          │
 │ MCQ · What happens when you pass a String by value?                                                                  │
-│ [k] keep  [e] edit  [d] drop                                                                                         │
+│ [k] keep  [e] edit  [d] drop   [tab] message tutor                                                                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         
@@ -307,9 +307,9 @@ exports[`golden ratify-struggle @ 40 cols 1`] = `
 │ immutably?                           │
 │ inferred: struggled  misconceptions: │
 │  borrow_vs_move                      │
-│ [k] keep  [e] edit  [d] drop         │
+│ [k] keep  [e] edit  [d] drop   [tab] │
+│  message tutor                       │
 └──────────────────────────────────────┘
-                                        
                                         
                                         
                                         
@@ -325,7 +325,7 @@ exports[`golden ratify-struggle @ 80 cols 1`] = `
 │ Keep this as a review card?                                                  │
 │ MCQ · Which keyword borrows immutably?                                       │
 │ inferred: struggled  misconceptions: borrow_vs_move                          │
-│ [k] keep  [e] edit  [d] drop                                                 │
+│ [k] keep  [e] edit  [d] drop   [tab] message tutor                           │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -345,7 +345,7 @@ exports[`golden ratify-struggle @ 120 cols 1`] = `
 │ Keep this as a review card?                                                                                          │
 │ MCQ · Which keyword borrows immutably?                                                                               │
 │ inferred: struggled  misconceptions: borrow_vs_move                                                                  │
-│ [k] keep  [e] edit  [d] drop                                                                                         │
+│ [k] keep  [e] edit  [d] drop   [tab] message tutor                                                                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         
@@ -545,7 +545,7 @@ exports[`golden exit-ticket @ 40 cols 1`] = `
 │ One minute on what you just learned: │
 │ • What does move do?                 │
 │ • When is a value copied?            │
-│ [enter] finish                       │
+│ [enter] finish   [tab] message tutor │
 └──────────────────────────────────────┘
                                         
                                         
@@ -565,7 +565,7 @@ exports[`golden exit-ticket @ 80 cols 1`] = `
 │ One minute on what you just learned:                                         │
 │ • What does move do?                                                         │
 │ • When is a value copied?                                                    │
-│ [enter] finish                                                               │
+│ [enter] finish   [tab] message tutor                                         │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
@@ -585,7 +585,7 @@ exports[`golden exit-ticket @ 120 cols 1`] = `
 │ One minute on what you just learned:                                                                                 │
 │ • What does move do?                                                                                                 │
 │ • When is a value copied?                                                                                            │
-│ [enter] finish                                                                                                       │
+│ [enter] finish   [tab] message tutor                                                                                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                                                                         
                                                                                                                         

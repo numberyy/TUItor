@@ -36,13 +36,21 @@ import { theme } from "./theme";
 //
 // Inside either mode the layout is the "bounded stage + plan spine" column (the owner's locked
 // lesson layout): a pinned `you-are-here` plan SPINE on TOP (the overview-map of the Syllabus,
-// driven by setSpine), then a sticky-to-bottom ScrollBox TRANSCRIPT (where `flow` Artifacts land
+// driven by setSpine), then a BOTTOM-ANCHORED ScrollBox TRANSCRIPT (where `flow` Artifacts land
 // as blocks and finished activities collapse to one-line summaries), then a bounded STAGE that
-// hosts the active `focus` activity (clamped to a fraction of the viewport, scrolling within if
-// taller — never a full-screen takeover), then the always-visible learner-message INPUT, then the
-// pinned FOOTER (where `pinned` Artifacts — the status bar — sit). The input bar is ALWAYS visible:
-// a focus activity mounts into the stage, never hiding the column. `overlay` stays render-deferred
-// (roadmap 01) — mounting one is refused plainly.
+// hosts the active `focus` activity (fitted to its content, clamped to a fraction of the viewport
+// and scrolling within if taller — never a full-screen takeover), then the always-visible
+// learner-message INPUT, then the pinned FOOTER (where `pinned` Artifacts — the status bar — sit).
+// The input bar is ALWAYS visible: a focus activity mounts into the stage, never hiding the column.
+// `overlay` stays render-deferred (roadmap 01) — mounting one is refused plainly.
+//
+// The column reads BOTTOM-UP, like a chat (the lesson-layout fix from live dogfooding): transcript
+// blocks hug the bottom of their region (directly above the stage and input) and the stage hugs its
+// activity's real height, so narration → folded steps → the active card → the input form ONE
+// connected block at the bottom of the screen, and the free space of a young session collects in
+// ONE place — under the plan rail — where it fills naturally as the lesson grows. The old posture
+// (top-aligned transcript + a stage that always reserved its full clamp) stranded a small card
+// between two ~10-row voids on a 40-row terminal — "a small box lost in emptiness" (owner, live).
 
 export type ShellMode = "split-footer" | "alternate-screen";
 
@@ -332,16 +340,24 @@ export class Shell {
       flexShrink: 0,
       scrollY: true,
     });
-    // Top-aligned with sticky scroll: blocks fill the floor from the top and the view
-    // follows new content as it grows. (opentui's `stickyStart: "bottom"` pushes short
-    // content out of view — a weeks-old-API rough edge, cross-cutting §watch — so the
-    // transcript keeps the boring, correct top alignment.)
+    // BOTTOM-ANCHORED with sticky scroll (the lesson-layout fix): blocks hug the bottom of the
+    // transcript region — directly above the stage/input — so the narration reads connected to the
+    // active activity instead of sitting at the very top with a dead void between them, and once
+    // content overflows the view follows the newest block (scrolling up disengages, scrolling back
+    // to the bottom re-engages — opentui's stickyStart re-engage point). The anchoring needs BOTH
+    // halves: `stickyStart: "bottom"` alone was the old §watch rough edge (short content out of
+    // view) because the ScrollBox's scroll content is min-height 100% of the viewport with children
+    // TOP-aligned inside it — `contentOptions.justifyContent: "flex-end"` is what pins a short
+    // session's blocks to the visible bottom edge while the sticky half owns the overflow case
+    // (verified empirically against opentui 0.4.1; lesson-layout tests lock the pairing).
     this.transcript = new ScrollBoxRenderable(renderer, {
       id: "transcript",
       flexGrow: 1,
       width: "100%",
       stickyScroll: true,
+      stickyStart: "bottom",
       scrollY: true,
+      contentOptions: { justifyContent: "flex-end" },
     });
     // The bounded STAGE (Phase 3a/3b): the active focus activity lands here, clamped to a fraction of
     // the viewport (set per-mount) and scrolling within if taller — never the whole screen. flexShrink:0
@@ -468,16 +484,44 @@ export class Shell {
     // A prior stage activity yields first — focus is a takeover, not a stack. Clear (and destroy) it so
     // only the freshest activity is on the stage.
     this.clearStage();
-    // Expand the collapsed stage to fit its activity, CLAMPED to a fraction of the live viewport (read
-    // per-mount so a resized terminal adapts), with a floor for tiny terminals; the ScrollBox scrolls
-    // within if the activity is taller than the clamp.
+    // Open the stage for its activity, CLAMPED to a fraction of the live viewport (read per-mount so a
+    // resized terminal adapts), with a floor for tiny terminals; the ScrollBox scrolls within if the
+    // activity is taller than the clamp. The ScrollBox cannot content-size itself — its scroll content
+    // is min-height 100% of the viewport, so `height: "auto"` resolves to the maxHeight clamp, not the
+    // activity (the live "small card lost in a 22-row void" gap) — so the stage opens AT the clamp for
+    // this first frame and FITS to the activity's measured rows on the first layout pass below.
     this.stage.height = "auto";
     this.stage.maxHeight = this.stageMaxRows();
     this.stage.add(renderable);
     this.stageActivity = { id: renderable.id, renderable };
     this.mounted.set(renderable.id, renderable);
+    // Fit the stage to the activity's real height (Phase 3b sharpened: content-height, not clamp-height).
+    // The activity's own laid-out height IS its natural content height — the stage's scroll content never
+    // constrains children — so the measure is honest, and onSizeChange re-fires on every later size change:
+    // a worked example that reveals more steps grows the stage back (still clamped), a shrinking one gives
+    // the rows straight back to the transcript. Chained after any handler the activity already owns (none
+    // of today's prefab/PluginHost roots set one, but a future one must not be silently clobbered).
+    const priorOnSizeChange = renderable.onSizeChange;
+    renderable.onSizeChange = () => {
+      priorOnSizeChange?.call(renderable);
+      this.fitStage();
+    };
     renderable.focus();
     return { id: renderable.id, renderable };
+  }
+
+  // Fit the open stage to its activity's measured rows, clamped (the content-height stage). Reads the
+  // activity's LAID-OUT height, so a pre-layout call (no measure yet) is a no-op — the onSizeChange wire
+  // in mountFocus re-invokes it the moment the real measure lands, and again whenever it changes. Fixed
+  // (numeric) height, so the transcript above can never bleed into a fitted stage, and a short card
+  // reserves exactly its own rows instead of the whole clamp as dead padding below it.
+  private fitStage(): void {
+    const t = this.stageActivity;
+    if (!t) return;
+    const rows = t.renderable.height;
+    if (typeof rows !== "number" || rows <= 0) return;
+    this.stage.height = Math.min(rows, this.stageMaxRows());
+    this.renderer.requestRender();
   }
 
   // The clamped stage height in rows (Phase 3b): a fraction of the live viewport, floored for tiny
@@ -563,7 +607,15 @@ export class Shell {
   // reaches the agent's next Digest), `sink` forwards declared events, `load` dynamic-imports the source.
   // Returns the host so the caller can run admission gates against it (M2) before/after mount.
   async mountGeneratedComponent(
-    component: { name: string; version: string; source: string; manifest: Manifest },
+    component: {
+      name: string;
+      version: string;
+      source: string;
+      manifest: Manifest;
+      // Instance props off the mount artifact — frozen into host.props by the PluginHost. Absent →
+      // {} (the pre-props mounts render exactly as before).
+      props?: Record<string, unknown>;
+    },
     placement: Placement = "flow",
     seams: {
       handle: string;
@@ -577,6 +629,7 @@ export class Shell {
       sink: seams.sink,
       report: seams.report,
       load: seams.load,
+      props: component.props,
     });
     const placed = this.mountComponent(host, placement);
     return { ...placed, host };

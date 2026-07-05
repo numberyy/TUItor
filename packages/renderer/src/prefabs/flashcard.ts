@@ -126,7 +126,9 @@ class FlashcardRenderable extends BoxRenderable {
       // action and keeps "[tab] message tutor" discoverable while the card holds focus.
       return cueLine("[space] flip  [h] hint  [r] reveal");
     }
-    return { chunks: [dim("grade: [1] again  [2] hard  [3] good  [4] easy")] } as StyledText;
+    // Flipped, ungraded: the grade keys — still through cueLine so "[tab] message tutor" stays
+    // discoverable in this state too (it is the same footer, just a different action verb).
+    return cueLine("grade: [1] again  [2] hard  [3] good  [4] easy");
   }
 
   private handleKey(k: KeyEvent): void {
