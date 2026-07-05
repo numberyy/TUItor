@@ -214,17 +214,32 @@ describe("Mount Refusal paths (each named)", () => {
       ),
     );
     expect(r.refused).toBe("mount");
-    expect(r.reason).toContain("unreviewed code");
+    // A name-only mount of a NEVER-generated component now refuses on the missing stored row (the
+    // attach runs before the trust decision so the review pane can show real source) — there is
+    // nothing to review yet, so "generate it first" is the honest steer. The Restricted refusal for a
+    // component that IS stored (the "unreviewed code" reason) is covered in component-trust.test.ts.
+    expect(r.reason).toContain("generate it");
   });
 
   test("the SAME Generated Component mounts in a clean session (the check is the taint, not the kind)", () => {
     const { db, d } = mk();
     openSession(db, "s", false);
+    // The artifact carries its source inline (an agent re-authoring it on the mount, or a test stand-in),
+    // so the clean session mounts it directly — the taint check is what's exercised here, not the
+    // name-only library attach (which Refuses an unstored name; covered in component-trust.test.ts).
     const m = ok(
       d.handle(
         req(
           "mount",
-          { handle: "h", artifact: { kind: "generated_component", name: "viz", version: "1.0.0" } },
+          {
+            handle: "h",
+            artifact: {
+              kind: "generated_component",
+              name: "viz",
+              version: "1.0.0",
+              source: "export default () => null;",
+            },
+          },
           10,
           "c0",
           "s",

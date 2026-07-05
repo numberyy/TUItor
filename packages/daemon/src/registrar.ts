@@ -1150,9 +1150,15 @@ export class Registrar {
       )
       .get(episode, ...concepts);
     if (!encoded || encoded.n === 0) {
+      // The reason names the CONCRETE next move, not just the rule (live-dogfood: refusal ergonomics —
+      // an agent hit this repeatedly because "encode it first" never said what artifact counts). What
+      // counts is exactly what the mount route's encoding record accepts: a scene of any kind, or the
+      // flashcard / worked-example / editor prefabs (dispatch's ENCODING_PREFABS — a sync test walks
+      // that set against this string so the list can never silently drift). The escape hatch names its
+      // literal mount param, `coupledPretest: true`, so the agent can act without a docs round-trip.
       return refuse(
         "mount",
-        `no encoding this session for ${concepts.join(", ")}; a first interactive quiz on a never-encoded Concept is premature retrieval — encode it first (scene/worked-example), or author it as one coupled-pretest unit`,
+        `no encoding this session for ${concepts.join(", ")}; a first interactive quiz on a never-encoded Concept is premature retrieval — FIRST mount an artifact that encodes it (a scene of any kind, or a flashcard / worked-example / editor prefab) with concept set to one of them (e.g. "${concepts[0]}"), then re-mount this quiz; OR, if the quiz is authored as one coupled-pretest unit (question + answer-bearing instruction + corrective feedback together), re-mount it with coupledPretest: true`,
         ENCODE_BEFORE_TEST_ALTERNATIVES,
       );
     }

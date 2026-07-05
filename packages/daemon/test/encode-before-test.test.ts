@@ -5,6 +5,7 @@ import {
   ENCODE_FIRST_ALTERNATIVE,
   type Scene,
 } from "@tuitor/schemas";
+import { ENCODING_PREFABS } from "../src/dispatch";
 import { Dispatch, openDb } from "../src/index";
 import { HINTS, MCQ, REF, req } from "./helpers";
 
@@ -88,6 +89,21 @@ describe("Registrar.mayMountInteractive — server-side encoding state, mirrors 
     expect(r.refused).toBe("mount");
     expect(r.reason).toContain("c1");
     expect(r.permitted).toEqual([ENCODE_FIRST_ALTERNATIVE, COUPLED_PRETEST_ALTERNATIVE]);
+  });
+
+  // Refusal ergonomics (live-dogfood): the reason must name the CONCRETE next move, not just the rule —
+  // an agent hit this gate repeatedly because "encode it first" never said which artifacts count. The
+  // reason string names EVERY encoding shape the mount route records (a scene by kind, plus each
+  // ENCODING_PREFABS member — walked here from the dispatch set itself, so a prefab added there without
+  // updating the steer fails this test) and the literal escape-hatch param, `coupledPretest: true`.
+  test("the encode-before-test reason names every encoding artifact kind and the coupledPretest param (sync-checked)", () => {
+    const { call } = seed();
+    const r = refusal(call("mount", { handle: "q", artifact: quiz("i1"), concept: "c1" }));
+    expect(r.reason).toContain("scene");
+    for (const prefab of ENCODING_PREFABS) expect(r.reason).toContain(prefab);
+    // The steer names the Concept to encode as a literal mount param the agent can copy.
+    expect(r.reason).toContain('concept set to one of them (e.g. "c1")');
+    expect(r.reason).toContain("coupledPretest: true");
   });
 
   test("scene-first then quiz: the scene ENCODES the Concept, so the quiz then mounts", () => {

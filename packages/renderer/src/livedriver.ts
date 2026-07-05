@@ -374,6 +374,7 @@ export class LiveDriver {
         version: op.artifact.version,
         source: op.artifact.source,
         manifest: op.artifact.manifest,
+        props: op.artifact.props,
       }).catch((e) => this.floorFailedMount(op, e));
       return;
     }
@@ -502,7 +503,13 @@ export class LiveDriver {
   // the verdict via recordAdmission (so `tuitor bless` can later verify it with no renderer, M2).
   private async applyComponentMount(
     op: Extract<CanvasOp, { type: "mount" }>,
-    component: { name: string; version: string; source: string; manifest: Manifest },
+    component: {
+      name: string;
+      version: string;
+      source: string;
+      manifest: Manifest;
+      props?: Record<string, unknown>;
+    },
   ): Promise<void> {
     const deps = this.componentDeps;
     if (!deps) return;
@@ -542,6 +549,7 @@ export class LiveDriver {
         version: component.version,
         source: component.source,
         manifest: component.manifest,
+        props: component.props,
       },
       op.placement,
       {

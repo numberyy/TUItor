@@ -38,6 +38,13 @@ export const MountArtifact = z.discriminatedUnion("kind", [
     // The component's manifest (plans/09) — the Floor's source text, declared events, props
     // schema, and capability requests the rung gate reads, all parseable without running `source`.
     manifest: Manifest.optional(),
+    // Instance props, handed frozen to the component factory as host.props (additive, adversarial-
+    // review finding: the generateComponent description teaches components to read host.props, but
+    // without this field no props could ever reach a live component — every mount rendered {}).
+    // This is also what makes a LIBRARY component reusable: the same stored source mounts with new
+    // data. Shape-checking against the manifest's propsSchema stays the component's own concern (a
+    // throw on bad props lands on the Floor via the PluginHost supervisor, never a crash).
+    props: z.record(z.string(), z.unknown()).optional(),
   }),
 ]);
 export type MountArtifact = z.infer<typeof MountArtifact>;

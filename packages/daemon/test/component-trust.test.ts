@@ -226,6 +226,212 @@ describe("Rung-aware mount taint check", () => {
       d.handle(req("mount", { handle: "h2", artifact: gc("fresh", "1.0.0") }, 11, "c1", "s")),
     );
   });
+
+  // The live T3 source-attach (Trusted path): the real agent mounts a generated component by
+  // name@version ONLY (generateComponent never returns the source), so the mount artifact carries no
+  // source/manifest — the daemon must attach the STORED source+manifest from the library before the op
+  // is delivered, or the renderer floors it. A name-only artifact is built INLINE here (not via gc(),
+  // which always adds source) to exercise exactly the agent's shape. Mutation-check: drop the
+  // source-attach in the mount route and the delivered op has source undefined → the assertion RED.
+  test("a Trusted-session generated_component mount with a NAME-ONLY artifact gets the stored source attached", () => {
+    const { db, d, lib } = mk();
+    const SRC =
+      'import { BoxRenderable } from "@opentui/core";\nexport const component = () => {};';
+    lib.store({
+      name: "viz",
+      version: "1.0.0",
+      source: SRC,
+      manifest: manifestFor("viz", "1.0.0", "a stored visualizer"),
+      birthSession: "s",
+      tainted: false,
+    });
+    openSession(db, "s", false);
+    const ops: CanvasOp[] = [];
+    d.subscribeCanvas("s", (op) => ops.push(op));
+    ok(
+      d.handle(
+        req(
+          "mount",
+          { handle: "h", artifact: { kind: "generated_component", name: "viz", version: "1.0.0" } },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    const mount = ops.find((o) => o.type === "mount");
+    expect(mount).toBeDefined();
+    if (mount?.type !== "mount") throw new Error("expected mount op");
+    if (mount.artifact.kind !== "generated_component") throw new Error("expected gc artifact");
+    expect(mount.artifact.source).toBe(SRC); // the stored source was attached
+    expect(mount.artifact.manifest).toBeDefined(); // and the stored manifest too (the renderer needs both)
+  });
+
+  // The honest steer: a Trusted-session name-only mount of a component the library never stored is
+  // Refused (it was never generated), not silently floored. The agent learns to generate it first.
+  test("a Trusted-session generated_component mount for a name with NO stored component is Refused", () => {
+    const { db, d } = mk();
+    openSession(db, "s", false);
+    const r = refusal(
+      d.handle(
+        req(
+          "mount",
+          {
+            handle: "h",
+            artifact: { kind: "generated_component", name: "ghost", version: "9.9.9" },
+          },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    expect(r.refused).toBe("mount");
+    expect(r.reason).toContain("ghost@9.9.9");
+    expect(r.reason).toContain("in the library");
+  });
+
+  // Trust-safety regression: the source-attach is TRUSTED-path only. A Restricted session mounting a
+  // fresh (stored-but-quarantined) component by name STILL routes through review-to-unlock and is
+  // Refused — the attach (which sits AFTER the Restricted branch, gated on a MISSING source) never runs
+  // for it, so no stored source is mounted unreviewed. The alternative steers to approveComponent.
+  test("a Restricted-session name-only mount of a stored fresh component is STILL Refused (no attach bypass)", () => {
+    const { db, d, lib } = mk();
+    seedQuarantined(lib, "viz", "1.0.0", "a stored-but-quarantined visualizer");
+    openSession(db, "s", true);
+    const r = refusal(
+      d.handle(
+        req(
+          "mount",
+          { handle: "h", artifact: { kind: "generated_component", name: "viz", version: "1.0.0" } },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    expect(r.refused).toBe("mount");
+    expect(r.permitted.some((p) => p.method === "approveComponent")).toBe(true);
+  });
+
+  // The critical taint-bypass finding (adversarial review of the attach): a stored component whose
+  // BIRTH session was Restricted (tainted=1) must not silently execute in a later Trusted session via
+  // the name-only attach — unreviewed code from a poisoned ingest would ride in under an innocent
+  // name@version. The Trusted mount goes through the same review-to-unlock, with an honest
+  // tainted-origin reason. Mutation-check: key the trust decision only on isRestricted(session) and
+  // this mounts silently → RED.
+  test("a TRUSTED-session name-only mount of a TAINTED-ORIGIN stored component is Refused with the review steer", () => {
+    const { db, d, lib } = mk();
+    lib.store({
+      name: "viz",
+      version: "1.0.0",
+      source: GC_SOURCE,
+      manifest: manifestFor("viz", "1.0.0", "born in a restricted session"),
+      birthSession: "poisoned",
+      tainted: true,
+    });
+    openSession(db, "s", false); // the session itself is CLEAN
+    const ops: CanvasOp[] = [];
+    d.subscribeCanvas("s", (op) => ops.push(op));
+    const r = refusal(
+      d.handle(
+        req(
+          "mount",
+          { handle: "h", artifact: { kind: "generated_component", name: "viz", version: "1.0.0" } },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    expect(r.refused).toBe("mount");
+    expect(r.reason).toContain("tainted origin");
+    expect(r.permitted.some((p) => p.method === "approveComponent")).toBe(true);
+    // The review pane received the STORED source — the human reviews the real code, not "".
+    const review = ops.find((o) => o.type === "review_component");
+    if (review?.type !== "review_component") throw new Error("expected review_component");
+    expect(review.source).toBe(GC_SOURCE);
+    // And after the user approves that exact source, it mounts (the review is the boundary).
+    ok(
+      d.handle(
+        req(
+          "approveComponent",
+          { name: "viz", version: "1.0.0", source: GC_SOURCE },
+          11,
+          "c1",
+          "s",
+          "renderer",
+        ),
+      ),
+    );
+    ok(
+      d.handle(
+        req(
+          "mount",
+          {
+            handle: "h2",
+            artifact: { kind: "generated_component", name: "viz", version: "1.0.0" },
+          },
+          12,
+          "c2",
+          "s",
+        ),
+      ),
+    );
+  });
+
+  // The review-pane emptiness finding: a Restricted-session NAME-ONLY mount used to push
+  // `artifact.source ?? ""` — the human reviewed an empty pane and the unlock could never complete.
+  // The stored source is attached BEFORE the trust decision, so the pane shows the real code.
+  test("a Restricted-session NAME-ONLY mount pushes the STORED source to the review pane (not empty)", () => {
+    const { db, d, lib } = mk();
+    seedQuarantined(lib, "viz", "1.0.0", "a stored-but-quarantined visualizer");
+    openSession(db, "s", true);
+    const ops: CanvasOp[] = [];
+    d.subscribeCanvas("s", (op) => ops.push(op));
+    refusal(
+      d.handle(
+        req(
+          "mount",
+          { handle: "h", artifact: { kind: "generated_component", name: "viz", version: "1.0.0" } },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    const review = ops.find((o) => o.type === "review_component");
+    if (review?.type !== "review_component") throw new Error("expected review_component");
+    expect(review.source).toBe('export default () => "viz";'); // seedQuarantined's stored source
+    expect(review.source).not.toBe("");
+  });
+
+  // The blessed-manifest finding: a Restricted-session name-only mount of a BLESSED component
+  // substituted only the reviewed source — without the manifest the renderer's source+manifest
+  // requirement floors it. The whole reviewed row (source AND manifest) is delivered now.
+  test("a Restricted-session NAME-ONLY mount of a BLESSED component delivers source AND manifest", () => {
+    const { db, d, lib } = mk();
+    seedBlessed(lib, "viz", "1.0.0", "a blessed visualizer");
+    openSession(db, "s", true);
+    const ops: CanvasOp[] = [];
+    d.subscribeCanvas("s", (op) => ops.push(op));
+    ok(
+      d.handle(
+        req(
+          "mount",
+          { handle: "h", artifact: { kind: "generated_component", name: "viz", version: "1.0.0" } },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    const mount = ops.find((o) => o.type === "mount");
+    if (mount?.type !== "mount") throw new Error("expected mount op");
+    if (mount.artifact.kind !== "generated_component") throw new Error("expected gc artifact");
+    expect(mount.artifact.source).toBe('export default () => "viz";');
+    expect(mount.artifact.manifest).toBeDefined();
+  });
 });
 
 describe("Component Dispatch routes", () => {

@@ -463,6 +463,32 @@ function disallowedCapability(manifest: Manifest, rung: Rung | undefined): Capab
   return manifest.capabilities.find((c) => c !== "none");
 }
 
+// nextFreeVersion (live-dogfood: refusal ergonomics). The already-exists Refusal must STEER, not just
+// block: a live agent hit "component X@1.0.0 already exists" and then blindly probed 1.0.1 → 1.0.4 one
+// generateComponent call at a time, burning a full model turn per guess, because the refusal never said
+// which version was actually free. Compute the smallest patch bump ABOVE the highest stored semver
+// version of the name, so the refusal (and its permitted alternative) can name a version guaranteed
+// unstored — strictly greater than every parseable stored version, and a non-semver stored string can
+// never collide with a well-formed `maj.min.patch+1`. Manifest.version is a free-form string at the
+// schema, so versions that do not parse as `\d+.\d+.\d+` are skipped; when NONE parse there is no
+// honest number to name and this returns undefined (the refusal then steers without inventing one).
+function nextFreeVersion(versions: string[]): string | undefined {
+  let max: [number, number, number] | undefined;
+  for (const v of versions) {
+    const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v);
+    if (!m) continue;
+    const p: [number, number, number] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    if (
+      !max ||
+      p[0] > max[0] ||
+      (p[0] === max[0] && (p[1] > max[1] || (p[1] === max[1] && p[2] > max[2])))
+    ) {
+      max = p;
+    }
+  }
+  return max ? `${max[0]}.${max[1]}.${max[2] + 1}` : undefined;
+}
+
 // Encode-before-test prefab classification (audit P0-1; pre-v1 audit §2c). The daemon owns the
 // pedagogy precondition, so it keeps its own small classification of prefab NAMES — it cannot reach
 // the renderer's registry (the renderer is a client). Two sets, both narrow on purpose:
@@ -477,7 +503,15 @@ function disallowedCapability(manifest: Manifest, rung: Rung | undefined): Capab
 //    against a never-encoded Concept this session is Refused (mayMountInteractive), unless the agent
 //    declared it a coupled-pretest. A flashcard is an encoding event (front shown), so it is NOT here;
 //    nor is the editor (active manipulation on shown code, not premature retrieval).
-const ENCODING_PREFABS: ReadonlySet<string> = new Set(["flashcard", "worked-example", "editor"]);
+// Exported for the encode-before-test refusal's sync test only: the Registrar's refusal reason names
+// these prefabs verbatim as "what counts as encoding" (mayMountInteractive), and a set member the
+// reason forgets to name would send the agent to a needlessly narrow fix — the test walks this set
+// against the reason string so the two can never drift apart.
+export const ENCODING_PREFABS: ReadonlySet<string> = new Set([
+  "flashcard",
+  "worked-example",
+  "editor",
+]);
 const GATED_INTERACTIVE_PREFABS: ReadonlySet<string> = new Set(["quiz"]);
 
 // Prefabs that embed a full Scene (with steps) the learner pages through: the engagement law must
@@ -1532,17 +1566,62 @@ const ROUTES = {
           );
         }
       }
-      // The mount-gate restriction check (ADR-0019/0027): in a Restricted session a fresh generated
-      // component mounts only if blessed/installed (reviewed source substituted) or approved-for-this-
-      // session. The whole trust decision lives in the Trust module; here we only consult it and either
-      // mount the verdict's source or return its Refusal.
-      if (artifact.kind === "generated_component" && trust.isRestricted(session)) {
-        const verdict = trust.mayMountRestricted(session, artifact, {
-          library,
-          approvals,
-          pushReviewComponent,
-          refuse: refuseResult,
-        });
+      // The stored-row attach (the live T3 fix, restructured after adversarial review): the real agent
+      // flow mounts a generated component by name@version ONLY — generateComponent returns
+      // {id,name,version,rung}, never the source, so the agent cannot (and must not) re-send it.
+      // Resolve the stored row BEFORE the trust decision, for three reasons the review surfaced:
+      //   1. the Restricted review-to-unlock pane must show the REAL stored source (a name-only mount
+      //      used to push "" — the human reviewed nothing and the unlock could never complete);
+      //   2. the renderer's mount seam needs source AND manifest, so both are attached;
+      //   3. the Trusted path must see the stored row's PROVENANCE (tainted birth session) instead of
+      //      silently executing it — the critical taint-bypass finding.
+      // An inline-source mount (a test, or an agent re-sending its own text) skips the lookup and
+      // behaves exactly as before. A name with nothing stored is Refused (an honest steer: generate it
+      // first).
+      // Keyed on a MISSING source only: an inline-source mount (a test, or an agent re-sending its own
+      // text) is this session's own authorship — it skips the lookup and behaves exactly as before,
+      // manifest or not. The provenance concern is exclusive to the attach path, where the agent mounts
+      // code it has never seen.
+      let storedTaintedOrigin = false;
+      if (artifact.kind === "generated_component" && artifact.source === undefined) {
+        const id = `${artifact.name}@${artifact.version}`;
+        const stored = library.get(id);
+        if (!stored) {
+          return refuseResult(
+            "mount",
+            `no component ${id} in the library — generate it (searchComponents, then generateComponent) before mounting`,
+          );
+        }
+        artifact = {
+          ...artifact,
+          source: artifact.source ?? stored.source,
+          manifest: artifact.manifest ?? stored.manifest,
+        };
+        storedTaintedOrigin = stored.tainted;
+      }
+      // The mount-gate trust check (ADR-0019/0020/0027): the review decision runs when the SESSION is
+      // Restricted (the classic gate) — or when a TRUSTED session mounts a stored component whose birth
+      // session was Restricted (tainted origin): unreviewed code from a poisoned ingest must not ride
+      // into a later clean session under an innocent name@version. The decision is identical either way
+      // (blessed/installed substitute the human-reviewed row and pass — the review at bless IS the
+      // boundary, ADR-0019; anything else needs this-session review-to-unlock, and the pane now shows
+      // the stored source attached above). The whole trust decision lives in the Trust module; here we
+      // only consult it and either mount the verdict's artifact or return its Refusal.
+      if (
+        artifact.kind === "generated_component" &&
+        (trust.isRestricted(session) || storedTaintedOrigin)
+      ) {
+        const verdict = trust.mayMountRestricted(
+          session,
+          artifact,
+          {
+            library,
+            approvals,
+            pushReviewComponent,
+            refuse: refuseResult,
+          },
+          trust.isRestricted(session) ? "restricted-session" : "tainted-origin",
+        );
         if (!verdict.ok) return verdict.refusal;
         artifact = verdict.artifact;
       }
@@ -1679,13 +1758,35 @@ const ROUTES = {
       }
       const id = `${p.manifest.name}@${p.manifest.version}`;
       if (library.get(id)) {
+        // The refusal steers with the LIBRARY's answer, not a bare "bump the version" (live-dogfood:
+        // an agent blindly probed 1.0.1→1.0.4 one refused call at a time). Name every stored version
+        // of this name and compute the next FREE one, and lead with the cheaper move the agent kept
+        // missing: a stored component needs no re-generation at all — the mount route attaches the
+        // stored source when a generated_component artifact arrives by name@version with no source.
+        const versions = library
+          .overview()
+          .filter((c) => c.name === p.manifest.name)
+          .map((c) => c.version);
+        const next = nextFreeVersion(versions);
         return refuseResult(
           "generateComponent",
-          `component ${id} already exists; bump the version to re-author (a generated component never clobbers a reviewed row)`,
+          `component ${id} already exists (stored versions of "${p.manifest.name}": ${versions.join(", ")}) — a stored component never needs regenerating: mount it directly by name@version and the daemon attaches its stored source; to author a genuinely NEW revision, ${next ? `use version ${next} (the next free one)` : "pick a version not listed above"} — a generated component never clobbers a reviewed row`,
           [
             {
+              method: "mount",
+              description: `mount the stored component as-is: {kind:"generated_component", name:"${p.manifest.name}", version:"${p.manifest.version}"} — no source field needed`,
+            },
+            ...(next
+              ? [
+                  {
+                    method: "generateComponent",
+                    description: `re-author under the next free version, ${next}`,
+                  },
+                ]
+              : []),
+            {
               method: "searchComponents",
-              description: "reuse a blessed component, or pick a new version",
+              description: "reuse a blessed component instead of regenerating",
             },
           ],
         );
@@ -2413,7 +2514,17 @@ export class Dispatch {
     }
     const p = r.params.safeParse(req.params);
     if (!p.success) {
-      return refusalResponse(req, req.method, `malformed params: ${p.error.message}`);
+      // A raw Zod dump names paths, not the move (live-dogfood: refusal ergonomics). For `propose` —
+      // the deepest params shape on the wire and the seam agents most often malform — prefix a
+      // one-line human steer naming the usual cause before the machine detail: proposal fields left
+      // BESIDE the `proposal` wrapper instead of inside it, or a body/hints shape that does not match
+      // the graderType's admitted formats. Propose-only on purpose: the other routes' params are flat
+      // enough that the Zod paths already read as a steer, and a blanket preamble would bury them.
+      const steer =
+        req.method === "propose"
+          ? "propose takes {proposal: {id, graderType, prompt, body, hints, artifactRef, conceptLinks, activityId}, session} — the usual cause is a proposal field placed beside `proposal` instead of inside it, or a body/hints shape that does not match the graderType; the issues below name the exact paths. "
+          : "";
+      return refusalResponse(req, req.method, `${steer}malformed params: ${p.error.message}`);
     }
 
     const session = sessionOf(req);

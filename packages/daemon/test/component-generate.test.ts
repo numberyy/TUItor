@@ -127,6 +127,88 @@ describe("generateComponent", () => {
       ),
     );
     expect(r.reason).toContain("already exists");
+    // Refusal ergonomics (live-dogfood): the refusal STEERS — it names the next FREE version (an agent
+    // once probed 1.0.1→1.0.4 blindly, one refused call per guess) and reminds that a stored component
+    // mounts directly by name@version, no regeneration. Both moves also ride `permitted`.
+    expect(r.reason).toContain("1.0.1");
+    expect(r.reason).toContain("mount it directly");
+    expect(r.permitted.map((a) => a.method)).toEqual([
+      "mount",
+      "generateComponent",
+      "searchComponents",
+    ]);
+    expect(r.permitted[0]?.description).toContain('name:"viz", version:"1.0.0"');
+    expect(r.permitted[1]?.description).toContain("1.0.1");
+  });
+
+  // The next-free-version steer is computed from the LIBRARY, not by bumping the collided id: with
+  // 1.0.0 AND 1.0.1 stored, naming 1.0.1 would send the agent straight into a second collision — the
+  // exact turn-burning loop the steer exists to kill. The refusal must name 1.0.2 and list both rows.
+  test("the already-exists steer names the next free version ABOVE every stored one, not the collided+1", () => {
+    const { db, d } = mk();
+    openSession(db, "s");
+    for (const [i, version] of ["1.0.0", "1.0.1"].entries()) {
+      ok(
+        d.handle(
+          req(
+            "generateComponent",
+            { source: GOOD_SOURCE, manifest: manifestFor("viz", version) },
+            10 + i,
+            `c${i}`,
+            "s",
+          ),
+        ),
+      );
+    }
+    const r = refusal(
+      d.handle(
+        req(
+          "generateComponent",
+          { source: GOOD_SOURCE, manifest: manifestFor("viz", "1.0.0") },
+          12,
+          "c2",
+          "s",
+        ),
+      ),
+    );
+    expect(r.reason).toContain('stored versions of "viz": 1.0.0, 1.0.1');
+    expect(r.reason).toContain("use version 1.0.2");
+    expect(r.permitted.find((a) => a.method === "generateComponent")?.description).toContain(
+      "1.0.2",
+    );
+  });
+
+  // Manifest.version is a free-form string: when no stored version parses as semver there is no honest
+  // next number to name, so the refusal steers without inventing one (and drops the re-author
+  // alternative rather than carrying a fabricated version the library might still collide on).
+  test("a non-semver collision steers honestly without inventing a next version", () => {
+    const { db, d } = mk();
+    openSession(db, "s");
+    ok(
+      d.handle(
+        req(
+          "generateComponent",
+          { source: GOOD_SOURCE, manifest: manifestFor("viz", "beta") },
+          10,
+          "c0",
+          "s",
+        ),
+      ),
+    );
+    const r = refusal(
+      d.handle(
+        req(
+          "generateComponent",
+          { source: GOOD_SOURCE, manifest: manifestFor("viz", "beta") },
+          11,
+          "c1",
+          "s",
+        ),
+      ),
+    );
+    expect(r.reason).toContain("already exists");
+    expect(r.reason).toContain("pick a version not listed above");
+    expect(r.permitted.map((a) => a.method)).toEqual(["mount", "searchComponents"]);
   });
 
   test("a component generated in a tainted session carries the session's taint provenance", () => {

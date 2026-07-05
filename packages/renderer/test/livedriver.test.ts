@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { BoxRenderable } from "@opentui/core";
 import { Dispatch, openDb } from "@tuitor/daemon";
 import type { CanvasOp, Manifest, Scene } from "@tuitor/schemas";
@@ -766,6 +769,35 @@ test("a generated_component op mounts through the PluginHost, not the Floor (M5)
   }
 });
 
+// Props round-trip (adversarial-review finding): the generateComponent description teaches components
+// to read host.props, but the artifact's props never reached the PluginHost — every live component got
+// frozen {}. The mount artifact's `props` must arrive as host.props. Mutation-check: drop the `props:`
+// threading in applyComponentMount (or Shell.mountGeneratedComponent) and host.props is {} → RED.
+test("a generated_component op's props arrive as the component's host.props", async () => {
+  const propsReader: GeneratedComponentModule["component"] = ({ ctx, container, props }) => {
+    const p = props as { label?: string };
+    container.add(
+      new BoxRenderable(ctx, {
+        id: "props-card",
+        border: true,
+        width: "100%",
+        title: `got:${p.label ?? "NOTHING"}`,
+      }),
+    );
+  };
+  const { driver, renderOnce, frame, dispose } = await componentShell(propsReader);
+  try {
+    const op = componentOp();
+    if (op.artifact.kind !== "generated_component") throw new Error("expected gc artifact");
+    driver.apply({ ...op, artifact: { ...op.artifact, props: { label: "FROM-THE-MOUNT" } } });
+    await settle();
+    await renderOnce();
+    expect(frame()).toContain("got:FROM-THE-MOUNT");
+  } finally {
+    dispose();
+  }
+});
+
 // M5: a CRASHING generated_component is floored by the PluginHost AND a component_crash event is emitted
 // (so the traceback reaches the agent's next Digest), plus a recordComponentCrash. Mutation-check: drop
 // the `report` wiring in applyComponentMount and no component_crash emitEvent fires → RED.
@@ -802,6 +834,80 @@ test("a crashing generated_component floors and emits a component_crash event (M
     expect(client.calls.some((c) => c.method === "recordComponentMount")).toBe(false);
   } finally {
     dispose();
+  }
+});
+
+// M5 E2E (the REAL loader): the prior M5 test injects `load: async () => ({ component: factory })` — a
+// stub that proves ROUTING but not that the live loader resolves the component's bare imports. The live
+// path (live.ts) writes the source to a temp .tsx and dynamic-imports the file URL so `import {
+// BoxRenderable } from "@opentui/core"` resolves against the workspace node_modules; a data:-URL module
+// CANNOT resolve that bare specifier and threw "Cannot find module", flooring EVERY real component. This
+// test drives a generated_component op whose SOURCE STRING imports @opentui/core (modeled on the fixture
+// `renders`) through driver.apply with the SAME temp-file loader the live.ts fix uses (rooted at
+// import.meta.dir = packages/renderer/test, which resolves @opentui/core), and asserts the component's
+// own text renders — no Floor. Mutation-check: swap the loader back to the data: URL form
+// (`import(\`data:text/tsx;charset=utf-8,${encodeURIComponent(source)}\`)`) and the load throws on the
+// @opentui/core import → PluginHost floors to "(component unavailable)", no recordComponentMount → RED.
+test("a generated_component renders through the REAL loader (resolves @opentui/core), not the Floor (M5 e2e)", async () => {
+  const SRC = [
+    'import { BoxRenderable, TextRenderable, fg } from "@opentui/core";',
+    "export const component = ({ ctx, container, props }) => {",
+    '  const card = new BoxRenderable(ctx, { id: "e2e-card", border: true, width: "100%", flexDirection: "column" });',
+    '  card.add(new TextRenderable(ctx, { content: { chunks: [fg("#d4d4d4")("E2E-RENDERED-" + String(props.label ?? ""))] } }));',
+    "  container.add(card);",
+    "};",
+  ].join("\n");
+  // The live loader, byte-for-byte as live.ts builds it (temp .tsx under import.meta.dir → file-URL
+  // import → rmSync finally). Inlined rather than imported because live.ts builds it inside driveLive's
+  // caller (not exported) and the renderer package must not depend on the cli package; this verifies the
+  // equivalent loader on the real import() path, which is exactly what Break 1 was about.
+  const realLoad = async (source: string) => {
+    const dir = mkdtempSync(join(import.meta.dir, ".tuitor-comp-"));
+    const file = join(dir, "component.tsx");
+    writeFileSync(file, source);
+    try {
+      return await import(pathToFileURL(file).href);
+    } finally {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
+  };
+  const setup = await setupRenderer(64, 18);
+  const client = new ScriptedClient();
+  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
+  const driver = new LiveDriver(shell, client, "a1", { load: realLoad, admit: false }, () => 42);
+  try {
+    driver.apply({
+      type: "mount",
+      handle: "gc1",
+      artifact: {
+        kind: "generated_component",
+        name: "viz",
+        version: "1.0.0",
+        source: SRC,
+        manifest: componentManifest(),
+      },
+      placement: "flow",
+    });
+    // The REAL import() is a macrotask (filesystem read + .tsx compile), not resolved by settle()'s
+    // microtask flush like the stubbed M5 load is — so wait on the observable mount completion (the
+    // driver's recordComponentMount call, or a floor) before asserting. Bounded; resolves in ~1 frame.
+    for (let i = 0; i < 200 && client.calls.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await setup.renderOnce();
+    const f = setup.captureCharFrame();
+    // The component's OWN text rendered through the real loader — bare-import resolution worked.
+    expect(f).toContain("E2E-RENDERED-");
+    // None of the floors: the registry floor, the PluginHost floor, nor a generic render error.
+    expect(f).not.toContain("could not render");
+    expect(f).not.toContain("component unavailable");
+    expect(f).not.toContain("cannot mount a generated_component");
+    // A clean mount records the reuse counter; a floored one never would (proves it did NOT floor).
+    expect(client.calls.some((c) => c.method === "recordComponentMount")).toBe(true);
+  } finally {
+    setup.renderer.destroy();
   }
 });
 

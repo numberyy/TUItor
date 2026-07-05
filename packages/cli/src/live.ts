@@ -1,6 +1,7 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createCliRenderer } from "@opentui/core";
 import {
   type CanvasSource,
@@ -256,11 +257,35 @@ export async function startLiveSession(
   const client = new SocketDispatchClient(conn, session, clock);
   const shell = new Shell(renderer, client, { input: { clock }, clock, mode: deps.mode });
   // The live Generated Component seam (M2/M5): the PluginHost loads the component's module TEXT by
-  // dynamic-importing it as a data: URL (Bun resolves the loader from the mimetype). This is the real
-  // load path the daemon's cleared mounts flow through; the driver supervises crashes (→ component_crash
-  // Digest) and runs the bless admission gates, submitting the verdict via recordAdmission.
-  const componentLoad = (source: string) =>
-    import(`data:text/tsx;charset=utf-8,${encodeURIComponent(source)}`);
+  // writing it to a temp .tsx UNDER this CLI package dir and dynamic-importing the file URL. A data:
+  // URL module cannot resolve a bare specifier, so `import { BoxRenderable } from "@opentui/core"` —
+  // which every correct component does — threw "Cannot find module"; a file under import.meta.dir
+  // (= packages/cli/src) resolves the workspace dep through packages/cli/node_modules. Bun imports
+  // .tsx directly. This runs agent code in the renderer exactly as before — accident containment
+  // (ADR-0006), capabilities unchanged; only import resolution is fixed. The dir is removed in a
+  // finally (a unique per-mount path, so no stale module cache across re-authored components). This is
+  // the real load path the daemon's cleared mounts flow through; the driver supervises crashes (→
+  // component_crash Digest) and runs the bless admission gates, submitting the verdict via recordAdmission.
+  // KNOWN LIMITATION (accepted until packaging, ADR-0026): import.meta.dir must be writable — a
+  // read-only install location or a bun-compiled binary (virtual bunfs) would throw at mkdtemp and
+  // floor every T3 mount. Packaging is deferred; when it lands, the loader needs a resolve-and-rewrite
+  // strategy instead of directory-relative resolution.
+  const componentLoad = async (source: string) => {
+    const dir = mkdtempSync(join(import.meta.dir, ".tuitor-comp-"));
+    const file = join(dir, "component.tsx");
+    writeFileSync(file, source);
+    try {
+      return await import(pathToFileURL(file).href);
+    } finally {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (e) {
+        // Never silent: a leaked temp dir accumulates agent-authored .tsx inside the package source
+        // tree (gitignored, but invisible rot). stderr, not a throw — the component already mounted.
+        process.stderr.write(`tuitor: failed to remove component temp dir ${dir}: ${String(e)}\n`);
+      }
+    }
+  };
   // Register the enabled extensions' scene nodes BEFORE the first canvas op can mount one (roadmap 06
   // "The installed rung"). The renderer is a separate process from the daemon, so it cannot share the
   // daemon's in-process render/outline closures: it pulls the installed-rung SOURCE + export names from

@@ -266,6 +266,12 @@ export class Trust {
       ) => void;
       refuse: (refused: string, reason: string, permitted?: Refusal["permitted"]) => Result<never>;
     },
+    // Why this mount needs the review decision: "restricted-session" is the classic gate (the SESSION
+    // is Restricted); "tainted-origin" is the same decision reached from a Trusted session mounting a
+    // stored component whose birth session was Restricted (ADR-0020 provenance — the COMPONENT is the
+    // untrusted party). The decision logic is identical (blessed/installed pass on the reviewed source,
+    // everything else needs this-session review); only the refusal's honesty differs.
+    cause: "restricted-session" | "tainted-origin" = "restricted-session",
   ): MountVerdict {
     const id = `${artifact.name}@${artifact.version}`;
     const rung = deps.library.rungOf(id);
@@ -279,7 +285,13 @@ export class Trust {
           `blessed/installed component ${id} has no stored row — cannot substitute the reviewed source`,
         );
       }
-      return { ok: true, artifact: { ...artifact, source: stored.source } };
+      // The stored manifest rides along with the reviewed source: the renderer's mount seam requires
+      // source AND manifest (livedriver), so a name-only blessed mount that substituted only the
+      // source would still floor — the reviewed row is substituted whole (adversarial-review finding).
+      return {
+        ok: true,
+        artifact: { ...artifact, source: stored.source, manifest: stored.manifest },
+      };
     }
     // Not blessed/installed: the only path is the session's in-memory review-to-unlock envelope
     // (quarantined→approved, session-scoped — ADR-0019 dec 3, never a persisted rung change). The
@@ -305,7 +317,9 @@ export class Trust {
         ok: false,
         refusal: deps.refuse(
           "mount",
-          "this is a Restricted session, which runs no unreviewed code (ADR-0019); this Generated Component is not blessed or approved-for-this-source and requires user review before mount",
+          cause === "tainted-origin"
+            ? `component ${id} was authored in a Restricted session (tainted origin, ADR-0020); a Trusted session runs no unreviewed code from an untrusted birth — it requires user review before mount, or a bless (tuitor bless) to make the review durable`
+            : "this is a Restricted session, which runs no unreviewed code (ADR-0019); this Generated Component is not blessed or approved-for-this-source and requires user review before mount",
           [
             {
               method: "approveComponent",

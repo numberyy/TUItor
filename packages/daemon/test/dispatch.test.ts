@@ -112,6 +112,32 @@ describe("Dispatch envelope validation", () => {
     expect(expectRefusal(r).refusal.refused).toBe("mastery");
   });
 
+  // Refusal ergonomics (live-dogfood): a malformed `propose` used to open with a raw Zod dump — paths,
+  // no move. The reason must now LEAD with a one-line human steer naming the wrapper shape and the
+  // usual cause (fields beside `proposal` instead of inside it; body/hints not matching the
+  // graderType), then carry the Zod issues. Mutation checks: the steer precedes the machine detail,
+  // and the flat-params methods (mastery above) stay unprefixed so their Zod paths are not buried.
+  test("a malformed propose leads with the human steer, then the Zod issues", () => {
+    const { d, S } = seeded();
+    // The classic malformation: proposal fields placed BESIDE `proposal` instead of inside it.
+    const r = d.handle(req("propose", { id: "x", prompt: "p", session: S }, 9, "p", S));
+    const ref = expectRefusal(r);
+    expect(ref.refusal.refused).toBe("propose");
+    expect(ref.refusal.reason).toContain("placed beside `proposal` instead of inside it");
+    expect(ref.refusal.reason).toContain("malformed params:");
+    // The steer comes FIRST; the machine dump follows it.
+    expect(ref.refusal.reason.indexOf("propose takes {proposal:")).toBeLessThan(
+      ref.refusal.reason.indexOf("malformed params:"),
+    );
+  });
+
+  test("flat-params methods keep the bare Zod reason (no propose steer bleeding across routes)", () => {
+    const { d } = mk();
+    const r = d.handle(req("mastery", { concept: 42 }, 1, "x", "s"));
+    const ref = expectRefusal(r);
+    expect(ref.refusal.reason.startsWith("malformed params:")).toBe(true);
+  });
+
   test("a handler that throws on bad inner content is converted to a Refusal", () => {
     const { d, S } = seeded();
     // A proposal whose body fails ItemBody validation refuses at the params seam.

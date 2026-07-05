@@ -12,6 +12,11 @@ node_modules/
 *.tsbuildinfo
 .bun/
 
+# transient generated-component load dirs (the live T3 loader writes a temp .tsx under the package
+# dir to resolve the workspace @opentui/core import, then rmSyncs it; gitignored against a crash)
+.tuitor-comp-*/
+**/.tuitor-comp-*/
+
 # local state
 *.db
 *.sqlite3
