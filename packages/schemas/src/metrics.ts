@@ -93,6 +93,16 @@ export const UsageReport = z.object({
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
   costUsd: z.number().nonnegative().optional(),
+  // Provider prompt-cache telemetry (additive, optional — STABILITY additive-evolution). ADR-0011's
+  // whole economics rests on the provider cache hitting the frozen prefix; these two numbers are the
+  // MEASUREMENT of that promise: tokens read from the provider's prompt cache this turn, and tokens
+  // written into it. Both are omitted — never 0 — when the provider payload carries no cache fields,
+  // so a downstream reader (`tuitor doctor`'s cache section) can tell "no telemetry" apart from
+  // "cache genuinely never hit" and never fakes a number. `inputTokens` stays what it always was:
+  // the UNCACHED input tokens (providers bill cache reads/writes separately), so old readers keep
+  // reading the same meaning — nothing is repurposed.
+  cacheReadTokens: z.number().int().nonnegative().optional(),
+  cacheWriteTokens: z.number().int().nonnegative().optional(),
 });
 export type UsageReport = z.infer<typeof UsageReport>;
 

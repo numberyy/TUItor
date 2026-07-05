@@ -110,8 +110,17 @@ export function buildTutoringToolDefs(emit: EmitMove, provider: string): ToolDef
 // provider's REAL usage on each assistant turn (input/output token counts and a computed cost), so
 // this carries measured numbers, not estimates — there is no honesty gap. costUsd is omitted when
 // the turn reports no cost (an adapter/model pi could not price), so the meter shows tokens only
-// rather than a fabricated $0.
-export type TurnUsage = { inputTokens: number; outputTokens: number; costUsd?: number };
+// rather than a fabricated $0. cacheReadTokens/cacheWriteTokens carry the provider's prompt-cache
+// telemetry — the MEASUREMENT of ADR-0011's frozen-prefix economics (`tuitor doctor` reads them
+// off the journaled reportUsage rows); both are omitted — never 0 — when the payload exposes no
+// cache fields, so "no telemetry" stays distinguishable from "cache never hit".
+export type TurnUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  costUsd?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+};
 
 // Bind a `turn_end` hook that lifts the assistant turn's usage out of pi and hands it to `onUsage`
 // (the wake-loop caller forwards it to the daemon's reportUsage route). Reading pi's measured usage
@@ -131,6 +140,11 @@ export function usageReportExtension(
         inputTokens: u.input,
         outputTokens: u.output,
         costUsd: u.cost?.total,
+        // Cache telemetry is forwarded only when the payload actually carries a number — an adapter
+        // whose usage has no cache fields reports NOTHING here (not 0), so the doctor's cache
+        // section can say "provider reports no cache telemetry" instead of faking a 0%-hit number.
+        ...(typeof u.cacheRead === "number" ? { cacheReadTokens: u.cacheRead } : {}),
+        ...(typeof u.cacheWrite === "number" ? { cacheWriteTokens: u.cacheWrite } : {}),
       });
     });
   };
@@ -138,7 +152,16 @@ export function usageReportExtension(
 
 // pi's measured usage shape (a subset of pi-ai's Usage — the fields the meter reads). Kept local so
 // pi-ai stays out of this module's type surface, the same posture the model cast takes below.
-type PiUsage = { input: number; output: number; cost?: { total: number } };
+// cacheRead/cacheWrite are typed optional here even though pi-ai declares them required: this type
+// describes what we READ off an untyped event payload, and a third-party adapter's usage block may
+// omit them — the meter must observe that honestly (report nothing) rather than assume pi's typings.
+type PiUsage = {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  cost?: { total: number };
+};
 
 // THINKING-TRACES: how often (ms) the agent flushes the accumulated reasoning text to the daemon. pi
 // streams thinking_delta per chunk; flushing each one would put a socket message per token. Accumulating
