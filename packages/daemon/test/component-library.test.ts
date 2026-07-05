@@ -8,14 +8,23 @@ import {
 } from "../src/index";
 
 // The component library + trust ladder + admission gates (v0.3 prereqs §1/§5/§6; ADR-0014/0019).
-// Stored four-rung state machine, the reuse/crash counters, substring search over blessed
-// descriptions, and the three-gate bless admission — all driven by a SCRIPTED/FIXTURE component
-// (mirroring the scripted-agent pattern), so the whole step is testable zero-token.
+// Stored four-rung state machine, the reuse/crash counters, FTS5 search over blessed name +
+// description + manifest keywords (substring fallback on FTS5-less builds), and the three-gate
+// bless admission — all driven by a SCRIPTED/FIXTURE component (mirroring the scripted-agent
+// pattern), so the whole step is testable zero-token.
 
 let clock = 1000;
 function mk() {
   const db = openDb(":memory:");
   const lib = new ComponentLibrary(db, () => clock, false);
+  return { db, lib };
+}
+
+// The substring FALLBACK path, pinned via the injectable ftsEnabled — what an FTS5-less SQLite
+// build degrades to (db.ts loadFts). The degradation ladder must still land somewhere useful.
+function mkFallback() {
+  const db = openDb(":memory:");
+  const lib = new ComponentLibrary(db, () => clock, false, false);
   return { db, lib };
 }
 
@@ -120,10 +129,16 @@ describe("ComponentLibrary — store / get / rung", () => {
     expect(lib.rungOf("nope@9.9.9")).toBeUndefined();
   });
 
-  test("vector search is off (deferred — substring search today, no embedding egress)", () => {
+  test("vector search is off (deferred — lexical FTS/substring search today, no embedding egress)", () => {
     const db = openDb(":memory:");
     expect(new ComponentLibrary(db, () => 1, false).vectorSearchEnabled()).toBe(false);
     expect(new ComponentLibrary(db, () => 1, true).vectorSearchEnabled()).toBe(true);
+  });
+
+  test("the FTS5 probe is live on this build; the injectable pin forces the substring fallback", () => {
+    const db = openDb(":memory:");
+    expect(new ComponentLibrary(db, () => 1, false).ftsSearchEnabled()).toBe(true);
+    expect(new ComponentLibrary(db, () => 1, false, false).ftsSearchEnabled()).toBe(false);
   });
 });
 
@@ -158,12 +173,13 @@ describe("ComponentLibrary — search returns blessed only", () => {
     expect(lib.search("bar")).toHaveLength(0);
   });
 
-  // m3 — the LIMIT must operate on the DESCRIPTION match, not the whole-manifest match. A query that
-  // matches only a NON-description field (here the component NAME) must not consume a LIMIT slot and
-  // then be filtered out, which under-returned real description hits. Mutation-check: revert search to
-  // `lower(manifest) LIKE ...` + the post-LIMIT JS description filter and this returns 0 (the name-only
-  // match, sorted first by blessed_ms, eats the single LIMIT slot, then the JS filter drops it) → RED.
-  test("a query matching a non-description field never crowds out a description match under LIMIT", () => {
+  // m3, FTS edition — under FTS a NAME hit is a legitimate result (that is the point: the name
+  // "pendulum-swing-ascii" should answer "pendulum swing"), but the bm25 column weights rank a
+  // DESCRIPTION hit above a name-only hit (the description is the reuse contract the agent sees),
+  // so under LIMIT the description match still wins the slot. The original m3 guarantee (a
+  // non-description match must never consume a LIMIT slot and then be filtered out) is pinned on
+  // the substring fallback path below.
+  test("a query matching only a component's name ranks below a description match under LIMIT", () => {
     const { lib } = mk();
     // A component whose NAME contains "widget" but whose DESCRIPTION does not — blessed LAST so it
     // sorts first by blessed_ms DESC (it would grab the only LIMIT slot under the old whole-manifest match).
@@ -181,6 +197,183 @@ describe("ComponentLibrary — search returns blessed only", () => {
     const hits = lib.search("widget", 1);
     expect(hits).toHaveLength(1);
     expect(hits[0]?.id).toBe("counter@1.0.0");
+  });
+});
+
+// The FTS5 layer (live-dogfood gap: substring search missed "pendulum swing animation" →
+// pendulum-swing-ascii, so reuse-before-generate rarely fired and the library never compounded).
+// Tokenized + porter-stemmed + prefix-matched over name/description/keywords, bm25-ranked.
+describe("ComponentLibrary — FTS search quality", () => {
+  function blessPendulum(lib: ComponentLibrary) {
+    store(
+      lib,
+      { description: "an ascii-art pendulum that swings under gravity" },
+      "pendulum-swing-ascii",
+    );
+    lib.promoteToBlessed("pendulum-swing-ascii@1.0.0", scriptedDriver({}));
+  }
+
+  test("a multi-word query hits a stored component by its description terms", () => {
+    const { lib } = mk();
+    blessPendulum(lib);
+    // "animation" appears nowhere stored; "pendulum" and "swing" (stemmed from "swings") do — the
+    // OR-of-prefix-terms match must still fire on the partial overlap.
+    const hits = lib.search("pendulum swing animation");
+    expect(hits.map((h) => h.id)).toEqual(["pendulum-swing-ascii@1.0.0"]);
+  });
+
+  test("porter stemming: 'swinging pendulum' finds the component whose description says 'swings'", () => {
+    const { lib } = mk();
+    blessPendulum(lib);
+    expect(lib.search("swinging pendulum").map((h) => h.id)).toEqual([
+      "pendulum-swing-ascii@1.0.0",
+    ]);
+  });
+
+  test("a hyphenated NAME is tokenized: 'ascii pendulum' matches even a terse description", () => {
+    const { lib } = mk();
+    store(lib, { description: "a physics toy" }, "pendulum-swing-ascii");
+    lib.promoteToBlessed("pendulum-swing-ascii@1.0.0", scriptedDriver({}));
+    expect(lib.search("ascii pendulum").map((h) => h.id)).toEqual(["pendulum-swing-ascii@1.0.0"]);
+  });
+
+  test("manifest keywords are indexed: the birth prompt and declared event names both match", () => {
+    const { lib } = mk();
+    store(
+      lib,
+      {
+        description: "a spinning top rendered in block art",
+        events: [{ name: "spin_complete", payloadSchema: {} }],
+        provenance: { sessionId: "s", tainted: false, prompt: "ANIMATE A SPINNING BEYBLADE" },
+      },
+      "top-spinner",
+    );
+    lib.promoteToBlessed("top-spinner@1.0.0", scriptedDriver({}));
+    // The prompt is index-only signal…
+    expect(lib.search("beyblade").map((h) => h.id)).toEqual(["top-spinner@1.0.0"]);
+    // …and so are the declared event names.
+    expect(lib.search("spin complete").map((h) => h.id)).toEqual(["top-spinner@1.0.0"]);
+    // The hit still carries only the description — never the keywords or the prompt.
+    expect(lib.search("beyblade")[0]?.description).toBe("a spinning top rendered in block art");
+  });
+
+  test("ranking: the component matching more of the query's terms comes first", () => {
+    const { lib } = mk();
+    blessPendulum(lib);
+    store(lib, { description: "a bar chart of pendulum periods" }, "period-chart");
+    lib.promoteToBlessed("period-chart@1.0.0", scriptedDriver({}));
+    // Both match "pendulum"; only one also matches "swing" — bm25 puts it first.
+    const hits = lib.search("pendulum swing");
+    expect(hits.map((h) => h.id)).toEqual(["pendulum-swing-ascii@1.0.0", "period-chart@1.0.0"]);
+  });
+
+  test("quarantined/approved components stay invisible to FTS search; a miss returns []", () => {
+    const { lib } = mk();
+    store(
+      lib,
+      { description: "an ascii-art pendulum that swings under gravity" },
+      "pendulum-swing-ascii",
+    );
+    // Never blessed: even a perfect term match must not surface it.
+    expect(lib.search("pendulum swing")).toHaveLength(0);
+    expect(lib.search("flashcard deck")).toHaveLength(0);
+  });
+
+  test("learner-typed punctuation is never parsed as FTS5 query syntax", () => {
+    const { lib } = mk();
+    blessPendulum(lib);
+    // Unbalanced quote + operators — would be a syntax error if passed raw to MATCH.
+    expect(lib.search('pendulum" AND (NOT').map((h) => h.id)).toEqual([
+      "pendulum-swing-ascii@1.0.0",
+    ]);
+    // A punctuation-only query has no indexable term: answered by the substring path, honestly [].
+    expect(lib.search("??? ***")).toHaveLength(0);
+  });
+
+  test("a whitespace-only query IS the empty query: it lists the library, never a bogus LIKE miss", () => {
+    const { lib } = mk();
+    blessPendulum(lib);
+    expect(lib.search("   ").map((h) => h.id)).toEqual(["pendulum-swing-ascii@1.0.0"]);
+  });
+
+  test("ordering is stable: bm25 ties break by blessed_ms then id, deterministically", () => {
+    const { lib } = mk();
+    // Identical text in every indexed column → identical bm25 → the id tiebreak decides. Stored and
+    // blessed at the SAME clock so blessed_ms cannot break the tie either.
+    store(lib, { description: "a venn diagram of two sets" }, "venn-b");
+    store(lib, { description: "a venn diagram of two sets" }, "venn-a");
+    lib.promoteToBlessed("venn-b@1.0.0", scriptedDriver({}));
+    lib.promoteToBlessed("venn-a@1.0.0", scriptedDriver({}));
+    expect(lib.search("venn diagram").map((h) => h.id)).toEqual(["venn-a@1.0.0", "venn-b@1.0.0"]);
+    // The empty-query listing carries the same tiebreak.
+    expect(lib.search("").map((h) => h.id)).toEqual(["venn-a@1.0.0", "venn-b@1.0.0"]);
+  });
+
+  test("constructor backfill: rows stored by a fallback-path library become FTS-searchable", () => {
+    const { db, lib } = mkFallback();
+    store(
+      lib,
+      { description: "an ascii-art pendulum that swings under gravity" },
+      "pendulum-swing-ascii",
+    );
+    lib.promoteToBlessed("pendulum-swing-ascii@1.0.0", scriptedDriver({}));
+    // The fallback library never wrote the index — a multi-word query misses on it…
+    expect(lib.search("pendulum swing animation")).toHaveLength(0);
+    // …but a later FTS-enabled library over the SAME db backfills and finds the row.
+    const upgraded = new ComponentLibrary(db, () => clock, false);
+    expect(upgraded.ftsSearchEnabled()).toBe(true);
+    expect(upgraded.search("pendulum swing animation").map((h) => h.id)).toEqual([
+      "pendulum-swing-ascii@1.0.0",
+    ]);
+  });
+});
+
+// The substring FALLBACK (an FTS5-less SQLite build; db.ts loadFts probe). The degradation ladder
+// lands somewhere useful: the old case-insensitive description-substring semantics, kept whole.
+describe("ComponentLibrary — substring fallback path", () => {
+  test("case-insensitive description substring still matches; a miss returns []", () => {
+    const { lib } = mkFallback();
+    store(lib);
+    lib.promoteToBlessed("viz@1.0.0", scriptedDriver({}));
+    expect(lib.search("SORTING")).toHaveLength(1);
+    expect(lib.search("bar chart")).toHaveLength(1);
+    expect(lib.search("flashcard")).toHaveLength(0);
+    expect(lib.search("")).toHaveLength(1);
+  });
+
+  // m3, original form — on the fallback path a name-only match is NOT a hit at all, so it must
+  // never consume a LIMIT slot and then be filtered out (which under-returned description hits).
+  test("m3: a name-only match never crowds out a description match under LIMIT", () => {
+    const { lib } = mkFallback();
+    clock = 2000;
+    store(lib, { description: "a pie chart of fractions" }, "widget-name", "1.0.0");
+    clock = 1000;
+    store(lib, { description: "a reusable widget for counters" }, "counter", "1.0.0");
+    clock = 2100;
+    lib.promoteToBlessed("widget-name@1.0.0", scriptedDriver({}));
+    clock = 1100;
+    lib.promoteToBlessed("counter@1.0.0", scriptedDriver({}));
+    const hits = lib.search("widget", 1);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.id).toBe("counter@1.0.0");
+    clock = 1000;
+  });
+
+  test("ordering is stable: blessed_ms ties break by id", () => {
+    const { lib } = mkFallback();
+    store(lib, { description: "a venn diagram of two sets" }, "venn-b");
+    store(lib, { description: "a venn diagram of two sets" }, "venn-a");
+    lib.promoteToBlessed("venn-b@1.0.0", scriptedDriver({}));
+    lib.promoteToBlessed("venn-a@1.0.0", scriptedDriver({}));
+    expect(lib.search("venn").map((h) => h.id)).toEqual(["venn-a@1.0.0", "venn-b@1.0.0"]);
+    expect(lib.search("").map((h) => h.id)).toEqual(["venn-a@1.0.0", "venn-b@1.0.0"]);
+  });
+
+  test("a whitespace-only query lists the library on the fallback path too", () => {
+    const { lib } = mkFallback();
+    store(lib);
+    lib.promoteToBlessed("viz@1.0.0", scriptedDriver({}));
+    expect(lib.search("  ")).toHaveLength(1);
   });
 });
 

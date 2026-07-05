@@ -349,6 +349,22 @@ const MIGRATIONS: { id: number; up: string }[] = [
       );
     `,
   },
+  {
+    id: 12,
+    up: `
+      -- Component search epoch (live-dogfood: reuse-before-generate rarely fired because substring
+      -- match missed obvious hits like "pendulum swing animation" → pendulum-swing-ascii). Search is
+      -- now SQLite FTS5 over name + description + manifest keywords (tokenized, prefix-matched,
+      -- bm25-ranked) — purely local, still NO embedding egress (local-first; the vec0 table from
+      -- migration 6 stays empty until the embedding ADR). The components_fts virtual table itself is
+      -- created OUTSIDE this migration (loadFts), for the same reason component_embeddings is: a
+      -- CREATE that depends on the build's module set (FTS5 is a compile-time option) cannot be an
+      -- unconditional migration step — a build without FTS5 degrades to the substring path, never
+      -- crashes. What this migration DOES own: the rung index every search variant filters on
+      -- (rung IN ('blessed','installed')), which until now was a full-table scan.
+      CREATE INDEX idx_components_rung ON components (rung);
+    `,
+  },
 ];
 
 // Load the sqlite-vec extension and assert its ABI with SELECT vec_version() (v0.3 prereqs §5: a
@@ -368,7 +384,7 @@ export function loadVec(db: Database): boolean {
     if (!vecDegradeLogged) {
       vecDegradeLogged = true;
       console.error(
-        "[tuitord] sqlite-vec (vec0) could not load; vector search disabled, library falls back to substring search (no embedding egress — local-first; population deferred regardless)",
+        "[tuitord] sqlite-vec (vec0) could not load; vector search disabled, library falls back to text search (FTS5/substring — no embedding egress; local-first; population deferred regardless)",
       );
     }
     return false;
@@ -382,6 +398,42 @@ export function loadVec(db: Database): boolean {
   db.exec(
     "CREATE VIRTUAL TABLE IF NOT EXISTS component_embeddings USING vec0(component_id TEXT PRIMARY KEY, embedding float[384]);",
   );
+  return true;
+}
+
+// Ensure the components_fts FTS5 index exists (migration 12's note; live-dogfood: substring search
+// missed "pendulum swing animation" → pendulum-swing-ascii, so reuse-before-generate rarely fired).
+// FTS5 is a compile-time SQLite option — present in Bun's bundled build, but a custom
+// setCustomSQLite() build may lack it — so this is a runtime probe like loadVec: the idempotent
+// CREATE either succeeds (FTS live) or fails with SQLite's missing-module error (degrade to the
+// substring path, honesty note logged once per process). ONLY that specific error degrades; any
+// other failure (disk, corruption, bad SQL) rethrows — a real error is never swallowed as "no FTS".
+// The CREATE lives here, outside the schema migration, for the same reason component_embeddings
+// does: a module-dependent CREATE cannot be an unconditional migration step. Tokenizer: porter
+// stemming over unicode61, so "swinging" finds "swings" and hyphenated names ("pendulum-swing-ascii")
+// split into searchable words. Column sync/backfill is the ComponentLibrary's job (the single writer
+// of the components table); id is UNINDEXED — it is the join key back to components, not match text.
+let ftsDegradeLogged = false;
+export function loadFts(db: Database): boolean {
+  try {
+    db.exec(
+      `CREATE VIRTUAL TABLE IF NOT EXISTS components_fts USING fts5(
+         id UNINDEXED, name, description, keywords,
+         tokenize = 'porter unicode61'
+       );`,
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!/no such module/i.test(message)) throw err;
+    // Log once per process, not once per library construction — mirrors loadVec's flood guard.
+    if (!ftsDegradeLogged) {
+      ftsDegradeLogged = true;
+      console.error(
+        "[tuitord] SQLite FTS5 unavailable in this build; component search falls back to substring matching over descriptions",
+      );
+    }
+    return false;
+  }
   return true;
 }
 

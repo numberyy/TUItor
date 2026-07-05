@@ -9,6 +9,7 @@ import {
 } from "@tuitor/schemas";
 import type { AdmissionDriver, AdmissionResult } from "./component-admission";
 import { runAdmissionGates } from "./component-admission";
+import { loadFts } from "./db";
 import type { Clock } from "./registrar";
 
 // The component library (CONTEXT: Trust ladder; v0.3 prereqs §5/§6; ADR-0014/0019). Owns the stored
@@ -48,6 +49,15 @@ export type ComponentHit = {
   snapshot?: CellsDetail;
 };
 
+// The searchable keywords a manifest carries BEYOND its one-sentence description: declared event
+// names plus the authoring prompt (provenance.prompt) when present — "ANIMATE the pendulum SWINGING"
+// in the birth prompt should find pendulum-swing-ascii even when the description is terser. Index
+// text only: keywords are matched and ranked, never returned to the agent (a hit still carries just
+// the description; the prompt stays inside the manifest, which get_component already returns whole).
+function manifestKeywords(manifest: Manifest): string {
+  return [...manifest.events.map((e) => e.name), manifest.provenance.prompt ?? ""].join(" ").trim();
+}
+
 function rowToComponent(row: ComponentRow): Component {
   return ComponentSchema.parse({
     id: row.id,
@@ -65,23 +75,49 @@ function rowToComponent(row: ComponentRow): Component {
 
 export class ComponentLibrary {
   // Whether the sqlite-vec extension loaded (db.ts loadVec). Embedding search is DEFERRED — no
-  // embedding egress (local-first), the vec0 table stays empty and search is always substring/FTS over
-  // descriptions — so the library does not branch on this yet; it is accepted so the daemon can hand
-  // the wired-but-off state through one seam, and so the embedding ADR has a single place to switch on.
+  // embedding egress (local-first), the vec0 table stays empty and search is FTS5/substring over the
+  // manifest's own text — so the library does not branch on this yet; it is accepted so the daemon can
+  // hand the wired-but-off state through one seam, and so the embedding ADR has a single place to switch on.
   private readonly vecEnabled: boolean;
+  // Whether the components_fts FTS5 index is live (db.ts loadFts — a runtime probe, since FTS5 is a
+  // compile-time SQLite option). Injectable so tests can pin the substring fallback path; production
+  // (Dispatch) passes nothing and the default probes the actual build once, at construction.
+  private readonly ftsEnabled: boolean;
   constructor(
     private readonly db: Database,
     private readonly clock: Clock,
     vecEnabled = false,
+    ftsEnabled = loadFts(db),
   ) {
     this.vecEnabled = vecEnabled;
+    this.ftsEnabled = ftsEnabled;
+    // Backfill rows the index has not seen — components stored before the index existed (a DB from an
+    // older build) or stored through a fallback-path library on this same DB. Idempotent by the NOT IN;
+    // normally zero rows. Done here, not in loadFts: the library is the components table's only writer,
+    // so keyword extraction (manifestKeywords) stays defined in exactly one place.
+    if (this.ftsEnabled) {
+      const missing = this.db
+        .query<{ id: string; name: string; manifest: string }, []>(
+          "SELECT id, name, manifest FROM components WHERE id NOT IN (SELECT id FROM components_fts)",
+        )
+        .all();
+      for (const row of missing) {
+        this.ftsInsert(row.id, row.name, ManifestSchema.parse(JSON.parse(row.manifest)));
+      }
+    }
   }
 
   // Whether vector search is live (false until the embedding ADR lands; db.ts loadVec degrades to this
   // on a box without the extension). The CLI/stats surface reads it to be honest that search is
-  // substring-only today. Reading it here also keeps the wired-but-off state from being dead.
+  // lexical-only today. Reading it here also keeps the wired-but-off state from being dead.
   vectorSearchEnabled(): boolean {
     return this.vecEnabled;
+  }
+
+  // Whether search is running on the FTS5 index (ranked, tokenized) or the substring fallback — the
+  // honesty companion to vectorSearchEnabled, for the stats/doctor surfaces and tests.
+  ftsSearchEnabled(): boolean {
+    return this.ftsEnabled;
   }
 
   // Store a freshly generated component at the quarantined rung (the agent authors; only a human
@@ -117,8 +153,18 @@ export class ComponentLibrary {
           args.tainted ? 1 : 0,
         );
       this.db.query("INSERT INTO component_stats (component_id) VALUES (?)").run(id);
+      // Index the row's search text in the same transaction, so the components table and its FTS
+      // index never disagree. Skipped on the fallback path — the constructor backfill of a later
+      // FTS-enabled library on the same DB picks the row up.
+      if (this.ftsEnabled) this.ftsInsert(id, args.name, manifest);
     })();
     return this.get(id) as Component;
+  }
+
+  private ftsInsert(id: string, name: string, manifest: Manifest): void {
+    this.db
+      .query("INSERT INTO components_fts (id, name, description, keywords) VALUES (?, ?, ?, ?)")
+      .run(id, name, manifest.description, manifestKeywords(manifest));
   }
 
   // The full stored component, source included — for the bless ceremony's source-diff review and the
@@ -140,26 +186,71 @@ export class ComponentLibrary {
     return row?.rung;
   }
 
-  // Search blessed (and, post-1.0, installed) components by description (v0.3 prereqs §6). A tool
-  // PRECONDITION the agent calls before generate (ADR-0005 posture), not a prompt habit. Substring/FTS
-  // over descriptions today: embedding search would be a new egress (local-first → its own ADR), so
-  // the vec0 column is wired but population is deferred. Demoted/quarantined/approved components are
-  // excluded — only library-trusted components are reusable. An empty query lists the library.
+  // Search blessed (and installed) components (v0.3 prereqs §6). A tool PRECONDITION the agent calls
+  // before generate (ADR-0005 posture), not a prompt habit. The match is LEXICAL and fully local:
+  // SQLite FTS5 over name + description + manifest keywords, tokenized (porter stemming, so
+  // "swinging" finds "swings"), prefix-matched, bm25-ranked — embedding search would be a new egress
+  // (local-first → its own ADR), so the vec0 table is wired but population is deferred; FTS is the
+  // mechanical stand-in that lets reuse-before-generate actually fire (live-dogfood: substring missed
+  // "pendulum swing animation" → pendulum-swing-ascii, so the library never compounded). On a build
+  // without FTS5 (loadFts probe) this degrades to the old description-substring path. Demoted/
+  // quarantined/approved components are excluded — only library-trusted components are reusable.
   //
-  // The match is scoped to the DESCRIPTION (json_extract(manifest,'$.description')), not the whole
-  // manifest JSON (m3): a query matching only a non-description field (the name, an event) must not
-  // consume a LIMIT slot and then be filtered out, which under-returned real description matches. The
-  // SQL predicate is the same one the result reflects, so LIMIT counts exactly the description hits.
+  // Honesty + determinism: the query is trimmed, so an all-whitespace query IS the empty query and
+  // lists the library (it never runs a bogus LIKE '%  %' that returns a misleading []); a query that
+  // genuinely matches nothing returns [] on both paths; and every variant carries a full ORDER BY
+  // tiebreak down to id, so the same library always returns the same ordering (bm25 relevance first
+  // on the FTS path, then recency of bless, then id; blessed_ms recency then id elsewhere).
   search(query: string, limit = 20): ComponentHit[] {
-    const rows = this.db
-      .query<ComponentRow, [string, string, number]>(
-        `SELECT * FROM components
-         WHERE rung IN ('blessed', 'installed')
-           AND (? = '' OR lower(json_extract(manifest, '$.description')) LIKE '%' || lower(?) || '%')
-         ORDER BY blessed_ms DESC
-         LIMIT ?`,
-      )
-      .all(query, query, limit);
+    const q = query.trim();
+    let rows: ComponentRow[];
+    if (q === "") {
+      // An empty query lists the library, newest bless first.
+      rows = this.db
+        .query<ComponentRow, [number]>(
+          `SELECT * FROM components
+           WHERE rung IN ('blessed', 'installed')
+           ORDER BY blessed_ms DESC, id ASC
+           LIMIT ?`,
+        )
+        .all(limit);
+    } else if (this.ftsEnabled && /[A-Za-z0-9]/.test(q)) {
+      // FTS path: each word becomes a quoted prefix term, OR-joined — a component matching ANY term
+      // is a candidate, and bm25 ranks the ones matching MORE terms (and rarer terms) first, so a
+      // partial-overlap query still surfaces the best reuse instead of returning nothing. Terms are
+      // reduced to [A-Za-z0-9]+ runs and double-quoted, so learner-typed punctuation can never be
+      // parsed as FTS5 query syntax. Column weights make a description hit outrank a name-only hit
+      // and a name hit outrank a keywords-only hit (the description is the reuse contract — it is
+      // what the agent sees in the ComponentHit; keywords are supporting signal). A punctuation-only
+      // query has no terms and falls to the substring path below, which answers it honestly.
+      const match = (q.match(/[A-Za-z0-9]+/g) ?? []).map((t) => `"${t}"*`).join(" OR ");
+      rows = this.db
+        .query<ComponentRow, [string, number]>(
+          `SELECT c.*, bm25(components_fts, 0.0, 2.0, 3.0, 1.0) AS score
+           FROM components_fts
+           JOIN components c ON c.id = components_fts.id
+           WHERE components_fts MATCH ?
+             AND c.rung IN ('blessed', 'installed')
+           ORDER BY score, c.blessed_ms DESC, c.id ASC
+           LIMIT ?`,
+        )
+        .all(match, limit);
+    } else {
+      // Fallback path (no FTS5 in this build, or a query with no indexable term): case-insensitive
+      // substring over the DESCRIPTION only (json_extract(manifest,'$.description')), not the whole
+      // manifest JSON (m3): a query matching only a non-description field must not consume a LIMIT
+      // slot and then be filtered out, which under-returned real description matches. The SQL
+      // predicate is the same one the result reflects, so LIMIT counts exactly the description hits.
+      rows = this.db
+        .query<ComponentRow, [string, number]>(
+          `SELECT * FROM components
+           WHERE rung IN ('blessed', 'installed')
+             AND lower(json_extract(manifest, '$.description')) LIKE '%' || lower(?) || '%'
+           ORDER BY blessed_ms DESC, id ASC
+           LIMIT ?`,
+        )
+        .all(q, limit);
+    }
     return rows.map(rowToComponent).map((c) => ({
       id: c.id,
       name: c.name,
