@@ -140,6 +140,15 @@ export class PluginHost {
   // The component's per-frame work, registered via host.onFrame; undefined for a static component.
   private tick?: (frame: number) => void;
   private frame = 0;
+  // Whether this host holds a live-loop request (requestLive). opentui renders ON DEMAND: frame
+  // callbacks fire only while the render loop runs, and the loop runs only while someone holds a
+  // requestLive. Without this, an animated component registers its tick and then freezes at frame 0
+  // forever — the render loop never runs, so onFrame never fires (the live "static animation" break).
+  // Refcounted by opentui, so paired dropLive on crash/destroy keeps the loop honest.
+  private live = false;
+  // Latched by destroy(): a late async onFrame registration (a component's stray timer) must not
+  // re-request the live loop on a torn-down host — there is no lifecycle left to pair the drop.
+  private destroyed = false;
 
   private constructor(
     private readonly renderer: CliRenderer,
@@ -197,6 +206,16 @@ export class PluginHost {
       props: Object.freeze(this.opts.props ?? {}),
       onFrame: (tick) => {
         this.tick = tick;
+        // The live-loop request rides ON REGISTRATION (not only post-factory): a component that
+        // registers its tick asynchronously (a timer, an event handler) would otherwise freeze at
+        // frame 0 — the post-run check saw no tick and never started the loop (adversarial-review
+        // finding on the frozen-animation fix). Idempotent via the `live` latch; a floored host
+        // never re-requests, and neither does a DESTROYED one (a stray timer firing after the
+        // learner moved on would otherwise leak a live request with no paired dropLive).
+        if (!this.live && !this.floored && !this.destroyed) {
+          this.renderer.requestLive();
+          this.live = true;
+        }
       },
     };
     try {
@@ -222,6 +241,9 @@ export class PluginHost {
       }
     };
     this.renderer.setFrameCallback(this.frameCallback);
+    // The live-loop request itself is made inside the onFrame registration above (covering both a
+    // synchronous registration during the factory and a late one from a timer/event); static
+    // components never register, so they cost no loop. dropLive is paired in crash() and destroy().
   }
 
   // The emit seam (v0.3 prereqs §2 attribution). A declared event name → renderer-attributed: it
@@ -252,6 +274,10 @@ export class PluginHost {
       this.renderer.removeFrameCallback(this.frameCallback);
       this.frameCallback = undefined;
     }
+    if (this.live) {
+      this.renderer.dropLive();
+      this.live = false;
+    }
     for (const child of this.root.getChildren()) this.root.remove(child.id);
     this.root.add(floorCard(this.renderer, this.manifest.description));
     this.renderer.requestRender();
@@ -271,9 +297,14 @@ export class PluginHost {
 
   // Tear down: remove the frame callback (if still armed) and destroy the pane. Idempotent.
   destroy(): void {
+    this.destroyed = true;
     if (this.frameCallback) {
       this.renderer.removeFrameCallback(this.frameCallback);
       this.frameCallback = undefined;
+    }
+    if (this.live) {
+      this.renderer.dropLive();
+      this.live = false;
     }
     this.root.destroyRecursively();
   }

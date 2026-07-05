@@ -8,7 +8,13 @@ import type { DispatchCall, DispatchClient } from "../src/client";
 // be exercised exactly as the playback driver and (step 10) the real socket client will.
 
 export async function setupRenderer(width = 80, height = 24): Promise<TestRendererSetup> {
-  return createTestRenderer({ width, height });
+  const setup = await createTestRenderer({ width, height });
+  // Explicitly pause the control state: an animated component's requestLive (PluginHost) must NOT
+  // auto-start the real render loop under test — the loop would race the manual renderOnce frame
+  // stepping and make golden frames nondeterministic. Paused, requestLive still counts (the refcount
+  // is assertable) but only renderOnce drives frames — the same scripted posture as everything else.
+  setup.renderer.pause();
+  return setup;
 }
 
 // Mount one interactive Prefab, focus it so its key handler receives input, and hand back

@@ -262,4 +262,29 @@ describe("Shell.mountComponent (the mount seam)", () => {
     // "overlay" is a valid Placement in the schema but render-deferred at this layer — it throws.
     expect(() => shell.mountComponent(h, "overlay")).toThrow("render-deferred");
   });
+
+  // The live "static animation" break: opentui drives frame callbacks ONLY while the render loop
+  // runs, and the loop runs only while someone holds a requestLive. A component that registers an
+  // onFrame tick must therefore hold a live-loop request for its lifetime — without it, every
+  // animated T3 component froze at frame 0 in a real session (the tick was registered but never
+  // fired; renders happen on demand). Mutation-check: drop the requestLive in PluginHost.run and
+  // the first assertion goes RED.
+  test("an animated component holds a live-loop request; crash releases it (the frozen-animation break)", async () => {
+    const { setup, host: h } = await host(crashesOnFrame);
+    expect(setup.renderer.liveRequestCount).toBe(1); // the tick registered → the loop is requested
+    await setup.renderOnce(); // frame 2 — still clean, still live
+    expect(setup.renderer.liveRequestCount).toBe(1);
+    await setup.renderOnce(); // frame 3 → the fixture throws → Floor + the live request released
+    expect(h.isFloored()).toBe(true);
+    expect(setup.renderer.liveRequestCount).toBe(0);
+  });
+
+  test("a static component requests no live loop, and destroy releases an animated one's", async () => {
+    const staticMount = await host(renders);
+    expect(staticMount.setup.renderer.liveRequestCount).toBe(0); // no tick → no loop cost
+    const animated = await host(crashesOnFrame);
+    expect(animated.setup.renderer.liveRequestCount).toBe(1);
+    animated.host.destroy();
+    expect(animated.setup.renderer.liveRequestCount).toBe(0);
+  });
 });
