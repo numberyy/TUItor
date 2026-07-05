@@ -299,4 +299,14 @@ describe("T3 component tools — Dispatch shims", () => {
       expect(d).toContain(shape);
     }
   });
+
+  // Canvas-request compliance (live dogfood 2026-07-05, owner: "MAKE IT SPIN?"): the agent complied
+  // with "animate the pendulum" but then focus-mounted a worked example in the same turn, folding the
+  // animation away. The placement guidance must carry the comply-first rule — the requested visual is
+  // the LAST mount of that turn — so the description edit that buried it can't silently regress.
+  test("the mount tool description carries the comply-first rule for explicit visual requests", () => {
+    const d = tool("mount").description;
+    expect(d).toContain("COMPLY-FIRST");
+    expect(d).toContain("the LAST mount of your turn");
+  });
 });
