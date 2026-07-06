@@ -37,9 +37,11 @@ type ComponentRow = {
   blessed_ms: number | null;
 };
 
-// A search hit (v0.3 prereqs §6): the agent's search_components returns blessed/installed components
+// A search hit (v0.3 prereqs §6): the agent's search_components returns mountable components
+// (blessed/installed, plus this-or-earlier sessions' clean-origin quarantined work — see search())
 // matched on their descriptions, NOT their source (get_component returns manifest+snapshot, never
-// source by default). The shape mirrors the seam, carrying just what the agent reuses by.
+// source by default). The shape mirrors the seam, carrying just what the agent reuses by — `rung`
+// included, so the agent knows whether a hit is library-trusted or its own quarantined draft.
 export type ComponentHit = {
   id: string;
   name: string;
@@ -186,31 +188,56 @@ export class ComponentLibrary {
     return row?.rung;
   }
 
-  // Search blessed (and installed) components (v0.3 prereqs §6). A tool PRECONDITION the agent calls
+  // Search mountable components (v0.3 prereqs §6). A tool PRECONDITION the agent calls
   // before generate (ADR-0005 posture), not a prompt habit. The match is LEXICAL and fully local:
   // SQLite FTS5 over name + description + manifest keywords, tokenized (porter stemming, so
   // "swinging" finds "swings"), prefix-matched, bm25-ranked — embedding search would be a new egress
   // (local-first → its own ADR), so the vec0 table is wired but population is deferred; FTS is the
   // mechanical stand-in that lets reuse-before-generate actually fire (live-dogfood: substring missed
-  // "pendulum swing animation" → pendulum-swing-ascii, so the library never compounded). On a build
-  // without FTS5 (loadFts probe) this degrades to the old description-substring path. Demoted/
-  // quarantined/approved components are excluded — only library-trusted components are reusable.
+  // "pendulum swing animation" → pendulum-swing-ascii, so the library never compounded).
+  // On a build without FTS5 (loadFts probe) this degrades to the old description-substring path.
+  //
+  // WHICH RUNGS ARE VISIBLE — search must agree with what mount allows (live-dogfood: search
+  // returned [] over 13 stored, mountable components, so the agent burned a generate + a Refusal
+  // round-trip re-authoring what it already had):
+  //   - blessed/installed: the human-reviewed library, mountable everywhere (Restricted included).
+  //   - quarantined, CLEAN origin (tainted=0): mountable as-is in a Trusted session (the dispatch
+  //     mount route attaches the stored row with no review gate), so hiding them from search while
+  //     mount accepts them was incoherent — they are real reuse.
+  //   - quarantined, TAINTED origin: EXCLUDED. Mounting one — even from a Trusted session — triggers
+  //     the review-to-unlock gate (dispatch's tainted-origin branch, ADR-0020/0027): steering the
+  //     agent into that human-in-the-loop friction is worse than a fresh generate, which at least
+  //     produces code shaped by the current session's context.
+  //   - approved: EXCLUDED. A PERSISTED approved rung only ever means demoted-for-crashing
+  //     (blessed→approved past CRASH_DEMOTE_THRESHOLD; review-to-unlock approval is session-scoped
+  //     in Dispatch, never stored) — steering the agent to a known-crashy component is anti-reuse.
+  // Each hit carries its rung, so the agent can see whether it is reusing library-trusted code or
+  // its own earlier quarantined work.
   //
   // Honesty + determinism: the query is trimmed, so an all-whitespace query IS the empty query and
   // lists the library (it never runs a bogus LIKE '%  %' that returns a misleading []); a query that
-  // genuinely matches nothing returns [] on both paths; and every variant carries a full ORDER BY
-  // tiebreak down to id, so the same library always returns the same ordering (bm25 relevance first
-  // on the FTS path, then recency of bless, then id; blessed_ms recency then id elsewhere).
+  // genuinely matches nothing returns [] on both paths; and every variant orders by TIER first
+  // (blessed/installed before quarantined — reviewed code is the better reuse even on a weaker text
+  // match), then within the tier by the path's relevance signal, with a full tiebreak down to id so
+  // the same library always returns the same ordering (tier, then bm25 on the FTS path, then recency
+  // of bless, then id; tier then blessed_ms recency then id elsewhere — quarantined rows have a NULL
+  // blessed_ms, which sorts after every real stamp under DESC, so the id tiebreak decides there).
   search(query: string, limit = 20): ComponentHit[] {
+    // The rung filter every variant shares (kept in one string so the three paths cannot drift):
+    // library-trusted rungs, plus clean-origin quarantined — exactly what mount accepts un-gated.
+    const rungFilter = `(rung IN ('blessed', 'installed') OR (rung = 'quarantined' AND tainted = 0))`;
+    // Tier: 1 for the human-reviewed library, 0 for quarantined — ORDER BY tier DESC ranks
+    // blessed/installed first, deterministically, regardless of text-match strength.
+    const tier = `(rung IN ('blessed', 'installed'))`;
     const q = query.trim();
     let rows: ComponentRow[];
     if (q === "") {
-      // An empty query lists the library, newest bless first.
+      // An empty query lists the library: reviewed tiers first, newest bless first within them.
       rows = this.db
         .query<ComponentRow, [number]>(
           `SELECT * FROM components
-           WHERE rung IN ('blessed', 'installed')
-           ORDER BY blessed_ms DESC, id ASC
+           WHERE ${rungFilter}
+           ORDER BY ${tier} DESC, blessed_ms DESC, id ASC
            LIMIT ?`,
         )
         .all(limit);
@@ -223,6 +250,8 @@ export class ComponentLibrary {
       // and a name hit outrank a keywords-only hit (the description is the reuse contract — it is
       // what the agent sees in the ComponentHit; keywords are supporting signal). A punctuation-only
       // query has no terms and falls to the substring path below, which answers it honestly.
+      // bm25 ranks WITHIN each tier (tier leads the ORDER BY): a reviewed component on a weaker
+      // match still beats a quarantined one on a stronger match.
       const match = (q.match(/[A-Za-z0-9]+/g) ?? []).map((t) => `"${t}"*`).join(" OR ");
       rows = this.db
         .query<ComponentRow, [string, number]>(
@@ -230,8 +259,8 @@ export class ComponentLibrary {
            FROM components_fts
            JOIN components c ON c.id = components_fts.id
            WHERE components_fts MATCH ?
-             AND c.rung IN ('blessed', 'installed')
-           ORDER BY score, c.blessed_ms DESC, c.id ASC
+             AND (c.rung IN ('blessed', 'installed') OR (c.rung = 'quarantined' AND c.tainted = 0))
+           ORDER BY (c.rung IN ('blessed', 'installed')) DESC, score, c.blessed_ms DESC, c.id ASC
            LIMIT ?`,
         )
         .all(match, limit);
@@ -244,9 +273,9 @@ export class ComponentLibrary {
       rows = this.db
         .query<ComponentRow, [string, number]>(
           `SELECT * FROM components
-           WHERE rung IN ('blessed', 'installed')
+           WHERE ${rungFilter}
              AND lower(json_extract(manifest, '$.description')) LIKE '%' || lower(?) || '%'
-           ORDER BY blessed_ms DESC, id ASC
+           ORDER BY ${tier} DESC, blessed_ms DESC, id ASC
            LIMIT ?`,
         )
         .all(q, limit);

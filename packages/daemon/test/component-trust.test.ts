@@ -435,17 +435,24 @@ describe("Rung-aware mount taint check", () => {
 });
 
 describe("Component Dispatch routes", () => {
-  test("searchComponents returns blessed components only; never source", () => {
+  // Search/mount coherence (live gap: search returned [] over stored MOUNTABLE components): a
+  // clean-origin quarantined component mounts un-gated in a Trusted session, so search surfaces it
+  // too — blessed ranks first, each hit carries its rung, and source still never crosses the seam.
+  test("searchComponents returns mountable components (blessed first, rung attached); never source", () => {
     const { db, d, lib } = mk();
     seedBlessed(lib, "viz", "1.0.0", "a bar chart");
     seedQuarantined(lib, "draft", "1.0.0", "a bar chart draft");
     openSession(db, "s", false);
     const hits = ok(d.handle(req("searchComponents", { query: "bar" }, 10, "c0", "s"))) as Array<{
       id: string;
+      rung: string;
     }>;
-    expect(hits).toHaveLength(1);
-    expect(hits[0]?.id).toBe("viz@1.0.0");
+    expect(hits.map((h) => [h.id, h.rung])).toEqual([
+      ["viz@1.0.0", "blessed"],
+      ["draft@1.0.0", "quarantined"],
+    ]);
     expect(hits[0]).not.toHaveProperty("source");
+    expect(hits[1]).not.toHaveProperty("source");
   });
 
   test("getComponent returns manifest + rung, NOT source; unknown id Refuses", () => {

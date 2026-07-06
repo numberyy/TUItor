@@ -107,7 +107,7 @@ describe("formatStats — learning-outcome trend", () => {
       metrics({ attempts: 10 }),
       trend({ taughtItems: 4, retention: 0.82, attempts: 10 }),
     );
-    expect(out).toContain("learning outcome (all tracks, 4 taught items)");
+    expect(out).toContain("learning outcome (all tracks, 4 taught item(s))");
     expect(out).toContain("retention of taught items: 82.0%");
   });
 
@@ -182,7 +182,7 @@ describe("formatStats — learning-outcome trend", () => {
       metrics({ track: "track:rust", attempts: 0 }),
       trend({ track: "track:rust", taughtItems: 0, attempts: 0 }),
     );
-    expect(out).toContain("learning outcome (track track:rust, 0 taught items)");
+    expect(out).toContain("learning outcome (track track:rust, 0 taught item(s))");
   });
 });
 
@@ -235,5 +235,60 @@ describe("formatLibrary", () => {
     );
     expect(out).toContain("draft@1.0.0 [quarantined]");
     expect(out).toContain("reuse/day n/a");
+    // Never used: no bless affordance line — nothing has earned it yet.
+    expect(out).not.toContain("tuitor bless");
+  });
+
+  // The bless affordance (search/mount coherence follow-up): reused, crash-free quarantined
+  // components are named as bless candidates. A printed HINT only — blessing stays a human act
+  // (ADR-0014: no auto-bless); the formatter must never do more than suggest the command.
+  test("reused, crash-free quarantined components earn one bless-affordance line naming the top candidate", () => {
+    const quarantined = (id: string, usageCount: number, crashCount = 0) => ({
+      id,
+      name: id.split("@")[0] as string,
+      version: "1.0.0",
+      rung: "quarantined" as const,
+      usageCount,
+      crashCount,
+    });
+    const out = formatLibrary(
+      overview([
+        quarantined("viz@1.0.0", 5),
+        quarantined("chart@1.0.0", 2),
+        // Crashy: not a candidate, and must not be counted.
+        quarantined("flaky@1.0.0", 9, 3),
+      ]),
+      1000,
+    );
+    // Two candidates counted; the most-used one is named.
+    expect(out).toContain(
+      "2 reused, crash-free component(s) are quarantined — make one durable: tuitor bless viz@1.0.0",
+    );
+  });
+
+  test("no affordance line when the only quarantined components are unused or crashy", () => {
+    const out = formatLibrary(
+      overview([
+        {
+          id: "flaky@1.0.0",
+          name: "flaky",
+          version: "1.0.0",
+          rung: "quarantined",
+          usageCount: 4,
+          crashCount: 1,
+        },
+        {
+          id: "shiny@1.0.0",
+          name: "shiny",
+          version: "1.0.0",
+          rung: "blessed",
+          usageCount: 9,
+          crashCount: 0,
+          blessedMs: 0,
+        },
+      ]),
+      1000,
+    );
+    expect(out).not.toContain("tuitor bless");
   });
 });

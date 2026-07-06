@@ -682,9 +682,9 @@ export async function runReview(
 
 // `tuitor stats`: the offloading-health dashboard (v0.2; roadmap 02 §5, doc 8/D-9). One Dispatch
 // read of plain numbers — immediate-reveal rate, mean hint depth, unassisted-success ratio — over
-// all time, all Tracks. Printed honestly (no judgement copy); below the attempt floor it shows
-// "not enough data yet" instead of a misleading rate. The agent is never involved; this reads the
-// Registrar's own records.
+// all time, all Tracks. Printed honestly (no judgement copy); below the attempt floor it prints one
+// sparse block — what IS recorded and what unlocks the rates — instead of a misleading rate. The
+// agent is never involved; this reads the Registrar's own records.
 export async function runStats(
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {

@@ -8,10 +8,10 @@ import {
 } from "../src/index";
 
 // The component library + trust ladder + admission gates (v0.3 prereqs §1/§5/§6; ADR-0014/0019).
-// Stored four-rung state machine, the reuse/crash counters, FTS5 search over blessed name +
-// description + manifest keywords (substring fallback on FTS5-less builds), and the three-gate
-// bless admission — all driven by a SCRIPTED/FIXTURE component (mirroring the scripted-agent
-// pattern), so the whole step is testable zero-token.
+// Stored four-rung state machine, the reuse/crash counters, FTS5 search over mountable components'
+// name + description + manifest keywords (substring fallback on FTS5-less builds), and the
+// three-gate bless admission — all driven by a SCRIPTED/FIXTURE component (mirroring the
+// scripted-agent pattern), so the whole step is testable zero-token.
 
 let clock = 1000;
 function mk() {
@@ -47,6 +47,7 @@ function store(
   over: Partial<Manifest> = {},
   name = "viz",
   version = "1.0.0",
+  tainted = false,
 ) {
   const manifest = manifestFor({ name, version, ...over });
   return lib.store({
@@ -55,7 +56,7 @@ function store(
     source: `export default () => "${name}";`,
     manifest,
     birthSession: "s",
-    tainted: false,
+    tainted,
   });
 }
 
@@ -142,18 +143,35 @@ describe("ComponentLibrary — store / get / rung", () => {
   });
 });
 
-describe("ComponentLibrary — search returns blessed only", () => {
-  test("a quarantined component is invisible to search; blessing makes it visible", () => {
+// Search visibility must agree with what mount allows (the live search/mount coherence gap: search
+// returned [] over 13 stored, MOUNTABLE components, so the agent re-generated what it already had).
+// Visible: blessed/installed, plus clean-origin quarantined (a Trusted session mounts those un-gated).
+// Excluded: tainted-origin quarantined (mounting one triggers the review gate — steering the agent
+// into that friction is worse than a fresh generate) and persisted approved (= demoted-for-crashing).
+describe("ComponentLibrary — search visibility follows mount", () => {
+  test("a clean-origin quarantined component IS visible, carrying its rung; bless updates the rung", () => {
     const { lib } = mk();
     store(lib);
-    expect(lib.search("bar")).toHaveLength(0);
-    expect(lib.promoteToBlessed("viz@1.0.0", scriptedDriver({})).passed).toBe(true);
-    const hits = lib.search("bar");
-    expect(hits).toHaveLength(1);
-    expect(hits[0]?.id).toBe("viz@1.0.0");
-    expect(hits[0]?.description).toContain("bar chart");
+    // Quarantined but clean-origin: mountable in a Trusted session, so search must surface it.
+    const before = lib.search("bar");
+    expect(before).toHaveLength(1);
+    expect(before[0]?.id).toBe("viz@1.0.0");
+    expect(before[0]?.rung).toBe("quarantined");
+    expect(before[0]?.description).toContain("bar chart");
     // search never returns source.
-    expect(hits[0]).not.toHaveProperty("source");
+    expect(before[0]).not.toHaveProperty("source");
+    expect(lib.promoteToBlessed("viz@1.0.0", scriptedDriver({})).passed).toBe(true);
+    const after = lib.search("bar");
+    expect(after).toHaveLength(1);
+    expect(after[0]?.rung).toBe("blessed");
+  });
+
+  test("a tainted-origin quarantined component is EXCLUDED (its mount would hit the review gate)", () => {
+    const { lib } = mk();
+    store(lib, { provenance: { sessionId: "s", tainted: true } }, "viz", "1.0.0", true);
+    expect(lib.search("bar")).toHaveLength(0);
+    // The empty-query listing excludes it too.
+    expect(lib.search("")).toHaveLength(0);
   });
 
   test("search matches the description substring, case-insensitively; a miss returns nothing", () => {
@@ -162,15 +180,22 @@ describe("ComponentLibrary — search returns blessed only", () => {
     lib.promoteToBlessed("viz@1.0.0", scriptedDriver({}));
     expect(lib.search("SORTING")).toHaveLength(1);
     expect(lib.search("flashcard")).toHaveLength(0);
-    // empty query lists the blessed library.
+    // empty query lists the library.
     expect(lib.search("")).toHaveLength(1);
   });
 
-  test("an approved (review-to-unlock) component is NOT in search — only blessed/installed are", () => {
+  test("tier ordering: a blessed hit ranks above a quarantined hit even on a weaker text match", () => {
     const { lib } = mk();
-    store(lib);
-    // No promotion: stays quarantined. Search excludes it, proving search is library-trusted only.
-    expect(lib.search("bar")).toHaveLength(0);
+    // The quarantined component matches BOTH query terms (the stronger bm25 match)…
+    store(lib, { description: "a pendulum swing sandbox" }, "swing-draft");
+    // …the blessed one matches only "pendulum" — reviewed code still wins the ranking.
+    store(lib, { description: "a pendulum period chart" }, "period-chart");
+    lib.promoteToBlessed("period-chart@1.0.0", scriptedDriver({}));
+    const hits = lib.search("pendulum swing");
+    expect(hits.map((h) => [h.id, h.rung])).toEqual([
+      ["period-chart@1.0.0", "blessed"],
+      ["swing-draft@1.0.0", "quarantined"],
+    ]);
   });
 
   // m3, FTS edition — under FTS a NAME hit is a legitimate result (that is the point: the name
@@ -267,16 +292,45 @@ describe("ComponentLibrary — FTS search quality", () => {
     expect(hits.map((h) => h.id)).toEqual(["pendulum-swing-ascii@1.0.0", "period-chart@1.0.0"]);
   });
 
-  test("quarantined/approved components stay invisible to FTS search; a miss returns []", () => {
+  test("clean quarantined components ARE FTS-visible with their rung; tainted-origin stay out; a miss returns []", () => {
     const { lib } = mk();
     store(
       lib,
       { description: "an ascii-art pendulum that swings under gravity" },
       "pendulum-swing-ascii",
     );
-    // Never blessed: even a perfect term match must not surface it.
-    expect(lib.search("pendulum swing")).toHaveLength(0);
+    store(
+      lib,
+      {
+        description: "a tainted pendulum toy",
+        provenance: { sessionId: "s", tainted: true },
+      },
+      "pendulum-tainted",
+      "1.0.0",
+      true,
+    );
+    // Clean-origin quarantined: mountable un-gated in a Trusted session, so search surfaces it —
+    // rung attached so the agent knows it is reusing its own unreviewed draft.
+    const hits = lib.search("pendulum swing");
+    expect(hits.map((h) => [h.id, h.rung])).toEqual([
+      ["pendulum-swing-ascii@1.0.0", "quarantined"],
+    ]);
+    // Tainted-origin quarantined: a perfect term match must NOT surface it (its mount would trigger
+    // the review gate — worse friction than a fresh generate).
+    expect(lib.search("tainted toy").map((h) => h.id)).toEqual([]);
     expect(lib.search("flashcard deck")).toHaveLength(0);
+  });
+
+  test("FTS tier ordering: bm25 ranks within a tier, never across tiers", () => {
+    const { lib } = mk();
+    // Quarantined matches both terms; blessed matches one — the blessed hit still leads.
+    store(lib, { description: "an ascii pendulum that swings" }, "swing-draft");
+    store(lib, { description: "a pendulum period chart" }, "period-chart");
+    lib.promoteToBlessed("period-chart@1.0.0", scriptedDriver({}));
+    expect(lib.search("pendulum swings").map((h) => [h.id, h.rung])).toEqual([
+      ["period-chart@1.0.0", "blessed"],
+      ["swing-draft@1.0.0", "quarantined"],
+    ]);
   });
 
   test("learner-typed punctuation is never parsed as FTS5 query syntax", () => {
@@ -375,6 +429,31 @@ describe("ComponentLibrary — substring fallback path", () => {
     lib.promoteToBlessed("viz@1.0.0", scriptedDriver({}));
     expect(lib.search("  ")).toHaveLength(1);
   });
+
+  test("rung visibility matches the FTS path: clean quarantined in (tier-ranked last), tainted out", () => {
+    const { lib } = mkFallback();
+    // Clean quarantined matches the query; tainted quarantined matches too but must stay out.
+    store(lib, { description: "a bar chart draft" }, "draft-chart");
+    store(
+      lib,
+      {
+        description: "a bar chart from a poisoned ingest",
+        provenance: { sessionId: "s", tainted: true },
+      },
+      "poisoned-chart",
+      "1.0.0",
+      true,
+    );
+    store(lib, { description: "a bar chart of primes" }, "prime-chart");
+    lib.promoteToBlessed("prime-chart@1.0.0", scriptedDriver({}));
+    // Blessed first (tier), then the clean quarantined draft; the tainted-origin row never appears.
+    expect(lib.search("bar chart").map((h) => [h.id, h.rung])).toEqual([
+      ["prime-chart@1.0.0", "blessed"],
+      ["draft-chart@1.0.0", "quarantined"],
+    ]);
+    // The empty-query listing carries the same visibility + tier ordering.
+    expect(lib.search("").map((h) => h.id)).toEqual(["prime-chart@1.0.0", "draft-chart@1.0.0"]);
+  });
 });
 
 describe("ComponentLibrary — admission gates", () => {
@@ -470,7 +549,9 @@ describe("ComponentLibrary — admission gates", () => {
     const r = lib.promoteToBlessed("viz@1.0.0", scriptedDriver({ renderCrashes: true }));
     expect(r.passed).toBe(false);
     expect(lib.rungOf("viz@1.0.0")).toBe("quarantined");
-    expect(lib.search("bar")).toHaveLength(0);
+    // Still searchable (clean quarantined is mountable), but honestly at the quarantined rung —
+    // the failed promotion must not have moved it.
+    expect(lib.search("bar").map((h) => h.rung)).toEqual(["quarantined"]);
   });
 });
 

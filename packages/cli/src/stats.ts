@@ -74,7 +74,7 @@ export function formatStats(m: OffloadingMetrics, trend?: RetentionTrend): strin
 // a below-floor trend omits its own duplicate "not enough data" line.
 function trendLines(t: RetentionTrend, opts?: { floorExplained: boolean }): string[] {
   const scope = t.track ? `track ${t.track}` : "all tracks";
-  const lines = [`learning outcome (${scope}, ${t.taughtItems} taught items)`];
+  const lines = [`learning outcome (${scope}, ${t.taughtItems} taught item(s))`];
   // Retention is gated on taught-and-reviewed Items, not the attempt floor: a single taught Item
   // already has a real current-recall number, so report it whenever there is one.
   lines.push(
@@ -119,6 +119,22 @@ export function formatLibrary(o: LibraryOverview, nowMs: number): string {
         : "n/a";
     lines.push(
       `  ${c.id} [${c.rung}] — used ${c.usageCount}, crashed ${c.crashCount}, reuse/day ${reuse}`,
+    );
+  }
+  // The bless affordance: quarantined components that have actually been reused without crashing are
+  // exactly the ones worth making durable, so name the strongest candidate and the command. A HINT
+  // only — blessing stays a human act at the CLI ceremony (ADR-0014: no auto-bless, ever); this line
+  // just closes the loop the reuse metric opens. Top candidate = most-used, id as the deterministic
+  // tiebreak (matching the daemon overview's ordering discipline).
+  const candidates = o.components.filter(
+    (c) => c.rung === "quarantined" && c.usageCount > 0 && c.crashCount === 0,
+  );
+  if (candidates.length > 0) {
+    const top = candidates.reduce((a, b) =>
+      b.usageCount > a.usageCount || (b.usageCount === a.usageCount && b.id < a.id) ? b : a,
+    );
+    lines.push(
+      `  ${candidates.length} reused, crash-free component(s) are quarantined — make one durable: tuitor bless ${top.id}`,
     );
   }
   return lines.join("\n");
