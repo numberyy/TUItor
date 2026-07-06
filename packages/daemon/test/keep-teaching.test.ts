@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { DispatchResponse } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
 import { scaffoldLevel } from "../src/registrar";
-import { req } from "./helpers";
+import { HINTS, MCQ, REF, req } from "./helpers";
 
 // S2 — keep-teaching (syllabusState) + fade (scaffold). The agent reads its AUTHORITATIVE plan +
 // position each turn so a topic-sized curriculum survives a context fold (bug H1's churn was the agent
@@ -23,7 +23,37 @@ function seed() {
     ["c3", "Integrals"],
   ])
     call("upsertConcept", { id, label, track: "trk", prereqs: [], session: S });
-  return { d, S, call };
+  // Mint one Item on `concept` and record a graded attempt on it, so progressSyllabus may mark the
+  // Concept done (mint-before-done, ADR-0005) — the honest CHECKPOINT the arc requires anyway.
+  const attemptOn = (concept: string, item: string, activity: string) => {
+    call("openActivity", { id: activity, session: S, kind: "quiz" });
+    call("propose", {
+      session: S,
+      proposal: {
+        id: item,
+        graderType: "deterministic",
+        prompt: "Which?",
+        body: MCQ,
+        hints: HINTS,
+        artifactRef: REF,
+        conceptLinks: [concept],
+        activityId: activity,
+      },
+    });
+    call("record", {
+      session: S,
+      signal: {
+        kind: "attempted",
+        item,
+        activity,
+        response: "a",
+        outcome: { adapter: "deterministic", correct: true },
+        hintsUsed: 0,
+        context: "lesson",
+      },
+    });
+  };
+  return { d, S, call, attemptOn };
 }
 
 function value(r: DispatchResponse): unknown {
@@ -75,9 +105,10 @@ describe("syllabusState — the authoritative plan + cursor the agent reads each
   });
 
   test("ratified entries carry labels in order; current is the first not-done", () => {
-    const { call } = seed();
+    const { call, attemptOn } = seed();
     call("proposeSyllabus", { track: "trk", concepts: ["c1", "c2", "c3"], session: "keep" });
     call("ratifySyllabus", { track: "trk", approved: ["c1", "c2", "c3"] });
+    attemptOn("c1", "i1", "a1"); // the done gate reads real attempt evidence (ADR-0005)
     call("progressSyllabus", { track: "trk", concept: "c1", status: "done" });
     call("progressSyllabus", { track: "trk", concept: "c2", status: "in_progress" });
     const v = value(call("syllabusState", { track: "trk" })) as {
@@ -96,9 +127,11 @@ describe("syllabusState — the authoritative plan + cursor the agent reads each
   });
 
   test("a fully-done arc reads current null — the curriculum is complete", () => {
-    const { call } = seed();
+    const { call, attemptOn } = seed();
     call("proposeSyllabus", { track: "trk", concepts: ["c1", "c2"], session: "keep" });
     call("ratifySyllabus", { track: "trk", approved: ["c1", "c2"] });
+    attemptOn("c1", "i1", "a1");
+    attemptOn("c2", "i2", "a2");
     call("progressSyllabus", { track: "trk", concept: "c1", status: "done" });
     call("progressSyllabus", { track: "trk", concept: "c2", status: "done" });
     const v = value(call("syllabusState", { track: "trk" })) as {

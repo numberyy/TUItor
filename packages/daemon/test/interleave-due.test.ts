@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { concept, harness, seedScheduled } from "./conductor-helpers";
+import { concept, harness, seedAttemptedProposal, seedScheduled } from "./conductor-helpers";
 
 // interleaveDue (Phase 5a): the retrieval-transfer-ceiling fix surfaced as a server-side READ — the
 // EARLIER ratified Concepts that are DUE for review now, so the agent weaves a spaced retrieval of
@@ -9,17 +9,24 @@ import { concept, harness, seedScheduled } from "./conductor-helpers";
 // immediately (the seeder's contract), so "scheduled on an earlier Concept" == "due" at the base clock.
 
 // Ratify an ordered arc and mark a prefix of it done, so `current` (the cursor) lands on a known entry.
+// progressSyllabus(done) is gated on an attempted linked Item (mint-before-done, ADR-0005), so every
+// Concept a test marks done is seeded with attempt evidence (`attempted: true` on its seeder) — and a
+// refused progress here throws loudly rather than silently leaving the cursor in the wrong place.
 function arc(reg: ReturnType<typeof harness>["reg"], ordered: string[], done: string[] = []): void {
   reg.proposeSyllabus("trk", ordered, "sess", false);
   reg.ratifySyllabus("trk", ordered);
-  for (const c of done) reg.progressSyllabus("trk", c, "done");
+  for (const c of done) {
+    const r = reg.progressSyllabus("trk", c, "done");
+    if (!r.ok) throw new Error(`arc seed: done refused for ${c}: ${r.refusal.reason}`);
+  }
 }
 
 describe("interleaveDue — earlier-and-due Concept selection", () => {
   test("returns earlier ratified Concepts (before the cursor) that have due Items", () => {
     const h = harness();
-    // Three Concepts in the arc; c1 done, so the cursor sits on c2. Each earlier Concept has a due Item.
-    seedScheduled(h.reg, "i1", "c1");
+    // Three Concepts in the arc; c1 done (attempted, so the gate passes), so the cursor sits on c2.
+    // Each earlier Concept has a due Item.
+    seedScheduled(h.reg, "i1", "c1", { attempted: true });
     seedScheduled(h.reg, "i2", "c2");
     concept(h.reg, "c3");
     arc(h.reg, ["c1", "c2", "c3"], ["c1"]);
@@ -32,7 +39,7 @@ describe("interleaveDue — earlier-and-due Concept selection", () => {
 
   test("the Concept being taught now (the cursor) is NOT offered to interleave with itself", () => {
     const h = harness();
-    seedScheduled(h.reg, "i1", "c1");
+    seedScheduled(h.reg, "i1", "c1", { attempted: true });
     seedScheduled(h.reg, "i2", "c2");
     arc(h.reg, ["c1", "c2"], ["c1"]); // cursor = c2
     const out = h.reg.interleaveDue("trk");
@@ -53,9 +60,10 @@ describe("interleaveDue — earlier-and-due Concept selection", () => {
 
   test("an earlier Concept with no due Item is omitted (earlier AND due, both required)", () => {
     const h = harness();
-    // c1 earlier but NOT scheduled (no due Item); c2 earlier WITH a due Item; cursor on c3.
-    concept(h.reg, "c1");
-    seedScheduled(h.reg, "i2", "c2");
+    // c1 earlier but with NO scheduled Item (its attempted Item stays a proposal — attempt evidence
+    // for the done gate, no FSRS state, so nothing due); c2 earlier WITH a due Item; cursor on c3.
+    seedAttemptedProposal(h.reg, "i1", "c1");
+    seedScheduled(h.reg, "i2", "c2", { attempted: true });
     concept(h.reg, "c3");
     arc(h.reg, ["c1", "c2", "c3"], ["c1", "c2"]); // c1,c2 done -> cursor = c3
     const out = h.reg.interleaveDue("trk");
@@ -65,8 +73,8 @@ describe("interleaveDue — earlier-and-due Concept selection", () => {
 
   test("when the arc is complete (no cursor) every ratified due Concept is fair game", () => {
     const h = harness();
-    seedScheduled(h.reg, "i1", "c1");
-    seedScheduled(h.reg, "i2", "c2");
+    seedScheduled(h.reg, "i1", "c1", { attempted: true });
+    seedScheduled(h.reg, "i2", "c2", { attempted: true });
     arc(h.reg, ["c1", "c2"], ["c1", "c2"]); // both done -> current is null
     const out = h.reg.interleaveDue("trk");
     expect(out.map((o) => o.concept).sort()).toEqual(["c1", "c2"]);
@@ -75,9 +83,9 @@ describe("interleaveDue — earlier-and-due Concept selection", () => {
   test("candidates sort most-due first, then position, then concept id (a total order)", () => {
     const h = harness();
     // c1: two due Items; c2: one due Item; both earlier than the c3 cursor. Most-due (c1) leads.
-    seedScheduled(h.reg, "i1a", "c1");
+    seedScheduled(h.reg, "i1a", "c1", { attempted: true });
     seedScheduled(h.reg, "i1b", "c1");
-    seedScheduled(h.reg, "i2", "c2");
+    seedScheduled(h.reg, "i2", "c2", { attempted: true });
     concept(h.reg, "c3");
     arc(h.reg, ["c1", "c2", "c3"], ["c1", "c2"]); // cursor = c3
     const out = h.reg.interleaveDue("trk");
@@ -88,7 +96,7 @@ describe("interleaveDue — earlier-and-due Concept selection", () => {
 
   test("a not-yet-due earlier Item is not offered (due state is live, not 'ever scheduled')", () => {
     const h = harness();
-    seedScheduled(h.reg, "i1", "c1");
+    seedScheduled(h.reg, "i1", "c1", { attempted: true });
     seedScheduled(h.reg, "i2", "c2");
     arc(h.reg, ["c1", "c2"], ["c1"]); // cursor = c2, c1 earlier
     // Read the interleave BEFORE the due time vs at it: the fresh card is due at the base clock, so

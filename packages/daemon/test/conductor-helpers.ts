@@ -62,11 +62,21 @@ export function concept(reg: Registrar, id: string): void {
 // due immediately). The Item links to `conceptId`; its grader type and artifact ref are
 // caller-controlled so the interleaving, judge-deferred, and scene-degrade paths are all
 // reachable from one seeder.
+// `attempted: true` records one attempt right after the propose, BEFORE ratify/schedule: a proposed
+// Item has no FSRS state yet, so the attempt lands in item_attempts (satisfying the mint-before-done
+// gate for the Concept) without consuming the fresh card's immediate dueness — the Item is still due
+// at the base clock after schedule(). Attempt-before-ratify is the honest lesson order anyway:
+// the learner answers during the Activity; the ratify card comes at its close (plans/09).
 export function seedScheduled(
   reg: Registrar,
   id: string,
   conceptId: string,
-  opts: { graderType?: GraderType; ref?: ArtifactRef; rubric?: JudgeRubric } = {},
+  opts: {
+    graderType?: GraderType;
+    ref?: ArtifactRef;
+    rubric?: JudgeRubric;
+    attempted?: boolean;
+  } = {},
 ): void {
   concept(reg, conceptId);
   // body.format is bound to graderType (plans/11 §4): pick a coherent body per type. A judged Item
@@ -90,10 +100,38 @@ export function seedScheduled(
   };
   const proposed = reg.propose(proposal, "sess", false);
   if (!proposed.ok) throw new Error(`seed propose failed: ${proposed.refusal.reason}`);
+  if (opts.attempted) {
+    const attempted = reg.record(reviewAttempt(id, true), "sess");
+    if (!attempted.ok) throw new Error(`seed attempt failed: ${attempted.refusal.reason}`);
+  }
   const ratified = reg.ratify(id, "kept");
   if (!ratified.ok) throw new Error(`seed ratify failed: ${ratified.refusal.reason}`);
   const scheduled = reg.schedule(id);
   if (!scheduled.ok) throw new Error(`seed schedule failed: ${scheduled.refusal.reason}`);
+}
+
+// Seed an Item that is proposed and ATTEMPTED but never ratified/scheduled: the Concept gains the
+// attempt evidence the mint-before-done gate reads (progressSyllabus done passes), while carrying NO
+// FSRS state — so it can never be due. The seeder for "done but nothing due" arc shapes.
+export function seedAttemptedProposal(reg: Registrar, id: string, conceptId: string): void {
+  concept(reg, conceptId);
+  const proposed = reg.propose(
+    {
+      id,
+      graderType: "deterministic",
+      prompt: `prompt-${id}`,
+      body: MCQ,
+      hints: HINTS,
+      artifactRef: PREFAB_REF,
+      conceptLinks: [conceptId],
+      activityId: "a1",
+    },
+    "sess",
+    false,
+  );
+  if (!proposed.ok) throw new Error(`seed propose failed: ${proposed.refusal.reason}`);
+  const attempted = reg.record(reviewAttempt(id, true), "sess");
+  if (!attempted.ok) throw new Error(`seed attempt failed: ${attempted.refusal.reason}`);
 }
 
 export function reviewAttempt(item: string, correct: boolean): Signal {

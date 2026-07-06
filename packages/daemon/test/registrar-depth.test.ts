@@ -559,7 +559,11 @@ describe("Syllabus — re-propose preserves prior consent and progress (plans/11
     for (const c of ["c2", "c3"]) reg.upsertConcept(c, c, "trk", [], "sess", false);
     reg.proposeSyllabus("trk", ["c1", "c2", "c3"], "sess", false);
     reg.ratifySyllabus("trk", ["c1", "c2", "c3"]);
-    reg.progressSyllabus("trk", "c1", "done");
+    // c1 must carry an attempted linked Item before it may reach done (mint-before-done, ADR-0005).
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    reg.record(attempt("i1", "a1", true), "sess");
+    expect(reg.progressSyllabus("trk", "c1", "done").ok).toBe(true);
     reg.progressSyllabus("trk", "c2", "in_progress");
 
     // Mid-Track revision: same membership, reordered. Consent + progress must survive.
@@ -580,7 +584,11 @@ describe("Syllabus — re-propose preserves prior consent and progress (plans/11
     for (const c of ["c2", "c3"]) reg.upsertConcept(c, c, "trk", [], "sess", false);
     reg.proposeSyllabus("trk", ["c1", "c2"], "sess", false);
     reg.ratifySyllabus("trk", ["c1", "c2"]);
-    reg.progressSyllabus("trk", "c1", "done");
+    // The done gate needs attempt evidence on c1 (mint-before-done, ADR-0005).
+    reg.openActivity("a1", "sess", "quiz");
+    proposeItem(reg, "i1", "a1");
+    reg.record(attempt("i1", "a1", true), "sess");
+    expect(reg.progressSyllabus("trk", "c1", "done").ok).toBe(true);
 
     // Drop c2, add c3.
     reg.proposeSyllabus("trk", ["c1", "c3"], "sess", false);

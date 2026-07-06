@@ -1280,10 +1280,75 @@ export class Registrar {
     })();
   }
 
-  progressSyllabus(track: string, concept: string, status: string): void {
+  // Mint-before-done (ADR-0005; the prompt's CHECKPOINT rung, held by the protocol): a Concept may
+  // reach its terminal `done` only after the learner has ATTEMPTED at least one Item linked to it —
+  // "what the learner never attempted, the memory never keeps". The rule used to live only in the
+  // prompt; a model that skipped the checkpoint could mark a Concept done on exposition alone and the
+  // lesson would sail past it with nothing scheduled, nothing mastered, nothing for review to ever
+  // bring back. The attempt fact is read from item_attempts — the SAME server-side record mayReveal/
+  // mayAdvanceGate read — which is where EVERY attempt Signal lands (graded deterministic/judged and
+  // self-graded flashcards all go through recordAttempt; a learner-initiated reveal already requires
+  // a prior attempt via mayReveal, so it is covered by construction). Never the caller's claim.
+  // Item STATUS is deliberately ignored: ratification gates scheduling, never attempts (plans/09), so
+  // an attempted still-proposed Item honestly satisfies the checkpoint.
+  // Only the `done` transition is gated — untouched/in_progress always pass (regressing is free) —
+  // and the schema has no skipped status, so the learner-initiated skip that keeps the learner from
+  // being trapped is the one the steer names: re-ratify the plan WITHOUT the Concept (ratifySyllabus
+  // is the learner's consent point; dropping an entry moves the cursor past it).
+  progressSyllabus(track: string, concept: string, status: string): Result<void> {
+    if (status === "done") {
+      const attempts =
+        this.db
+          .query<{ n: number }, [string]>(
+            `SELECT COUNT(*) AS n FROM item_attempts a
+             JOIN item_concepts ic ON ic.item_id = a.item_id
+             WHERE ic.concept_id = ?`,
+          )
+          .get(concept)?.n ?? 0;
+      if (attempts === 0) {
+        // The steer must be honest about the state: with no linked Item at all, "mount one of its
+        // Items" is an empty instruction — steer to propose first (the CHECKPOINT rung mints the
+        // Item as it teaches), otherwise steer to mount an existing linked Item.
+        const linked =
+          this.db
+            .query<{ n: number }, [string]>(
+              "SELECT COUNT(*) AS n FROM item_concepts WHERE concept_id = ?",
+            )
+            .get(concept)?.n ?? 0;
+        const permitted: Refusal["permitted"] = [
+          linked === 0
+            ? {
+                method: "propose",
+                description: `no Item links ${concept} yet — propose a retrieval Item (quiz / flashcard / editor / predict gate) linked to it, mount it, and let the learner attempt`,
+              }
+            : {
+                method: "mount",
+                description: `mount one of ${concept}'s linked Items (a quiz, flashcard, or editor, or a scene predict gate) and let the learner attempt it`,
+              },
+          {
+            method: "progressSyllabus",
+            description: `keep ${concept} in_progress while the retrieval lands`,
+          },
+          {
+            method: "ratifySyllabus",
+            // Honest about what the server can verify (review finding): ratify is agent-callable,
+            // so this must not CLAIM learner initiation — but the ratify card itself renders to the
+            // learner (keep/edit/drop is their ceremony), which is what keeps the drop visible and
+            // the learner untrapped, not any assertion here.
+            description: `restructure the plan without ${concept} (drops it from the arc; the ratify card puts that choice in front of the learner) — use when the learner wants to move on, never to dodge the retrieval`,
+          },
+        ];
+        return refuse(
+          "progressSyllabus",
+          `concept ${concept} has no attempted retrieval; a Concept reaches done only after the learner attempts at least one linked Item — never on exposition alone`,
+          permitted,
+        );
+      }
+    }
     this.db
       .query("UPDATE syllabus_entries SET status = ? WHERE track_id = ? AND concept_id = ?")
       .run(status, track, concept);
+    return ok(undefined);
   }
 
   // The authoritative plan + cursor the agent reads each turn so multi-lesson teaching survives a
@@ -1457,8 +1522,9 @@ export class Registrar {
         this.ratifySyllabus(signal.track, signal.approved);
         return ok(undefined);
       case "syllabus_progressed":
-        this.progressSyllabus(signal.track, signal.concept, signal.status);
-        return ok(undefined);
+        // The Signal path runs the SAME mint-before-done gate as the direct call/route (ADR-0005):
+        // a `done` with no attempted linked Item is a Refusal here too — no bypass through record().
+        return this.progressSyllabus(signal.track, signal.concept, signal.status);
       case "exit_ticket_completed":
         return ok(undefined);
     }

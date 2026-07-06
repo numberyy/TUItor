@@ -71,6 +71,7 @@ import { type DigestRecords, EventDigest } from "./eventdigest";
 import { ExtensionRegistry } from "./extensions";
 import { grade, gradeOfOutcome } from "./grader";
 import { Journal } from "./journal";
+import { propsSchemaProblems } from "./props-check";
 import { type ItemProposal, Registrar, type Result, slugMisconception } from "./registrar";
 import { Sandbox } from "./sandbox";
 import { Sessions } from "./sessions";
@@ -1143,12 +1144,16 @@ const ROUTES = {
       return ok(reg.ratifySyllabus(track, p.approved));
     },
   }),
+  // progressSyllabus now carries the Registrar's mint-before-done gate (ADR-0005): advancing a
+  // Concept to `done` with no attempted linked Item comes back as a structured Refusal steering to
+  // mount/propose a retrieval — or to the learner-initiated skip (re-ratify without the Concept) —
+  // so the prompt's CHECKPOINT rung is protocol, not politeness. untouched/in_progress are ungated.
   progressSyllabus: route({
     params: ProgressSyllabusParams,
     handle: ({ reg }, p, session) => {
       const track = reg.trackExists(p.track) ? p.track : reg.trackOfSession(session);
       if (!track) return refuseResult("progressSyllabus", `session ${session} has no Track`);
-      return ok(reg.progressSyllabus(track, p.concept, p.status));
+      return reg.progressSyllabus(track, p.concept, p.status);
     },
   }),
   // syllabusState (S2 keep-teaching): the agent reads the AUTHORITATIVE arc + cursor each turn so a
@@ -1594,10 +1599,40 @@ const ROUTES = {
         }
         artifact = {
           ...artifact,
-          source: artifact.source ?? stored.source,
-          manifest: artifact.manifest ?? stored.manifest,
+          source: stored.source,
+          // The STORED manifest unconditionally, never the artifact's: a name-only mount is the
+          // stored identity, and honoring a rider manifest would let the agent weaken the very
+          // propsSchema the props check below verifies against (review finding) — the reviewed row
+          // substitutes whole, exactly as the Restricted blessed branch does.
+          manifest: stored.manifest,
         };
         storedTaintedOrigin = stored.tainted;
+      }
+      // Generated-component props accident-check (live finding: a stored component rendered a blue
+      // "undefined" — the mount's props were missing a field the component's own code prints raw).
+      // Prefab props met their Zod schema above; a generated component's props meet the manifest's
+      // propsSchema here. Sited AFTER the stored-row attach so a name-only mount is checked against
+      // the STORED manifest (the schema the agent never re-sends and cannot weaken on the artifact),
+      // while an inline-source mount — the session's own authorship — is checked against the
+      // manifest it carries, if any. Mechanical JSON-Schema SUBSET only (props-check.ts): a missing
+      // required prop or a declared prop with the wrong primitive type Refuses, naming every
+      // offending field and its expected shape; anything beyond the subset (nested objects' inner
+      // shapes, union types, enums, …) passes UNCHECKED — accident prevention like the import scan,
+      // NEVER a security boundary (ADR-0006; the boundary is human review — a manifest can lie).
+      // No manifest at all (an old row, or an inline mount without one) passes: the check is
+      // additive and must never brick a mount that worked yesterday. Runs BEFORE the trust gate so
+      // a Restricted session's review pane is never pushed for a mount that would be Refused on
+      // props anyway.
+      if (artifact.kind === "generated_component" && artifact.manifest) {
+        const problems = propsSchemaProblems(artifact.manifest.propsSchema, artifact.props ?? {});
+        if (problems.length > 0) {
+          return refuseResult(
+            "mount",
+            `generated component ${artifact.name}@${artifact.version} props do not match its manifest's propsSchema: ${problems
+              .map((p) => p.problem)
+              .join("; ")} — fix the named field(s) and re-mount`,
+          );
+        }
       }
       // The mount-gate trust check (ADR-0019/0020/0027): the review decision runs when the SESSION is
       // Restricted (the classic gate) — or when a TRUSTED session mounts a stored component whose birth
