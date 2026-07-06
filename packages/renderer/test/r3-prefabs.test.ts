@@ -212,11 +212,17 @@ describe("animation transport", () => {
     );
     try {
       const root = setup.renderer.root.getRenderable("animation-transport");
-      root?.onKeyDown?.(key("n"));
+      root?.onKeyDown?.(key("right"));
       await setup.renderOnce();
       const frame = setup.captureCharFrame();
       expect(frame).toContain("step one"); // the body folded step 0
       expect(frame).toContain("1/2");
+      // [n] must NOT step — it is reserved lesson-wide for "next part" on a completed activity, so
+      // the transport leaves it unbound (the key-collision regression this pins).
+      root?.onKeyDown?.(key("n"));
+      await setup.renderOnce();
+      expect(setup.captureCharFrame()).toContain("1/2"); // unchanged
+      expect(setup.captureCharFrame()).toContain("[→] next  [←] back"); // footer names the arrows
     } finally {
       setup.dispose();
     }
@@ -278,13 +284,13 @@ describe("animation transport", () => {
     );
     try {
       const root = setup.renderer.root.getRenderable("animation-transport");
-      root?.onKeyDown?.(key("n")); // -1 → 0 (setup), no gate
-      root?.onKeyDown?.(key("n")); // 0 → 1 (onto the gate step), permitted
+      root?.onKeyDown?.(key("right")); // -1 → 0 (setup), no gate
+      root?.onKeyDown?.(key("right")); // 0 → 1 (onto the gate step), permitted
       await setup.renderOnce();
       expect(setup.captureCharFrame()).toContain("2/3");
       // Pressing forward again would fold past the gate — held: the position stays at 1, the checkpoint
       // notice shows, and the reveal text never appears.
-      root?.onKeyDown?.(key("n"));
+      root?.onKeyDown?.(key("right"));
       await setup.renderOnce();
       const held = setup.captureCharFrame();
       expect(held).toContain("2/3"); // still on the gate step, not 3/3
@@ -312,8 +318,8 @@ describe("animation transport", () => {
     try {
       const root = setup.renderer.root.getRenderable("animation-transport");
       // Step onto the gate step, then start autoplay: the first tick must halt rather than reveal.
-      root?.onKeyDown?.(key("n")); // → 0
-      root?.onKeyDown?.(key("n")); // → 1 (gate step)
+      root?.onKeyDown?.(key("right")); // → 0
+      root?.onKeyDown?.(key("right")); // → 1 (gate step)
       root?.onKeyDown?.(key("space")); // play
       // Let the one scheduled tick fire (autoplayMs = 1ms), then assert it halted at the gate.
       await new Promise((r) => setTimeout(r, 20));

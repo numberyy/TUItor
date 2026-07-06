@@ -17,8 +17,10 @@ import { cueLine, exploratoryCue } from "./cue";
 // learner-paced wrapper around a Scene's authored steps: the body is a SceneRenderable (TRUE reuse —
 // it already owns the step fold, the gate round-trip, and the text-outline degrade), and the
 // transport adds the play/pause/scrub/step affordance + a position readout above it. The learner
-// drives it: [space] plays/pauses, n/[right] steps forward, p/[left] steps back, and a scrub bar
-// shows where in the steps they are.
+// drives it: [space] plays/pauses, [→] steps forward, [←] steps back, and a scrub bar shows where
+// in the steps they are. Stepping is ARROWS ONLY — [n] is reserved lesson-wide for "next part"
+// (every completed activity advances the lesson with [n]), so the transport must not shadow it
+// with a widget-local step; [enter] stays the explicit continue.
 //
 // Never auto-run faster than comprehension (§3f): autoplay is OPT-IN (`autoplayMs`, a per-step dwell)
 // and always pausable, and it HALTS at a gate step — the engagement precondition wins over the
@@ -156,10 +158,12 @@ class AnimationTransportRenderable extends BoxRenderable {
       else this.stepForward();
       return;
     }
-    if (k.name === "n" || k.name === "right") {
+    // Arrows only for stepping — [n]/[p] deliberately unbound so [n] keeps its lesson-wide meaning
+    // ("next part" on a completed activity) instead of being shadowed by a widget-local step.
+    if (k.name === "right") {
       this.pause();
       this.stepForward();
-    } else if (k.name === "p" || k.name === "left") {
+    } else if (k.name === "left") {
       this.pause();
       this.stepBackward();
     } else if (k.name === "return") {
@@ -293,7 +297,9 @@ class AnimationTransportRenderable extends BoxRenderable {
         ? "[space] pause"
         : "[space] play"
       : "[space] step";
-    const nav = last ? "[p] back" : "[n] next  [p] back";
+    // The footer names exactly what is bound: arrow stepping only ([n] belongs to the lesson's
+    // "next part" vocabulary, never to a widget-local step).
+    const nav = last ? "[←] back" : "[→] next  [←] back";
     return { chunks: [dim(`${play}  ${nav}`)] } as StyledText;
   }
 
