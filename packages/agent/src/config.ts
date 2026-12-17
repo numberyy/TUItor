@@ -11,18 +11,18 @@ import { authStatus } from "./codex-auth";
 // The one model in the main tutoring loop (ADR-0011). Documented default; overridable per
 // deployment via env so a cheaper/newer model can be pinned without a code change. Side work
 // (the v0.2 judge, subagents) runs other models — but never in this loop.
-export const DEFAULT_MODEL = "claude-sonnet-4-5";
+export const DEFAULT_MODEL = "claude-sonnet-5-5";
 export const DEFAULT_PROVIDER = "anthropic";
 
 // The OpenAI Codex provider id (pi's built-in `openai-codex`, served over the ChatGPT backend).
-// Selected via TUITOR_AGENT_PROVIDER=openai-codex; auth is OAuth via AuthStorage (a `tuitor login`
-// credential), not an API-key env var — so this provider is absent from API_KEY_ENV by design.
+// Selected via TUITOR_AGENT_PROVIDER=openai-codex; auth is OAuth (the `tuitor login` credential in
+// <dataDir>/auth.json), not an API-key env var — so this provider is absent from API_KEY_ENV by design.
 export const CODEX_PROVIDER = "openai-codex";
 
-// The default Codex model: `gpt-5.5` (the strongest id pi 0.79.1's OAuth `openai-codex` provider
-// registers — alongside `gpt-5.3-codex-spark`, `gpt-5.4`, `gpt-5.4-mini`). The gpt-5.1 ids live only
-// under the API-key `openai` provider, not this OAuth one. Override with TUITOR_AGENT_MODEL.
-export const DEFAULT_CODEX_MODEL = "gpt-5.5";
+// The default Codex model: `gpt-6.2-sol`, from pi's built-in `openai-codex` catalog (a ChatGPT
+// account refuses the older gpt-5.5). Override with TUITOR_AGENT_MODEL; `tuitor doctor` says whether
+// the chosen id is in the catalog.
+export const DEFAULT_CODEX_MODEL = "gpt-6.2-sol";
 
 // Reasoning effort (pi's "thinking level") for reasoning-capable models. Default `medium`: the
 // teaching task — classify the knowledge type, pick the EXACT visual node, author its scene JSON,
@@ -48,7 +48,7 @@ export const DEFAULT_CONTEXT_BUDGET = 150_000;
 
 // How the main loop authenticates. `apiKey` providers (anthropic) read a key from the env and hand
 // it to pi in-memory; `oauth` providers (openai-codex) carry no key — pi reads a stored OAuth token
-// from AuthStorage at call time and refreshes it. The shape is discriminated so a missing
+// from <dataDir>/auth.json at call time and refreshes it. The shape is discriminated so a missing
 // ANTHROPIC_API_KEY can never masquerade as a configured codex session, and so the pi adapter
 // branches on `auth` rather than sniffing the provider string. `apiKey` is present only on the
 // apiKey shape; OAuth carries no secret in this object at all (local-first).
@@ -132,8 +132,8 @@ function resolveProvider(env: Record<string, string | undefined>): string {
 }
 
 // Read the provider/model config for the main tutoring loop. The Codex provider resolves WITHOUT an
-// API-key env var — its token is an OAuth credential pi reads from AuthStorage at call time (written
-// by `tuitor login`), so this returns the `oauth` shape with no secret and never throws on a missing
+// API-key env var — its token is an OAuth credential pi reads from <dataDir>/auth.json at call time
+// (written by `tuitor login`), so this returns the `oauth` shape with no secret and never throws on a missing
 // ANTHROPIC_API_KEY. Every other provider keeps the loud-at-startup key resolution. With no explicit
 // TUITOR_AGENT_PROVIDER, resolveProvider auto-detects (Codex credential → openai-codex; else a key →
 // anthropic; else a loud, actionable error) so a logged-in learner's daemon child finds Codex.

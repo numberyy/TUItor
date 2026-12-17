@@ -5,9 +5,7 @@ import {
   codexAuthPath,
   codexAuthStatus,
   codexLogout,
-  type DeviceCodeLogin,
   importFromCodexHome,
-  piDeviceCodeLogin,
   runCodexLogin,
 } from "@tuitor/agent";
 import { resolvePaths } from "@tuitor/daemon";
@@ -15,9 +13,9 @@ import { resolvePaths } from "@tuitor/daemon";
 // The Codex auth command surface: `tuitor login` (device-code browser flow), `tuitor login
 // --from-codex` (import the Codex CLI's own credential), `tuitor logout`, and `tuitor whoami`. The
 // credential persists under the daemon data dir (resolvePaths) so the tutor loop reads it; the token
-// is never printed (local-first — only presence + account id ever reach stdout). The device-flow
-// function is injected so the persistence + reporting logic is testable with a fake that returns a
-// credential immediately; production injects pi's real device flow (a browser approval).
+// is never printed (local-first — only presence + account id ever reach stdout). The pi model runtime
+// is injectable so a test swaps in a fake Codex provider whose login returns a credential immediately;
+// production uses the real runtime over the data dir (pi's device flow, a browser approval).
 
 // A minimal output sink so the command logic stays free of process globals and is testable. Defaults
 // to stdout/stderr in production.
@@ -37,7 +35,7 @@ const stdio: AuthIO = {
 export async function runLogin(
   env: Record<string, string | undefined> = process.env,
   io: AuthIO = stdio,
-  login: DeviceCodeLogin = piDeviceCodeLogin,
+  runtime?: Parameters<typeof runCodexLogin>[2],
 ): Promise<void> {
   const { dataDir } = resolvePaths(env);
   io.out("Starting Codex (ChatGPT) login...\n");
@@ -50,7 +48,7 @@ export async function runLogin(
           "Waiting for approval...\n",
       );
     },
-    login,
+    runtime,
   );
   io.out(
     `\nLogged in to Codex${accountId ? ` (account ${accountId})` : ""}.\n` +
@@ -76,12 +74,12 @@ export async function runLoginFromCodex(
 }
 
 // Delete the stored Codex credential. Idempotent: a logout with nothing stored is not an error.
-export function runLogout(
+export async function runLogout(
   env: Record<string, string | undefined> = process.env,
   io: AuthIO = stdio,
-): void {
+): Promise<void> {
   const { dataDir } = resolvePaths(env);
-  const { removed } = codexLogout(dataDir);
+  const { removed } = await codexLogout(dataDir);
   io.out(removed ? "Logged out of Codex.\n" : "No Codex credential was stored.\n");
 }
 

@@ -15,6 +15,15 @@ under a `### MCP surface vN` heading below.
 
 ### Changed
 
+- **pi 0.79.1 → 1.10.0, and new default models.** The tutor loop runs on
+  `@earendil-works/pi-coding-agent` / `pi-ai` 1.10.0 (pinned; `bun.lock` updated). The default
+  Codex model is now `gpt-6.2-sol` (a ChatGPT account refuses the old `gpt-5.5`), and the default
+  Anthropic model is `claude-sonnet-5-5` (pi 1.10 no longer lists `claude-sonnet-4-5`).
+  `tuitor doctor` now prints the model and its reasoning effort and sends it one tiny request
+  (model check): a model the account may not use, or one pi's catalog does not list, is no longer
+  "good to go". pi now reads its config only from the data dir and in-memory settings (never
+  `~/.pi/agent`), and its idle cache warming is off, so every model call is one the tutor loop
+  made. The stored `auth.json` format is unchanged.
 - **The learner-model MCP surface graduates to stable.** `get_due_reviews`,
   `get_learner_profile`, `record_outcome`, and `create_review_item` are no longer marked
   experimental — they are **MCP surface v1**, frozen under the additive-evolution

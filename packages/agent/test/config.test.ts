@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   CODEX_PROVIDER,
   DEFAULT_CODEX_MODEL,
@@ -16,6 +18,19 @@ import {
 // Provider/model config tests (roadmap v0.1; ADR-0011). The load-bearing behavior: a missing API
 // key fails loud at *startup* (when config is read), not lazily at the first provider call, and
 // the key is read from the environment and never stored. Env-only, token-free.
+
+describe("the default models exist in pi's built-in catalog", () => {
+  // A pi upgrade can drop a model id from its catalog; then the tutor cannot start at all. This
+  // fails at test time instead of at the learner's first lesson.
+  test("the default tutor models resolve for their providers", async () => {
+    const catalog = await ModelRuntime.create({
+      credentials: new InMemoryCredentialStore(),
+      modelsPath: null,
+    });
+    expect(catalog.getModel(DEFAULT_PROVIDER, DEFAULT_MODEL)?.id).toBe(DEFAULT_MODEL);
+    expect(catalog.getModel(CODEX_PROVIDER, DEFAULT_CODEX_MODEL)?.id).toBe(DEFAULT_CODEX_MODEL);
+  });
+});
 
 describe("readProviderConfig — defaults and explicit config", () => {
   test("uses the documented default provider/model/budget when only the key is set", () => {
@@ -78,7 +93,7 @@ describe("readProviderConfig — loud failures at startup", () => {
 
   test("the config never carries the key into a stored field beyond apiKey", () => {
     // The returned object exposes apiKey only; there is no path that persists it. (The pi adapter
-    // hands it to an in-memory AuthStorage override — see pi.test.ts.)
+    // hands it to an in-memory credential store as a runtime key — see pi.ts modelRuntimeFor.)
     const cfg = readProviderConfig({ ANTHROPIC_API_KEY: "sk-secret" });
     expect(Object.keys(cfg).sort()).toEqual([
       "apiKey",
@@ -124,10 +139,10 @@ describe("readProviderConfig — Codex OAuth provider needs no API key", () => {
   test("an explicit codex model overrides the default; budget still applies", () => {
     const cfg = readProviderConfig({
       TUITOR_AGENT_PROVIDER: CODEX_PROVIDER,
-      TUITOR_AGENT_MODEL: "gpt-5.5",
+      TUITOR_AGENT_MODEL: "gpt-6.2-astra",
       TUITOR_AGENT_CONTEXT_BUDGET: "99000",
     });
-    expect(cfg.model).toBe("gpt-5.5");
+    expect(cfg.model).toBe("gpt-6.2-astra");
     expect(cfg.contextBudget).toBe(99000);
     expect(cfg.auth).toBe("oauth");
   });

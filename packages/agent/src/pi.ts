@@ -1,13 +1,13 @@
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
-  AuthStorage,
   type ContextEvent,
   type CreateAgentSessionResult,
   createAgentSession,
   DefaultResourceLoader,
   type ExtensionAPI,
-  getAgentDir,
-  ModelRegistry,
+  ModelRuntime,
   SessionManager,
+  SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
@@ -16,7 +16,7 @@ import {
   TOOL_HISTORY_VERSION,
   type ToolHistoryEntry,
 } from "@tuitor/schemas";
-import { codexAuthStorage } from "./codex-auth";
+import { codexModelRuntime } from "./codex-auth";
 import type { ProviderModelConfig } from "./config";
 import {
   type AssembledMessage,
@@ -424,11 +424,10 @@ export type PiSessionDeps = {
   emit: EmitMove;
   frozen: FrozenContext;
   conversation: ConversationEntry[];
-  // A model to use directly instead of resolving config.provider/model through the registry.
-  // Production omits it (the one model is env-config'd, ADR-0011); the zero-token test injects
-  // pi's faux model here so the whole adapter — tools, context hook, session files — runs with
-  // no API call. `unknown` keeps pi-ai out of this module's type surface; pi validates the model.
-  model?: unknown;
+  // The pi model runtime config.provider/model resolve through. Production omits it (built from the
+  // config's auth, modelRuntimeFor); the zero-token test injects a runtime with pi's faux provider
+  // registered, so the whole adapter — tools, context hook, session files — runs with no API call.
+  modelRuntime?: ModelRuntime;
   // The cost-meter sink (v0.2): called with each assistant turn's measured usage. The wake loop
   // forwards it to the daemon's reportUsage route. Omitted by tests that don't exercise the meter.
   onUsage?: (usage: TurnUsage) => void;
@@ -481,6 +480,58 @@ export function buildFrozenContext(
   };
 }
 
+// The model runtime for the configured provider, branched on the config's discriminant (config.ts).
+// An `oauth` provider (openai-codex) reads its token from the persistent auth.json that `tuitor login`
+// wrote; pi refreshes it in place on expiry, so no secret is held by us at all. An `apiKey` provider
+// (anthropic) rides an in-memory runtime key over an in-memory credential store — never written to
+// auth.json (local-first; the key leaves the machine only as the provider call). Neither reads a
+// models.json: the model comes from pi's built-in catalog.
+async function modelRuntimeFor(
+  config: ProviderModelConfig,
+  dataDir: string,
+): Promise<ModelRuntime> {
+  if (config.auth === "oauth") return codexModelRuntime(dataDir);
+  const runtime = await catalogRuntime();
+  await runtime.setRuntimeApiKey(config.provider, config.apiKey);
+  return runtime;
+}
+
+// A credential-less runtime over pi's built-in model catalog only.
+function catalogRuntime(): Promise<ModelRuntime> {
+  return ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+}
+
+// One tiny live request to the configured model: `tuitor doctor`'s proof that this account may use it.
+// The catalog alone is not enough — a ChatGPT account refused gpt-5.5 (HTTP 400) while it was in the
+// catalog and doctor said "good to go". Reports ok + a short detail, never a token.
+export async function probeModel(
+  config: ProviderModelConfig,
+  dataDir: string,
+): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const runtime = await modelRuntimeFor(config, dataDir);
+    const model = runtime.getModel(config.provider, config.model);
+    if (!model) {
+      return {
+        ok: false,
+        detail: `${config.provider}/${config.model} is not in pi's model catalog`,
+      };
+    }
+    const started = Date.now();
+    const reply = await runtime.completeSimple(
+      model,
+      { messages: [{ role: "user", content: "Reply with the word OK.", timestamp: started }] },
+      { maxTokens: 64, reasoning: "minimal" },
+    );
+    if (reply.stopReason === "error" || reply.stopReason === "aborted") {
+      return { ok: false, detail: reply.errorMessage ?? `the request ended: ${reply.stopReason}` };
+    }
+    return { ok: true, detail: `answered in ${((Date.now() - started) / 1000).toFixed(1)} s` };
+  } catch (e) {
+    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 // Create the pi-backed AgentSession with our tutoring tools and model. pi's coding tools are
 // disabled (noTools:"all"); the model comes from env config (one model, ADR-0011); the session
 // JSONL lives under our data dir so a respawned agent warm-resumes from it. The API key is passed
@@ -488,19 +539,8 @@ export function buildFrozenContext(
 export async function createPiSession(
   deps: PiSessionDeps,
 ): Promise<CreateAgentSessionResult & { disposeTrace?: () => void }> {
-  // Two auth seams, branched on the config's discriminant (config.ts). An `apiKey` provider
-  // (anthropic) rides an in-memory runtime override — never written to auth.json (local-first; the
-  // key leaves the machine only as the provider call). An `oauth` provider (openai-codex) reads its
-  // token from the persistent auth.json that `tuitor login` wrote: pi's AuthStorage holds the OAuth
-  // credential and refreshes it in place on expiry, so no secret is held by us at all. The faux test
-  // path (deps.model injected) never reaches a provider call, so either storage works there.
-  const authStorage =
-    deps.config.auth === "oauth" ? codexAuthStorage(deps.dataDir) : AuthStorage.inMemory();
-  if (deps.config.auth === "apiKey") {
-    authStorage.setRuntimeApiKey(deps.config.provider, deps.config.apiKey);
-  }
-  const modelRegistry = ModelRegistry.create(authStorage);
-  const model = deps.model ?? modelRegistry.find(deps.config.provider, deps.config.model);
+  const modelRuntime = deps.modelRuntime ?? (await modelRuntimeFor(deps.config, deps.dataDir));
+  const model = modelRuntime.getModel(deps.config.provider, deps.config.model);
   if (!model) {
     throw new Error(
       `model not found: ${deps.config.provider}/${deps.config.model}. ` +
@@ -530,7 +570,7 @@ export async function createPiSession(
   // appends learner/tutor turns and Digests to it.
   const resourceLoader = new DefaultResourceLoader({
     cwd: deps.dataDir,
-    agentDir: getAgentDir(),
+    agentDir: deps.dataDir,
     systemPrompt: deps.frozen.systemPrompt,
     extensionFactories: [
       tutorContextExtension(deps.frozen, deps.conversation, deps.config.contextBudget),
@@ -551,10 +591,14 @@ export async function createPiSession(
   await resourceLoader.reload();
   const sessionDir = `${deps.dataDir}/pi-sessions`;
   const result = await createAgentSession({
-    // pi owns Model<any>; keeping pi-ai out of our type surface means casting here at the one
-    // seam that talks to pi. The model is either pi's faux model (tests) or a ModelRegistry
-    // result (production) — both are pi Models, validated by createAgentSession.
-    model: model as NonNullable<Parameters<typeof createAgentSession>[0]>["model"],
+    // pi reads its own config only from TUItor's data dir and in-memory settings — never the
+    // learner's ~/.pi/agent or the process cwd — so a personal pi setup cannot change the tutor.
+    // Cache warming (pi re-sending the prompt while the learner is idle, to keep the provider's
+    // cache alive) is off: every model call is one the tutor loop made.
+    cwd: deps.dataDir,
+    agentDir: deps.dataDir,
+    settingsManager: SettingsManager.inMemory({ cacheWarming: "off" }),
+    model,
     // Disable pi's built-in coding tools and exclude them outright, so the model sees ONLY our
     // tutoring tools (ADR-0002: "pi's coding tools not registered"). `noTools:"builtin"` keeps
     // customTools active while suppressing read/bash/edit/write; excludeTools drops them from the
@@ -567,8 +611,7 @@ export async function createPiSession(
     // it to the provider's reasoning-effort param; omitted →
     // pi uses the model's own default. The faux test model ignores it.
     ...(deps.config.reasoningEffort ? { thinkingLevel: deps.config.reasoningEffort } : {}),
-    authStorage,
-    modelRegistry,
+    modelRuntime,
     resourceLoader,
     sessionManager: SessionManager.create(deps.dataDir, sessionDir),
   });
@@ -613,13 +656,14 @@ export type PiConnEmitters = {
 
 // What createPiAgent needs to stand up the pi port: the provider/model config, the data dir for
 // session files, the once-frozen profile snapshot (ADR-0011), and the connection-bound emitters.
-// A test injects `model` (pi's faux model) and `traceNow`/`traceTimer` exactly as PiSessionDeps does.
+// A test injects `modelRuntime` (with pi's faux provider) and `traceNow`/`traceTimer` exactly as
+// PiSessionDeps does.
 export type PiAgentDeps = {
   config: ProviderModelConfig;
   dataDir: string;
   profileSnapshot: string;
   emitters: PiConnEmitters;
-  model?: unknown;
+  modelRuntime?: ModelRuntime;
   traceNow?: () => number;
   traceTimer?: TraceTimer;
 };
@@ -770,7 +814,7 @@ export async function createPiAgent(deps: PiAgentDeps): Promise<PiAgent> {
   const sessionDeps: PiSessionDeps = {
     config: deps.config,
     dataDir: deps.dataDir,
-    model: deps.model,
+    modelRuntime: deps.modelRuntime,
     frozen: buildFrozenContext(deps.profileSnapshot, deps.config.provider),
     conversation,
     traceNow: deps.traceNow,

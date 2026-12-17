@@ -2,22 +2,24 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { OAuthCredential, Provider, ProviderAuthInteraction } from "@earendil-works/pi-ai";
 import {
   CODEX_PROVIDER,
   codexAuthPath,
   codexAuthStatus,
-  codexAuthStorage,
   codexLogout,
-  type DeviceCodeLogin,
+  codexModelRuntime,
   importFromCodexHome,
   mapCodexHomeCredential,
   runCodexLogin,
+  verifyCodexCredential,
 } from "../src/index";
 
 // The Codex OAuth seam tests (local-first): every credential read/write goes through a temp dir and
-// a SYNTHETIC fixture — never the real ~/.codex, never a network call. The device-code browser flow
-// is injected as a fake that returns a credential immediately, so the persistence + status logic is
-// exercised without a browser or the OpenAI endpoints.
+// a SYNTHETIC fixture — never the real ~/.codex, never a network call. pi's real model runtime runs
+// over the temp auth.json with its built-in Codex provider swapped for a fake whose login returns a
+// credential immediately and whose refresh is counted, so the persistence, status and refresh
+// logic is exercised without a browser or the OpenAI endpoints.
 
 let dir: string;
 
@@ -50,6 +52,47 @@ function writeFakeCodexHome(): string {
   return path;
 }
 
+// pi's runtime over the temp auth.json with a fake Codex provider: `login` is the injected flow, and
+// every refresh is counted (and fails when `refreshFails` is set). It serves no models.
+async function fakeCodexRuntime(opts: {
+  login?: (interaction: ProviderAuthInteraction) => Promise<OAuthCredential>;
+  refreshFails?: boolean;
+}) {
+  const refreshes: string[] = [];
+  const fake: Provider = {
+    id: CODEX_PROVIDER,
+    name: "fake codex",
+    auth: {
+      oauth: {
+        name: "fake codex",
+        login: opts.login ?? (async () => Promise.reject(new Error("no login in this test"))),
+        async refresh(credential) {
+          refreshes.push(credential.refresh);
+          if (opts.refreshFails) throw new Error("refresh_token_reused");
+          return { ...credential, access: "refreshed-access", expires: Date.now() + 3600_000 };
+        },
+        toAuth: async (credential) => ({ apiKey: credential.access }),
+      },
+    },
+    getModels: () => [],
+    stream: () => {
+      throw new Error("no model calls in auth tests");
+    },
+    streamSimple: () => {
+      throw new Error("no model calls in auth tests");
+    },
+  };
+  const runtime = await codexModelRuntime(dir);
+  runtime.registerNativeProvider(fake);
+  return { runtime, refreshes };
+}
+
+function storeCredential(credential: OAuthCredential): void {
+  writeFileSync(codexAuthPath(dir), JSON.stringify({ [CODEX_PROVIDER]: credential }), {
+    mode: 0o600,
+  });
+}
+
 describe("mapCodexHomeCredential — Codex CLI tokens map to pi's OAuth shape", () => {
   test("the tokens.* fields land on pi's credential fields; expires is 0 (refresh on first use)", () => {
     const cred = mapCodexHomeCredential(FAKE_CODEX_HOME);
@@ -73,7 +116,7 @@ describe("mapCodexHomeCredential — Codex CLI tokens map to pi's OAuth shape", 
   });
 });
 
-describe("importFromCodexHome — round-trips through FileAuthStorageBackend", () => {
+describe("importFromCodexHome — writes pi's stored credential shape", () => {
   test("imports the synthetic fixture and the persisted auth.json holds pi's credential", async () => {
     const source = writeFakeCodexHome();
     const { accountId } = await importFromCodexHome(dir, source);
@@ -89,9 +132,16 @@ describe("importFromCodexHome — round-trips through FileAuthStorageBackend", (
       expires: 0,
     });
 
-    // A fresh AuthStorage over the same file reads it back (pi will refresh on first call).
-    const storage = codexAuthStorage(dir);
-    expect(storage.has(CODEX_PROVIDER)).toBe(true);
+    // pi's status read sees it (pi will refresh on first call).
+    expect(codexAuthStatus(dir).configured).toBe(true);
+  });
+
+  test("an import keeps the other providers already stored in auth.json", async () => {
+    writeFileSync(codexAuthPath(dir), JSON.stringify({ other: { type: "api_key", key: "k" } }));
+    await importFromCodexHome(dir, writeFakeCodexHome());
+    const onDisk = JSON.parse(readFileSync(codexAuthPath(dir), "utf-8"));
+    expect(onDisk.other).toEqual({ type: "api_key", key: "k" });
+    expect(onDisk[CODEX_PROVIDER].refresh).toBe("fake-refresh-token");
   });
 
   test("the persisted auth.json is written mode 0600 (local-first secret hygiene)", async () => {
@@ -112,27 +162,29 @@ describe("runCodexLogin — device-flow persistence with an injected fake flow",
     // The fake device flow returns a credential immediately (no browser, no network) and lets us
     // assert the verification URL + user code were surfaced for the human to approve.
     let surfaced: { userCode: string; verificationUri: string } | undefined;
-    const fakeLogin: DeviceCodeLogin = async ({ onDeviceCode }) => {
-      onDeviceCode({
-        userCode: "WXYZ-1234",
-        verificationUri: "https://auth.openai.com/codex/device",
-        intervalSeconds: 5,
-        expiresInSeconds: 900,
-      });
-      return {
-        access: "logged-in-access",
-        refresh: "logged-in-refresh",
-        accountId: "acct_login_456",
-        expires: Date.now() + 3600_000,
-      };
-    };
+    const { runtime } = await fakeCodexRuntime({
+      async login(interaction) {
+        interaction.notify({
+          type: "device_code",
+          userCode: "WXYZ-1234",
+          verificationUri: "https://auth.openai.com/codex/device",
+        });
+        return {
+          type: "oauth",
+          access: "logged-in-access",
+          refresh: "logged-in-refresh",
+          accountId: "acct_login_456",
+          expires: Date.now() + 3600_000,
+        };
+      },
+    });
 
     const { accountId } = await runCodexLogin(
       dir,
-      (info) => {
-        surfaced = { userCode: info.userCode, verificationUri: info.verificationUri };
+      (code) => {
+        surfaced = code;
       },
-      fakeLogin,
+      runtime,
     );
 
     expect(accountId).toBe("acct_login_456");
@@ -147,10 +199,12 @@ describe("runCodexLogin — device-flow persistence with an injected fake flow",
   });
 
   test("a flow that throws (e.g. cancelled) never writes a credential", async () => {
-    const failing: DeviceCodeLogin = async () => {
-      throw new Error("Login cancelled");
-    };
-    await expect(runCodexLogin(dir, () => {}, failing)).rejects.toThrow(/cancelled/);
+    const { runtime } = await fakeCodexRuntime({
+      login: async () => {
+        throw new Error("Login cancelled");
+      },
+    });
+    await expect(runCodexLogin(dir, () => {}, runtime)).rejects.toThrow(/cancelled/);
     expect(codexAuthStatus(dir).configured).toBe(false);
   });
 });
@@ -170,8 +224,54 @@ describe("codexAuthStatus / codexLogout — presence reflected, tokens never exp
 
   test("logout removes the credential; a second logout is a no-op (idempotent)", async () => {
     await importFromCodexHome(dir, writeFakeCodexHome());
-    expect(codexLogout(dir)).toEqual({ removed: true });
+    expect(await codexLogout(dir)).toEqual({ removed: true });
     expect(codexAuthStatus(dir).configured).toBe(false);
-    expect(codexLogout(dir)).toEqual({ removed: false });
+    expect(await codexLogout(dir)).toEqual({ removed: false });
+  });
+});
+
+describe("verifyCodexCredential — refreshes only when the access token is about to expire", () => {
+  test("a token with an hour left is NOT refreshed and auth.json is left byte-identical", async () => {
+    storeCredential({
+      type: "oauth",
+      access: "live",
+      refresh: "one-use",
+      expires: Date.now() + 3600_000,
+    });
+    const before = readFileSync(codexAuthPath(dir), "utf-8");
+    const { runtime, refreshes } = await fakeCodexRuntime({});
+    expect(await verifyCodexCredential(dir, runtime)).toEqual({
+      ok: true,
+      detail: "OAuth token valid",
+    });
+    expect(refreshes).toEqual([]);
+    expect(readFileSync(codexAuthPath(dir), "utf-8")).toBe(before);
+  });
+
+  test("an expired token is refreshed once and the rotated credential is persisted", async () => {
+    storeCredential({ type: "oauth", access: "dead", refresh: "one-use", expires: 0 });
+    const { runtime, refreshes } = await fakeCodexRuntime({});
+    expect(await verifyCodexCredential(dir, runtime)).toEqual({
+      ok: true,
+      detail: "OAuth token refreshed",
+    });
+    expect(refreshes).toEqual(["one-use"]);
+    const onDisk = JSON.parse(readFileSync(codexAuthPath(dir), "utf-8"));
+    expect(onDisk[CODEX_PROVIDER].access).toBe("refreshed-access");
+  });
+
+  test("a refused refresh fails loud with the reason, never 'good to go'", async () => {
+    storeCredential({ type: "oauth", access: "dead", refresh: "spent", expires: 0 });
+    const { runtime } = await fakeCodexRuntime({ refreshFails: true });
+    const result = await verifyCodexCredential(dir, runtime);
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("refresh_token_reused");
+  });
+
+  test("no stored credential is reported without building a runtime", async () => {
+    expect(await verifyCodexCredential(dir)).toEqual({
+      ok: false,
+      detail: "no Codex credential stored",
+    });
   });
 });

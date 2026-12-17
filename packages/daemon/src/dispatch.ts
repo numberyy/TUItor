@@ -844,7 +844,7 @@ const ROUTES = {
   // that, not this route. The result carries the restriction verdict back to the model so it knows the
   // session is now Restricted.
   //
-  // SCOPE NOTE (G8): pi 0.79.1 surfaces NO hosted web_search — pi-ai's responses providers convert
+  // SCOPE NOTE (G8): pi (checked through 1.10.0) surfaces NO hosted web_search — pi-ai's responses providers convert
   // every tool to a plain function tool (no provider-hosted web_search_preview passthrough), and pi's
   // tool surface (noTools/tools/customTools) is the client-side coding registry only. So there is no
   // clean way to enable a real hosted search this pass, and the spec forbids building a custom fetcher.

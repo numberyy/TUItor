@@ -22,7 +22,6 @@ import {
 const UNCONFIGURED: CodexAuthStatus = {
   provider: "openai-codex",
   configured: false,
-  status: { configured: false },
 };
 
 // Fixture usage payloads, shaped exactly as the agent journals them via reportUsage.

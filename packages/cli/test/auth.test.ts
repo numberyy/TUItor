@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DeviceCodeLogin } from "@tuitor/agent";
+import { CODEX_PROVIDER, codexModelRuntime } from "@tuitor/agent";
 import {
   type AuthIO,
   formatWhoami,
@@ -13,8 +13,8 @@ import {
   tutorConfiguredOrReport,
 } from "../src/auth";
 
-// The CLI Codex-auth command tests: the persistence + output logic, driven with an injected device
-// flow (a fake that returns a credential immediately) and a captured IO sink. TUITOR_DATA_DIR points
+// The CLI Codex-auth command tests: the persistence + output logic, driven with pi's runtime whose
+// Codex provider is swapped for a fake that returns a credential immediately, and a captured IO sink. TUITOR_DATA_DIR points
 // the daemon path resolver at a throwaway dir, so the stored auth.json never escapes the test. No
 // browser, no network, no real ~/.codex.
 
@@ -56,22 +56,42 @@ function writeFakeCodexHome(): string {
 
 describe("tuitor login — device-code flow with injected fake login", () => {
   test("prints the verification URL + user code, then a success line; persists the credential", async () => {
-    const fakeLogin: DeviceCodeLogin = async ({ onDeviceCode }) => {
-      onDeviceCode({
-        userCode: "ABCD-9999",
-        verificationUri: "https://auth.openai.com/codex/device",
-        intervalSeconds: 5,
-        expiresInSeconds: 900,
-      });
-      return {
-        access: "cli-access",
-        refresh: "cli-refresh",
-        accountId: "acct_cli_001",
-        expires: Date.now() + 3600_000,
-      };
+    const runtime = await codexModelRuntime(dir);
+    const fakeCodex: Parameters<typeof runtime.registerNativeProvider>[0] = {
+      id: CODEX_PROVIDER,
+      name: "fake codex",
+      auth: {
+        oauth: {
+          name: "fake codex",
+          async login(interaction) {
+            interaction.notify({
+              type: "device_code",
+              userCode: "ABCD-9999",
+              verificationUri: "https://auth.openai.com/codex/device",
+            });
+            return {
+              type: "oauth",
+              access: "cli-access",
+              refresh: "cli-refresh",
+              accountId: "acct_cli_001",
+              expires: Date.now() + 3600_000,
+            };
+          },
+          refresh: async (credential) => credential,
+          toAuth: async (credential) => ({ apiKey: credential.access }),
+        },
+      },
+      getModels: () => [],
+      stream: () => {
+        throw new Error("no model calls in auth tests");
+      },
+      streamSimple: () => {
+        throw new Error("no model calls in auth tests");
+      },
     };
+    runtime.registerNativeProvider(fakeCodex);
 
-    await runLogin(env, io, fakeLogin);
+    await runLogin(env, io, runtime);
     const text = out.join("");
     expect(text).toContain("https://auth.openai.com/codex/device");
     expect(text).toContain("ABCD-9999");
@@ -120,10 +140,10 @@ describe("tuitor whoami / logout — presence reflected, tokens never printed", 
   test("logout removes the credential and is idempotent", async () => {
     await runLoginFromCodex(env, io, writeFakeCodexHome());
     out.length = 0;
-    runLogout(env, io);
+    await runLogout(env, io);
     expect(out.join("")).toContain("Logged out of Codex");
     out.length = 0;
-    runLogout(env, io);
+    await runLogout(env, io);
     expect(out.join("")).toContain("No Codex credential was stored");
   });
 });
@@ -158,11 +178,7 @@ describe("tutorConfiguredOrReport — live-session pre-flight (no silent hang)",
 
 describe("formatWhoami — pure formatting", () => {
   test("unconfigured names the provider and the login command", () => {
-    const s = formatWhoami({
-      provider: "openai-codex",
-      configured: false,
-      status: { configured: false },
-    });
+    const s = formatWhoami({ provider: "openai-codex", configured: false });
     expect(s).toContain("not logged in (openai-codex)");
     expect(s).toContain("tuitor login");
   });
@@ -172,7 +188,6 @@ describe("formatWhoami — pure formatting", () => {
       provider: "openai-codex",
       configured: true,
       accountId: "acct_xyz",
-      status: { configured: true, source: "stored" },
     });
     expect(s).toBe("logged in: openai-codex (account acct_xyz)");
   });

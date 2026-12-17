@@ -1,63 +1,79 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import {
-  loginOpenAICodexDeviceCode,
-  type OAuthCredentials,
-  type OAuthDeviceCodeInfo,
-  refreshOpenAICodexToken,
-} from "@earendil-works/pi-ai/oauth";
-import {
-  type AuthStatus,
-  AuthStorage,
-  FileAuthStorageBackend,
-  type OAuthCredential,
-} from "@earendil-works/pi-coding-agent";
+import { dirname, join } from "node:path";
+import type { AuthInteraction, OAuthCredential } from "@earendil-works/pi-ai";
+import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
 import { CODEX_PROVIDER } from "./config";
 
 // The Codex OAuth seam (ADR-0017 local-first): everything that touches the persisted ChatGPT
 // credential lives here, so pi.ts and the CLI share one source of truth for the file path, the
-// credential shape, and the device flow. The token never leaves the machine except as the provider
+// runtime over it, and the device flow. The token never leaves the machine except as the provider
 // call pi makes; this module only reads/writes the user's own auth file under the daemon data dir.
 
-// Where the Codex OAuth credential is persisted: <dataDir>/auth.json, mode 0600 (FileAuthStorageBackend
-// enforces 0700 dir + 0600 file). One stable path so login writes it, the tutor loop reads it, and
-// logout deletes it — the same file pi's AuthStorage refreshes in place when the token expires.
+// Where the Codex OAuth credential is persisted: <dataDir>/auth.json, mode 0600 (pi's file store
+// writes it 0600 under a lock). One stable path so login writes it, the tutor loop reads it, and
+// logout deletes it — the same file pi refreshes in place when the access token nears expiry.
 export function codexAuthPath(dataDir: string): string {
   return join(dataDir, "auth.json");
 }
 
-// A persistent AuthStorage over the login-written auth.json. The Codex provider reads its OAuth token
-// from this at call time and pi's locked refresh handles expiry — no key is ever held in memory by us.
-export function codexAuthStorage(dataDir: string): AuthStorage {
-  return AuthStorage.fromStorage(new FileAuthStorageBackend(codexAuthPath(dataDir)));
+// pi's model runtime over the login-written auth.json: it resolves the Codex model, holds the OAuth
+// credential, and refreshes it under a file lock when fewer than five minutes of validity remain — no
+// key is ever held in memory by us. `modelsPath: null` keeps TUItor off any models.json (in particular
+// the learner's own ~/.pi/agent one); the catalog is pi's built-in one, and the runtime fetches no
+// remote catalog (allowModelNetwork defaults to false).
+export function codexModelRuntime(dataDir: string): Promise<ModelRuntime> {
+  return ModelRuntime.create({ authPath: codexAuthPath(dataDir), modelsPath: null });
 }
 
-// The device-code flow as an injectable function: production passes pi's real
-// loginOpenAICodexDeviceCode (a browser approval), tests pass a fake that returns a credential
-// immediately. The persistence + reporting logic around it is then testable with zero network.
-export type DeviceCodeLogin = (options: {
-  onDeviceCode: (info: OAuthDeviceCodeInfo) => void;
-  signal?: AbortSignal;
-}) => Promise<OAuthCredentials>;
+// What the device-code flow surfaces for the human to approve in a browser.
+export type DeviceCode = { userCode: string; verificationUri: string };
 
-// The production device-flow injection: pi's Codex device-code login against the public Codex client.
-export const piDeviceCodeLogin: DeviceCodeLogin = loginOpenAICodexDeviceCode;
+// The interaction pi's Codex login drives. Its first question picks the login method: we answer the
+// headless device-code flow (TUItor runs in a terminal, often over ssh, so no local browser callback).
+// The device code is forwarded to the caller; any other question fails loud rather than hanging on a
+// prompt nobody can answer.
+function deviceCodeInteraction(
+  onDeviceCode: (code: DeviceCode) => void,
+  signal?: AbortSignal,
+): AuthInteraction {
+  return {
+    signal,
+    async prompt(prompt) {
+      if (prompt.type === "select" && prompt.options.some((o) => o.id === "device_code")) {
+        return "device_code";
+      }
+      throw new Error(`Codex login asked an unexpected question: ${prompt.message}`);
+    },
+    notify(event) {
+      if (event.type === "device_code") {
+        onDeviceCode({ userCode: event.userCode, verificationUri: event.verificationUri });
+      }
+    },
+  };
+}
 
-// Run the Codex device-code login and persist the resulting credential to <dataDir>/auth.json.
-// `onDeviceCode` surfaces the verification URL + user code for the human to approve in a browser;
-// `runLogin` polls to completion (inside the injected flow) and writes the credential pi will read.
-// Returns the stored credential's account id so the caller can print a non-secret confirmation.
+// Run the Codex device-code login; pi persists the resulting credential to <dataDir>/auth.json.
+// `onDeviceCode` surfaces the verification URL + user code; the flow polls to completion inside pi.
+// The runtime is injectable so a test registers a fake Codex provider and exercises the real
+// persistence path with zero network. Returns the stored account id for a non-secret confirmation.
 export async function runLogin(
   dataDir: string,
-  onDeviceCode: (info: OAuthDeviceCodeInfo) => void,
-  login: DeviceCodeLogin = piDeviceCodeLogin,
+  onDeviceCode: (code: DeviceCode) => void,
+  runtime?: ModelRuntime,
   signal?: AbortSignal,
 ): Promise<{ accountId: string | undefined }> {
-  const credentials = await login({ onDeviceCode, signal });
-  const storage = codexAuthStorage(dataDir);
-  storage.set(CODEX_PROVIDER, { type: "oauth", ...credentials });
+  const rt = runtime ?? (await codexModelRuntime(dataDir));
+  const credential = await rt.login(
+    CODEX_PROVIDER,
+    "oauth",
+    deviceCodeInteraction(onDeviceCode, signal),
+  );
   return {
-    accountId: typeof credentials.accountId === "string" ? credentials.accountId : undefined,
+    accountId:
+      credential.type === "oauth" && typeof credential.accountId === "string"
+        ? credential.accountId
+        : undefined,
   };
 }
 
@@ -108,6 +124,11 @@ export function mapCodexHomeCredential(raw: unknown): OAuthCredential {
 // tokens to pi's shape, and writes the credential the tutor loop reads. Returns the imported account
 // id for a non-secret confirmation. Fails loud if the source file is absent or missing tokens —
 // never silently writes a partial credential.
+//
+// pi 1.10 exposes no public way to store a credential that did not come from its own login flow, so
+// this one key is merged into auth.json directly, in pi's format (provider id → credential), with the
+// same modes pi uses on creation (0700 dir, 0600 file). It takes no lock: import is a one-shot command
+// that replaces the credential, and the only other writer is pi's refresh inside a running tutor.
 export async function importFromCodexHome(
   dataDir: string,
   sourcePath: string = defaultCodexHomeAuthPath(),
@@ -119,67 +140,64 @@ export async function importFromCodexHome(
     );
   }
   const credential = mapCodexHomeCredential(await file.json());
-  codexAuthStorage(dataDir).set(CODEX_PROVIDER, credential);
+  const path = codexAuthPath(dataDir);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const stored = existsSync(path) ? JSON.parse(readFileSync(path, "utf-8")) : {};
+  writeFileSync(path, JSON.stringify({ ...stored, [CODEX_PROVIDER]: credential }, null, 2), {
+    encoding: "utf-8",
+    mode: 0o600,
+  });
   return { accountId: credential.accountId as string };
 }
 
 // Delete the stored Codex credential (logout). A no-op when none is present — idempotent so the CLI
 // never errors on a double logout.
-export function logout(dataDir: string): { removed: boolean } {
-  const storage = codexAuthStorage(dataDir);
-  const had = storage.has(CODEX_PROVIDER);
-  storage.remove(CODEX_PROVIDER);
+export async function logout(dataDir: string): Promise<{ removed: boolean }> {
+  const had = authStatus(dataDir).configured;
+  if (had) await (await codexModelRuntime(dataDir)).logout(CODEX_PROVIDER);
   return { removed: had };
 }
 
-// The non-secret auth status for `tuitor whoami`: whether a Codex credential is stored and, if so,
-// its account id — never the token values. Reads through pi's getAuthStatus (which exposes presence
-// without refreshing or revealing the token).
+// The non-secret auth status for `tuitor whoami`, `tuitor doctor` and provider auto-detection: whether
+// a Codex credential is stored and, if so, its account id — never the token values. A synchronous file
+// read (no refresh, no runtime), so config resolution can call it at startup.
 export type CodexAuthStatus = {
   provider: string;
   configured: boolean;
   accountId?: string;
-  status: AuthStatus;
 };
 
 export function authStatus(dataDir: string): CodexAuthStatus {
-  const storage = codexAuthStorage(dataDir);
-  const status = storage.getAuthStatus(CODEX_PROVIDER);
-  const credential = storage.get(CODEX_PROVIDER);
+  const credential = readStoredCredential(CODEX_PROVIDER, codexAuthPath(dataDir));
   const accountId =
     credential?.type === "oauth" && typeof credential.accountId === "string"
       ? credential.accountId
       : undefined;
-  return { provider: CODEX_PROVIDER, configured: status.configured, accountId, status };
+  return { provider: CODEX_PROVIDER, configured: credential !== undefined, accountId };
 }
 
 // A LIVE validity check for the stored Codex credential (`tuitor doctor`, the live-session pre-flight).
-// Presence is NOT validity: an imported or aged credential can carry a dead/rotated OAuth refresh token,
-// which `authStatus` cannot see — it only surfaces as a failed model call mid-lesson (the swallowed-error
-// "tutor is thinking forever" regression). So when the stored access token has EXPIRED we make pi's REAL
-// refresh call — the exact one the tutor loop makes — and fail loud with the fix instead of "good to go"
-// over a credential that will fail. That refresh ROTATES the token, so the new credential is PERSISTED in
-// place (the old refresh token is now spent). CRUCIALLY we DO NOT refresh when the access token is still
-// valid: a refresh consumes the one-use refresh token, so refreshing on EVERY doctor/pre-flight run (doctor,
-// then `learn` seconds later, then doctor again) churns rotations and can race a token to death. Checking the
-// stored `expires` first makes the check idempotent while the access token is live, and only rotates when a
-// refresh is genuinely needed. No token value is ever returned or logged — only ok + a short, non-secret detail.
+// Presence is NOT validity: an aged credential can carry a dead/rotated OAuth refresh token, which
+// `authStatus` cannot see — it only surfaces as a failed model call mid-lesson. So we resolve auth the
+// way the tutor loop does: pi refreshes ONLY when fewer than five minutes of access-token validity
+// remain (a refresh spends the one-use refresh token, so refreshing on every doctor run would churn
+// rotations), persists the rotated credential under its lock, and throws when the refresh is refused.
+// No token value is ever returned or logged — only ok + a short, non-secret detail.
 export async function verifyCodexCredential(
   dataDir: string,
+  runtime?: ModelRuntime,
 ): Promise<{ ok: boolean; detail: string }> {
-  const storage = codexAuthStorage(dataDir);
-  const credential = storage.get(CODEX_PROVIDER);
-  if (credential?.type !== "oauth") {
+  const before = readStoredCredential(CODEX_PROVIDER, codexAuthPath(dataDir));
+  if (before?.type !== "oauth") {
     return { ok: false, detail: "no Codex credential stored" };
   }
-  // The access token is still valid (more than a minute of life left) — no refresh needed, so do not rotate.
-  if (typeof credential.expires === "number" && credential.expires > Date.now() + 60_000) {
-    return { ok: true, detail: "OAuth token valid" };
-  }
   try {
-    const refreshed = await refreshOpenAICodexToken(credential.refresh);
-    storage.set(CODEX_PROVIDER, { type: "oauth", ...refreshed });
-    return { ok: true, detail: "OAuth token refreshed" };
+    const rt = runtime ?? (await codexModelRuntime(dataDir));
+    const auth = await rt.getAuth(CODEX_PROVIDER);
+    if (!auth) return { ok: false, detail: "the Codex credential did not resolve" };
+    const after = readStoredCredential(CODEX_PROVIDER, codexAuthPath(dataDir));
+    const refreshed = after?.type === "oauth" && after.expires !== before.expires;
+    return { ok: true, detail: refreshed ? "OAuth token refreshed" : "OAuth token valid" };
   } catch (e) {
     return { ok: false, detail: e instanceof Error ? e.message : String(e) };
   }

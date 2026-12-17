@@ -12,14 +12,12 @@ import { buildDoctorReport, type DoctorStatus, runDoctor } from "../src/doctor";
 const UNCONFIGURED: CodexAuthStatus = {
   provider: "openai-codex",
   configured: false,
-  status: { configured: false },
 };
 
 const CONFIGURED: CodexAuthStatus = {
   provider: "openai-codex",
   configured: true,
   accountId: "acct_xyz",
-  status: { configured: true, source: "stored" },
 };
 
 describe("buildDoctorReport — TERMINAL section", () => {
@@ -144,11 +142,22 @@ describe("runDoctor — thin command, never throws, token-free", () => {
   // by the live `tuitor doctor` path. ok:true stands in for a healthy OAuth refresh.
   const verifyOk = async () => ({ ok: true, detail: "OAuth token refreshes" });
   const verifyDead = async () => ({ ok: false, detail: "OpenAI Codex token refresh failed (400)" });
+  // A stubbed live model check, for the same reason; it records which model it was asked about.
+  const probed: string[] = [];
+  const probeOk = async (config: { model: string }) => {
+    probed.push(config.model);
+    return { ok: true, detail: "answered in 1.0 s" };
+  };
+  const probeRefused = async () => ({
+    ok: false,
+    detail: "The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account",
+  });
 
   test("a never-configured learner gets a clean report with the next step, no throw", async () => {
-    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk);
+    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk, probeOk);
     const text = lines.join("");
     expect(text).toContain("provider: NOT CONFIGURED");
+    expect(text).not.toContain("model check");
     expect(text).toContain("Next step: run `tuitor login`");
   });
 
@@ -156,12 +165,18 @@ describe("runDoctor — thin command, never throws, token-free", () => {
     const source = join(dir, "fake-codex-auth.json");
     writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
     await importFromCodexHome(dir, source);
-    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk);
+    probed.length = 0;
+    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk, probeOk);
     const text = lines.join("");
     expect(text).toContain("provider: openai-codex (resolves)");
+    expect(text).toContain("model: gpt-6.2-sol (reasoning medium)");
+    expect(text).toContain("model check: OK — answered in 1.0 s");
+    expect(probed).toEqual(["gpt-6.2-sol"]);
     expect(text).toContain("Codex credential: present (account acct_fake_doc)");
     expect(text).toContain("credential check: OK");
-    expect(text).toContain("You are good to go");
+    expect(text).toContain(
+      "You are good to go — the tutor will run on openai-codex with gpt-6.2-sol.",
+    );
     expect(text).not.toContain("fake-access-token");
     expect(text).not.toContain("fake-refresh-token");
   });
@@ -170,19 +185,57 @@ describe("runDoctor — thin command, never throws, token-free", () => {
     const source = join(dir, "fake-codex-auth.json");
     writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
     await importFromCodexHome(dir, source);
-    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyDead);
+    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyDead, probeOk);
     const text = lines.join("");
     expect(text).toContain("provider: openai-codex (resolves)");
     expect(text).toContain("credential check: FAILED");
+    // A dead token is a sign-in problem: the model check does not run on top of it.
+    expect(text).not.toContain("model check");
     expect(text).not.toContain("You are good to go");
     expect(text).toContain("Run `tuitor login` to re-authenticate");
   });
 
   test("an ANTHROPIC_API_KEY resolves anthropic; the key value is never printed", async () => {
-    await runDoctor({ TUITOR_DATA_DIR: dir, ANTHROPIC_API_KEY: "sk-secret-doc" }, out, verifyOk);
+    await runDoctor(
+      { TUITOR_DATA_DIR: dir, ANTHROPIC_API_KEY: "sk-secret-doc" },
+      out,
+      verifyOk,
+      probeOk,
+    );
     const text = lines.join("");
     expect(text).toContain("provider: anthropic (resolves)");
     expect(text).toContain("ANTHROPIC_API_KEY: set");
     expect(text).not.toContain("sk-secret-doc");
+  });
+
+  test("a model the account may not use is NOT 'good to go' — it names the model and the fix", async () => {
+    // The live failure this check exists for: gpt-5.5 was in pi's catalog, the ChatGPT account refused
+    // it, and doctor still said "good to go".
+    const source = join(dir, "fake-codex-auth.json");
+    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
+    await importFromCodexHome(dir, source);
+    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk, probeRefused);
+    const text = lines.join("");
+    expect(text).toContain("model check: FAILED");
+    expect(text).not.toContain("You are good to go");
+    expect(text).toContain("The tutor cannot use the model gpt-6.2-sol on openai-codex");
+    // The refused model is the default, so the fix is to SET the override, not to unset it.
+    expect(text).toContain("Set TUITOR_AGENT_MODEL to a model your account can use.");
+    expect(text).not.toContain("Unset TUITOR_AGENT_MODEL");
+  });
+
+  test("a refused override model says to unset the override", async () => {
+    const source = join(dir, "fake-codex-auth.json");
+    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
+    await importFromCodexHome(dir, source);
+    await runDoctor(
+      { TUITOR_DATA_DIR: dir, TUITOR_AGENT_MODEL: "gpt-5.5" },
+      out,
+      verifyOk,
+      probeRefused,
+    );
+    const text = lines.join("");
+    expect(text).toContain("The tutor cannot use the model gpt-5.5 on openai-codex");
+    expect(text).toContain("Unset TUITOR_AGENT_MODEL to use the default");
   });
 });

@@ -1,11 +1,13 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import {
-  assertTutorConfigured,
   CODEX_PROVIDER,
   type CodexAuthStatus,
   codexAuthStatus,
   DEFAULT_PROVIDER,
+  type ProviderModelConfig,
+  probeModel,
+  readProviderConfig,
   verifyCodexCredential,
 } from "@tuitor/agent";
 import { resolvePaths } from "@tuitor/daemon";
@@ -21,8 +23,9 @@ import { UsageReport } from "@tuitor/schemas";
 //     via TUITOR_SCREEN_MODE; charts render as opentui-native high-res block glyphs on a graphics-capable
 //     terminal — NOT the kitty/sixel protocol — else braille, which needs glyph coverage). Reads env only,
 //     so it runs on a dumb terminal (the degradation ladder always lands somewhere useful).
-//   TUTOR — which provider resolves (or the actionable error), the Codex credential presence + the
-//     non-secret accountId (NEVER the token), whether ANTHROPIC_API_KEY is set.
+//   TUTOR — which provider and model resolve (or the actionable error), a live check that the model
+//     answers, the Codex credential presence + the non-secret accountId (NEVER the token), whether
+//     ANTHROPIC_API_KEY is set.
 //   CACHE — whether the provider prompt cache is actually hitting. ADR-0011's whole economics rests
 //     on the frozen prefix being cache-read every turn; nothing else measures it, so a silent miss
 //     re-bills the full prefix on every wake. Doctor reads the most recent session's journaled
@@ -40,12 +43,18 @@ import { UsageReport } from "@tuitor/schemas";
 // message when it does not. `codex` is the non-secret auth status (presence + accountId, never a token).
 export type DoctorStatus = {
   provider?: string;
+  // The resolved tutor model (present whenever `provider` is): its id and reasoning effort.
+  model?: { id: string; reasoningEffort?: string };
   error?: string;
   codex: CodexAuthStatus;
   // A LIVE credential check (codex: a real OAuth refresh). Undefined when not applicable (no provider,
   // or an apiKey provider whose key is validated on first use). When present and `ok:false`, the verdict
   // is NOT "good to go" — presence resolved but the credential will fail, the swallowed-error regression.
   liveCheck?: { ok: boolean; detail: string };
+  // A LIVE model check: one tiny request to that model. Undefined when it did not run (no provider, or
+  // the credential check failed first). `ok:false` means the tutor cannot answer — the account may not
+  // use the model, or pi's catalog does not list it — so the verdict is NOT "good to go".
+  modelCheck?: { ok: boolean; detail: string };
   // The prompt-cache health read off the journal (ADR-0011 economics made measurable). Optional so
   // the pure formatter stays callable without it (and older callers change nothing — additive);
   // runDoctor always supplies it. Telemetry only: it never gates the "good to go" verdict.
@@ -191,6 +200,12 @@ export function buildDoctorReport(
         : "none (run `tuitor login`)"
     }`,
   );
+  if (status.model !== undefined) {
+    const effort = status.model.reasoningEffort
+      ? ` (reasoning ${status.model.reasoningEffort})`
+      : "";
+    lines.push(`  model: ${status.model.id}${effort}`);
+  }
   lines.push(`  ANTHROPIC_API_KEY: ${(env.ANTHROPIC_API_KEY?.length ?? 0) > 0 ? "set" : "unset"}`);
   if (status.liveCheck !== undefined) {
     lines.push(
@@ -198,6 +213,15 @@ export function buildDoctorReport(
         status.liveCheck.ok
           ? `OK — ${status.liveCheck.detail}`
           : `FAILED — ${status.liveCheck.detail}`
+      }`,
+    );
+  }
+  if (status.modelCheck !== undefined) {
+    lines.push(
+      `  model check: ${
+        status.modelCheck.ok
+          ? `OK — ${status.modelCheck.detail}`
+          : `FAILED — ${status.modelCheck.detail}`
       }`,
     );
   }
@@ -209,12 +233,23 @@ export function buildDoctorReport(
   }
 
   lines.push("");
-  // "Good to go" requires BOTH that a provider resolves AND (when a live check ran) that it passed —
-  // presence alone is what made doctor say "good to go" over a dead OAuth token. A live check that
-  // failed gets the actionable re-auth step, not the green light.
+  // "Good to go" requires that a provider resolves AND that every live check that ran passed —
+  // presence alone is what made doctor say "good to go" over a dead OAuth token and over a model the
+  // account may not use. A failed check gets its actionable step, not the green light.
   const liveOk = status.liveCheck?.ok ?? true;
-  if (status.provider !== undefined && liveOk) {
-    lines.push(`You are good to go — the tutor will run on ${status.provider}.`);
+  if (status.provider !== undefined && status.modelCheck && !status.modelCheck.ok) {
+    lines.push(
+      `The tutor cannot use the model ${status.model?.id ?? ""} on ${status.provider} — ${status.modelCheck.detail}.`,
+      (env.TUITOR_AGENT_MODEL?.length ?? 0) > 0
+        ? "Unset TUITOR_AGENT_MODEL to use the default, or set it to a model your account can use."
+        : "Set TUITOR_AGENT_MODEL to a model your account can use.",
+    );
+  } else if (status.provider !== undefined && liveOk) {
+    lines.push(
+      `You are good to go — the tutor will run on ${status.provider}${
+        status.model ? ` with ${status.model.id}` : ""
+      }.`,
+    );
   } else if (status.provider !== undefined && status.liveCheck && !status.liveCheck.ok) {
     lines.push(
       `Your ${status.provider} sign-in needs attention — ${status.liveCheck.detail}.`,
@@ -271,28 +306,39 @@ function cacheLines(cache: CacheHealth): string[] {
 }
 
 // Resolve the (env, status) the pure report needs, then print it. NEVER throws on a missing provider:
-// readProviderConfig is run through assertTutorConfigured in a try/catch and the actionable message is
-// REPORTED, not raised. The Codex auth read is token-free (presence + accountId only). The data dir is
-// threaded into env so provider auto-detect reads the same auth.json the daemon's agent child will.
+// readProviderConfig is run in a try/catch and the actionable message is REPORTED, not raised. The
+// Codex auth read is token-free (presence + accountId only). The data dir is threaded into env so
+// provider auto-detect reads the same auth.json the daemon's agent child will.
 export async function runDoctor(
   env: Record<string, string | undefined> = process.env,
   out: (s: string) => void = (s) => process.stdout.write(s),
   // The live credential check, injectable so tests run network-free (the default makes pi's real OAuth
   // refresh). Only invoked for the Codex provider — the one whose presence does not imply validity.
   verify: (dataDir: string) => Promise<{ ok: boolean; detail: string }> = verifyCodexCredential,
+  // The live model check, injectable for the same reason (the default sends one tiny request). Runs
+  // only after the credential check passed, so a dead token is reported as a sign-in problem.
+  probe: (
+    config: ProviderModelConfig,
+    dataDir: string,
+  ) => Promise<{ ok: boolean; detail: string }> = probeModel,
 ): Promise<void> {
   const { dataDir, dbPath } = resolvePaths(env);
   const envWithDir = { ...env, TUITOR_DATA_DIR: dataDir };
-  let provider: string | undefined;
+  let config: ProviderModelConfig | undefined;
   let error: string | undefined;
   try {
-    provider = assertTutorConfigured(envWithDir).provider;
+    config = readProviderConfig(envWithDir);
   } catch (e) {
     error = (e as Error).message;
   }
+  const provider = config?.provider;
   const liveCheck = provider === CODEX_PROVIDER ? await verify(dataDir) : undefined;
+  const modelCheck =
+    config !== undefined && (liveCheck?.ok ?? true) ? await probe(config, dataDir) : undefined;
   const status: DoctorStatus = {
     provider,
+    model: config && { id: config.model, reasoningEffort: config.reasoningEffort },
+    modelCheck,
     error,
     codex: codexAuthStatus(dataDir),
     liveCheck,

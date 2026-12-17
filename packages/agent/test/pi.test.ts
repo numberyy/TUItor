@@ -3,13 +3,16 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  type FauxProviderHandle,
   type FauxResponseFactory,
   fauxAssistantMessage,
+  fauxProvider,
   fauxText,
   fauxThinking,
   fauxToolCall,
-  registerFauxProvider,
+  InMemoryCredentialStore,
 } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Digest, DispatchResponse } from "@tuitor/schemas";
 import type {
   ConversationEntry,
@@ -33,16 +36,18 @@ import {
   createPiSession,
   ensureContextFits,
   inTurnToolTail,
+  probeModel,
   toolActivityExtension,
   toolHistoryOf,
   traceForwardExtension,
 } from "../src/index";
 
-// The pi adapter tests, driven by pi 0.79.1's *faux provider* — a fake model that returns scripted
+// The pi adapter tests, driven by pi's *faux provider* — a fake model that returns scripted
 // assistant turns with no network call. This is the zero-token path the test mandate names: the
 // whole adapter (tool registration, the typebox tool seam, the ContextAssembler context hook, the
-// pi session file) runs against a real AgentSession with no API call. The faux model is injected
-// via PiSessionDeps.model; production resolves the one model from env config instead (ADR-0011).
+// pi session file) runs against a real AgentSession with no API call. A model runtime serving the
+// faux provider is injected via PiSessionDeps.modelRuntime; production builds its runtime from the
+// env config instead (ADR-0011).
 
 const PROVIDER = "faux";
 const MODEL = "faux-1";
@@ -55,19 +60,31 @@ const CONFIG: ProviderModelConfig = {
 };
 
 let dir: string;
-let reg: ReturnType<typeof registerFauxProvider>;
+let reg: FauxProviderHandle;
+let runtime: ModelRuntime;
 
-beforeEach(() => {
+// A pi model runtime serving only the given faux provider: no credential file, no models.json, no
+// network — the session resolves config.provider/model through it exactly as production does.
+async function fauxRuntime(handle: FauxProviderHandle): Promise<ModelRuntime> {
+  const rt = await ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(),
+    modelsPath: null,
+  });
+  rt.registerNativeProvider(handle.provider);
+  return rt;
+}
+
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "tuitor-pi-"));
-  reg = registerFauxProvider({
+  reg = fauxProvider({
     provider: PROVIDER,
     api: "anthropic-messages",
     models: [{ id: MODEL, contextWindow: 200_000, maxTokens: 4096 }],
   });
+  runtime = await fauxRuntime(reg);
 });
 
 afterEach(() => {
-  reg.unregister();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -114,7 +131,7 @@ function makeSession(opts?: {
         emit,
         frozen,
         conversation: (opts?.conversation ?? []) as never,
-        model: reg.getModel(MODEL),
+        modelRuntime: runtime,
         onUsage: opts?.onUsage,
         emitText: opts?.emitText,
         emitToolActivity: opts?.emitToolActivity,
@@ -136,6 +153,43 @@ describe("pi adapter — only tutoring tools are exposed", () => {
       expect(active).not.toContain(coding);
     }
     expect(session.getAllTools().map((t) => t.name)).not.toContain("bash");
+    session.dispose();
+  });
+
+  test("the tool list sent to the provider is EXACTLY the tutoring tools (no pi built-ins)", async () => {
+    // What the provider receives, not what the session reports: pi's own extras (codemode, tool
+    // search, MCP tools) would hand the tutor code execution and change the cached prefix. pi 1.10
+    // declares tools on the transcript's system messages (toolsAdded / toolsRemoved).
+    let sent: string[] = [];
+    reg.setResponses([
+      (ctx) => {
+        const system = ctx.messages.flatMap((m) => (m.role === "system" ? [m] : []));
+        const removed = new Set(system.flatMap((m) => (m.toolsRemoved ?? []).map((t) => t.name)));
+        sent = system
+          .flatMap((m) => (m.toolsAdded ?? []).map((t) => t.name))
+          .filter((name) => !removed.has(name));
+        return fauxAssistantMessage([fauxText("ok")]);
+      },
+    ]);
+    const { create } = makeSession();
+    const { session } = await create();
+    await session.prompt("hi");
+    const tutoring = buildFrozenContext("learner: fresh", PROVIDER).tools.map((t) => t.name);
+    expect([...sent].sort()).toEqual([...tutoring].sort());
+    session.dispose();
+  });
+
+  test("pi's idle cache warming is off: no model call the tutor loop did not make", async () => {
+    // pi 1.10 defaults to re-sending the last request while the session is idle. After a turn that
+    // default would schedule a warm; with the in-memory "off" setting nothing is scheduled.
+    reg.setResponses([fauxAssistantMessage([fauxText("ok")])]);
+    const { create } = makeSession();
+    const { session } = await create();
+    await session.prompt("hi");
+    expect(session.cacheWarmingStatus).toEqual({
+      state: "inactive",
+      reason: "cache warming disabled",
+    });
     session.dispose();
   });
 });
@@ -179,7 +233,12 @@ describe("pi adapter — the ContextAssembler is wired as the context hook", () 
     const factory: FauxResponseFactory = (ctx) => {
       seen = ctx.messages.map((m) => ({
         role: m.role,
-        content: typeof m.content === "string" ? m.content : JSON.stringify(m.content),
+        content:
+          m.role === "system"
+            ? JSON.stringify(m)
+            : typeof m.content === "string"
+              ? m.content
+              : JSON.stringify(m.content),
       }));
       return fauxText("ok") as never;
     };
@@ -200,8 +259,11 @@ describe("pi adapter — the ContextAssembler is wired as the context hook", () 
     const { session } = await create();
     await session.prompt("hi");
     expect(seen).not.toBeNull();
-    const rows = seen as unknown as { role: string; content: string }[];
-    // The pedagogy prompt is the frozen-prefix head (folded to a [system] block).
+    const [system, ...rows] = seen as unknown as { role: string; content: string }[];
+    // pi sends the resource loader's system prompt as its own leading system message.
+    expect(system?.role).toBe("system");
+    expect(system?.content).toContain("patient tutor");
+    // The pedagogy prompt is also the frozen-prefix head (folded to a [system] block).
     expect(rows[0]?.content).toContain("[system]");
     expect(rows[0]?.content).toContain("patient tutor");
     // The session-stable profile snapshot follows.
@@ -348,7 +410,7 @@ describe("pi adapter — the injected clock advances per wake, not per move", ()
             ? { outcome: "refusal", refusal: { refused: call.method, reason: "x", permitted: [] } }
             : { outcome: "ok", value: null },
       }),
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
     });
     // The shared loop's emit carries the per-wake prose markdown mount; we ignore it here and assert
     // only the mayReveal stamps, which ride the pi session emit stamped with wake.now.
@@ -383,7 +445,7 @@ describe("pi adapter — the pi loop sits behind AgentPort, driven by the shared
       dataDir: dir,
       profileSnapshot: "learner: fresh",
       emitters: recordingEmitters(),
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
     });
     // The wake loop's emit: record every move the turn pushes through the shared seam.
     const loopMoves: DispatchCall[] = [];
@@ -430,7 +492,7 @@ describe("pi adapter — the pi loop sits behind AgentPort, driven by the shared
       dataDir: dir,
       profileSnapshot: "learner: fresh",
       emitters: recordingEmitters(),
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
     });
     const loopMoves: DispatchCall[] = [];
     const emit: EmitTurnMove = async (move, _nowMs) => {
@@ -627,85 +689,77 @@ describe("pi adapter — reasoning traces (THINKING-TRACES) ride the side channe
   }
 
   test("a thinking block forwards reasoning text via emitTrace, and emits NO tutoring move", async () => {
-    const r = registerFauxProvider({
+    const r = fauxProvider({
       provider: "faux-r",
       api: "anthropic-messages",
       models: [{ id: REASONING_MODEL, contextWindow: 200_000, maxTokens: 4096, reasoning: true }],
     });
-    try {
-      r.setResponses([
-        fauxAssistantMessage([
-          fauxThinking("I should revisit ownership before moves"),
-          fauxText("ok"),
-        ]),
-      ]);
-      const traces: string[] = [];
-      const emitted: DispatchMove[] = [];
-      const emit: EmitMove = async (move) => {
-        emitted.push(move);
-        return {
-          protocolVersion: 1,
-          callId: "c",
-          elapsedMs: 0,
-          result: { outcome: "ok", value: null },
-        } as Awaited<ReturnType<EmitMove>>;
-      };
-      const { session } = await createPiSession({
-        config: { ...CONFIG, provider: "faux-r", model: REASONING_MODEL },
-        dataDir: dir,
-        emit,
-        frozen: buildFrozenContext("learner: fresh"),
-        conversation: [],
-        model: r.getModel(REASONING_MODEL),
-        emitTrace: (text) => traces.push(text),
-        traceNow: () => 0,
-        traceTimer: immediateTimer(),
-      });
-      await session.prompt("teach me");
-      session.dispose();
-      // The model's reasoning reached emitTrace…
-      expect(traces.length).toBeGreaterThan(0);
-      expect(traces.at(-1)).toContain("ownership");
-      // …and it did so WITHOUT any tutoring move: a trace is a side channel, never an emitted Dispatch
-      // move (the agent never journaled it as a move; the daemon-side test proves it is never journaled).
-      expect(emitted).toHaveLength(0);
-    } finally {
-      r.unregister();
-    }
+    r.setResponses([
+      fauxAssistantMessage([
+        fauxThinking("I should revisit ownership before moves"),
+        fauxText("ok"),
+      ]),
+    ]);
+    const traces: string[] = [];
+    const emitted: DispatchMove[] = [];
+    const emit: EmitMove = async (move) => {
+      emitted.push(move);
+      return {
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      } as Awaited<ReturnType<EmitMove>>;
+    };
+    const { session } = await createPiSession({
+      config: { ...CONFIG, provider: "faux-r", model: REASONING_MODEL },
+      dataDir: dir,
+      emit,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [],
+      modelRuntime: await fauxRuntime(r),
+      emitTrace: (text) => traces.push(text),
+      traceNow: () => 0,
+      traceTimer: immediateTimer(),
+    });
+    await session.prompt("teach me");
+    session.dispose();
+    // The model's reasoning reached emitTrace…
+    expect(traces.length).toBeGreaterThan(0);
+    expect(traces.at(-1)).toContain("ownership");
+    // …and it did so WITHOUT any tutoring move: a trace is a side channel, never an emitted Dispatch
+    // move (the agent never journaled it as a move; the daemon-side test proves it is never journaled).
+    expect(emitted).toHaveLength(0);
   });
 
   test("a session WITHOUT an emitTrace sink runs unchanged (the trace observer is opt-in)", async () => {
     // Registering no trace sink must not alter the adapter — the model's text still lands, the cache-safe
     // prefix is untouched (the trace factory is separate, like the cost-meter factory).
-    const r = registerFauxProvider({
+    const r = fauxProvider({
       provider: "faux-r2",
       api: "anthropic-messages",
       models: [{ id: REASONING_MODEL, contextWindow: 200_000, maxTokens: 4096, reasoning: true }],
     });
-    try {
-      r.setResponses([
-        fauxAssistantMessage([fauxThinking("private reasoning"), fauxText("the lesson")]),
-      ]);
-      const { session } = await createPiSession({
-        config: { ...CONFIG, provider: "faux-r2", model: REASONING_MODEL },
-        dataDir: dir,
-        emit: (async () => ({
-          protocolVersion: 1,
-          callId: "c",
-          elapsedMs: 0,
-          result: { outcome: "ok", value: null },
-        })) as never,
-        frozen: buildFrozenContext("learner: fresh"),
-        conversation: [],
-        model: r.getModel(REASONING_MODEL),
-        // no emitTrace
-      });
-      await session.prompt("teach me");
-      expect(session.getLastAssistantText()).toContain("the lesson");
-      session.dispose();
-    } finally {
-      r.unregister();
-    }
+    r.setResponses([
+      fauxAssistantMessage([fauxThinking("private reasoning"), fauxText("the lesson")]),
+    ]);
+    const { session } = await createPiSession({
+      config: { ...CONFIG, provider: "faux-r2", model: REASONING_MODEL },
+      dataDir: dir,
+      emit: (async () => ({
+        protocolVersion: 1,
+        callId: "c",
+        elapsedMs: 0,
+        result: { outcome: "ok", value: null },
+      })) as never,
+      frozen: buildFrozenContext("learner: fresh"),
+      conversation: [],
+      modelRuntime: await fauxRuntime(r),
+      // no emitTrace
+    });
+    await session.prompt("teach me");
+    expect(session.getLastAssistantText()).toContain("the lesson");
+    session.dispose();
   });
 });
 
@@ -827,7 +881,7 @@ describe("pi adapter — the agent SEES its own prior wake's moves (bug H1 end-t
             ? { outcome: "ok", value: { handle: "track:rust" } }
             : { outcome: "ok", value: null },
       }),
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
     });
     const emit: EmitTurnMove = async () =>
       ({
@@ -884,7 +938,7 @@ describe("pi adapter — progress forwarding (PUX §6) rides the side channel, n
       })) as never,
       frozen: buildFrozenContext("learner: fresh"),
       conversation: [],
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
       emitTrace: (t) => traces.push(t),
       emitText: (t) => proses.push(t),
       traceNow: () => 0,
@@ -919,7 +973,7 @@ describe("pi adapter — progress forwarding (PUX §6) rides the side channel, n
       })) as never,
       frozen: buildFrozenContext("learner: fresh"),
       conversation: [],
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
       // Advance the clock on each read so end - start is a positive, deterministic duration.
       traceNow: () => (clock += 5),
       emitToolActivity: (op) => rows.push(op),
@@ -968,7 +1022,7 @@ describe("pi adapter — progress forwarding (PUX §6) rides the side channel, n
       })) as never,
       frozen: buildFrozenContext("learner: fresh"),
       conversation: [],
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
     });
     await withoutSession.session.prompt("hi");
     const without = a.get();
@@ -986,7 +1040,7 @@ describe("pi adapter — progress forwarding (PUX §6) rides the side channel, n
       })) as never,
       frozen: buildFrozenContext("learner: fresh"),
       conversation: [],
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
       // The new forwarding sinks wired — these must NOT change the prefix the provider sees.
       emitTrace: () => {},
       emitText: () => {},
@@ -1076,7 +1130,7 @@ describe("pi adapter — propose-failure recovery (audit P0-6): a refused mount 
             : { outcome: "ok", value: { mounted: true } };
         },
       }),
-      model: reg.getModel(MODEL),
+      modelRuntime: runtime,
     });
 
     // One wake through the shared loop step: PiAgent.turn prompts, sees nothing mounted (and no prose),
@@ -1093,5 +1147,24 @@ describe("pi adapter — propose-failure recovery (audit P0-6): a refused mount 
 
     // The cold quiz was refused, then the recovery turn mounted a worked-example that succeeded.
     expect(mounts).toEqual(["quiz", "worked-example"]);
+  });
+});
+
+describe("probeModel — doctor's live model check", () => {
+  test("a model pi's catalog does not list fails without a network call", async () => {
+    const result = await probeModel(
+      {
+        auth: "apiKey",
+        provider: "anthropic",
+        model: "no-such-model",
+        apiKey: "x",
+        contextBudget: 1000,
+      },
+      dir,
+    );
+    expect(result).toEqual({
+      ok: false,
+      detail: "anthropic/no-such-model is not in pi's model catalog",
+    });
   });
 });

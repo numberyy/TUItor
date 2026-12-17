@@ -985,7 +985,7 @@ if (import.meta.main) {
       await runLogin();
     }
   } else if (cmd === "logout") {
-    runLogout();
+    await runLogout();
   } else if (cmd === "whoami") {
     runWhoami();
   } else if (cmd === "doctor") {
