@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { DashboardRenderable, type DashOverview, displayTitle } from "../src/dashboard";
 import { setupRenderer } from "./helpers";
 
-// The home dashboard (v0.4; ADR-0022): bare `tuitor` paints Subjects → Tracks (mastery + due) and the
+// The home dashboard (v0.4; ADR-0022): bare `tuitor` paints Subjects → Tracks (how far toward the
+// target + due cards) and the
 // learner arrows to a Track and presses enter to continue it. These drive the real onKeyDown handler.
 
 const OVERVIEW: DashOverview = {
@@ -11,18 +12,28 @@ const OVERVIEW: DashOverview = {
       id: "subject:rust",
       label: "Rust",
       tracks: [
-        { id: "track:rust-ownership", topic: "Rust ownership", concepts: 4, mastery: 0.6, due: 2 },
+        {
+          id: "track:rust-ownership",
+          topic: "Rust ownership",
+          concepts: 4,
+          overall: 0.6,
+          complete: false,
+          due: 2,
+        },
         {
           id: "track:rust-testing",
           topic: "Rust testing",
           concepts: 1,
-          mastery: undefined,
+          overall: undefined,
+          complete: false,
           due: 0,
         },
       ],
     },
   ],
-  ungrouped: [{ id: "track:linux", topic: "Linux basics", concepts: 3, mastery: 0.4, due: 1 }],
+  ungrouped: [
+    { id: "track:linux", topic: "Linux basics", concepts: 3, overall: 0.4, complete: true, due: 1 },
+  ],
 };
 
 function key(name: string): never {
@@ -30,7 +41,7 @@ function key(name: string): never {
 }
 
 describe("the home dashboard renders Subjects → Tracks and selects on enter", () => {
-  test("the frame shows Subjects + mastery + due; arrow-down then enter selects the next Track", async () => {
+  test("the frame shows Subjects + overall level + due; arrow-down then enter selects the next Track", async () => {
     const { renderer, renderOnce, captureCharFrame } = await setupRenderer(90, 16);
     let selected: string | undefined;
     let quit = false;
@@ -49,8 +60,9 @@ describe("the home dashboard renders Subjects → Tracks and selects on enter", 
     const frame = captureCharFrame();
     expect(frame).toContain("Rust");
     expect(frame).toContain("Rust ownership");
-    expect(frame).toContain("2 due");
+    expect(frame).toContain("▓▓▓░░ 60%  2 due");
     expect(frame).toContain("Linux basics"); // the ungrouped Track shows under "Other"
+    expect(frame).toContain("✓ complete  1 due");
 
     // The first row is selected by default; arrow-down moves to the second, enter selects it.
     dash.onKeyDown?.(key("down"));
@@ -71,7 +83,8 @@ describe("the home dashboard renders Subjects → Tracks and selects on enter", 
             id: `track:t${n}`,
             topic: `Track number ${n}`,
             concepts: 1,
-            mastery: 0.5,
+            overall: 0.5,
+            complete: false,
             due: 0,
           })),
         },
@@ -109,7 +122,8 @@ describe("the home dashboard renders Subjects → Tracks and selects on enter", 
           id: `track:s${s}-t${n}`,
           topic: `Group ${s} track ${n}`,
           concepts: 1,
-          mastery: 0.5,
+          overall: 0.5,
+          complete: false,
           due: 0,
         })),
       })),
@@ -133,9 +147,9 @@ describe("the home dashboard renders Subjects → Tracks and selects on enter", 
   });
 
   // Track hygiene (live dogfood: 18 rows titled by raw shouted prompts, all "░░░░░ —"): legacy raw
-  // prompts clean at display time, unreviewed Tracks show their size with ONE explainer line, and a
+  // prompts clean at display time, Tracks with no skill map show their size with ONE explainer line, and a
   // near-duplicate of an earlier row is marked "≈" (visible accretion, nothing hidden or reordered).
-  test("raw legacy prompts render as clean titles; unreviewed rows show size, not an empty bar", async () => {
+  test("raw legacy prompts render as clean titles; unmapped rows show size, not an empty bar", async () => {
     const overview: DashOverview = {
       subjects: [],
       ungrouped: [
@@ -143,14 +157,16 @@ describe("the home dashboard renders Subjects → Tracks and selects on enter", 
           id: "track:beyblade-1",
           topic: "ANIMATE A SPINNING BEYBLADE, T3 STYLE",
           concepts: 5,
-          mastery: undefined,
+          overall: undefined,
+          complete: false,
           due: 0,
         },
         {
           id: "track:beyblade-2",
           topic: "spinning beyblade physics",
           concepts: 1,
-          mastery: undefined,
+          overall: undefined,
+          complete: false,
           due: 0,
         },
       ],
@@ -171,10 +187,10 @@ describe("the home dashboard renders Subjects → Tracks and selects on enter", 
     // The later near-duplicate row carries the "≈" mark and the footer explains it.
     expect(frame).toContain("≈ Spinning beyblade physics");
     expect(frame).toContain("≈ similar topic");
-    // Unreviewed rows show their size, the explainer shows ONCE, and no empty bar is painted.
+    // Unmapped rows show their size, the explainer shows ONCE, and no empty bar is painted.
     expect(frame).toContain("5 concepts");
     expect(frame).toContain("1 concept");
-    expect(frame).toContain("mastery fills in after your first review");
+    expect(frame).toContain("tracks with no skill map show their size");
     expect(frame).not.toContain("░░░░░");
   });
 

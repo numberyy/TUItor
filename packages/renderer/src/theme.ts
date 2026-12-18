@@ -16,13 +16,11 @@ export const theme: Record<ThemeRole, string> = {
   title: "#9cdcfe",
 };
 
-// A 5-cell mastery bar from a mastery in [0,1] — shared by the home dashboard and the open
-// learner-model screen. An unexplored item (undefined mastery) shows empty cells and a dash, never a
-// fake 0% ("unexplored, never failing", plans/11 §2).
-export function masteryBar(m: number | undefined): string {
-  if (m === undefined) return "░░░░░   — ";
-  const filled = Math.max(0, Math.min(5, Math.round(m * 5)));
-  return `${"▓".repeat(filled)}${"░".repeat(5 - filled)} ${Math.round(m * 100)}%`;
+// A 5-cell bar with a percent, from a share in [0,1]: how far a Track's levels are toward the target —
+// shared by the home dashboard and the model screen.
+export function percentBar(share: number): string {
+  const filled = Math.max(0, Math.min(5, Math.round(share * 5)));
+  return `${"▓".repeat(filled)}${"░".repeat(5 - filled)} ${Math.round(share * 100)}%`;
 }
 
 // The visible window over a scrollable selection list, shared by the home dashboard and the open

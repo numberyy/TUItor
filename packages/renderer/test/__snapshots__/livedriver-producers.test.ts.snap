@@ -68,6 +68,6 @@ exports[`refreshCostMeter reads sessionUsage and pins the cost-meter footer (P1-
                                                                                █
                                                                                █
                                                                                █
- tab → p progress · r just tell me · q quit   │ due 0   │ ▸ 12.5k tok  $0.04    
+ tab → p progress · r just tell me · q quit   │ ▸ 12.5k tok  $0.04              
 "
 `;

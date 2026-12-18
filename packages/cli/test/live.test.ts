@@ -407,7 +407,8 @@ test("a lesson paints from the record after a daemon restart, and an answer roun
     expect(frame).toContain("Where can the target be?");
     expect(frame).toContain("◀ now");
     expect(frame).not.toContain("tutor is thinking");
-    expect(await waitForFrame(setup, "tab → p progress")).toContain("│ due 0");
+    // The lesson bar shows its keys; the due cards live on home and in `tuitor review`.
+    expect(await waitForFrame(setup, "tab → p progress")).not.toContain("│ due");
 
     setup.mockInput.typeText("A");
     setup.mockInput.pressEnter();

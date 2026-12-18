@@ -2,9 +2,11 @@ import type { Database } from "bun:sqlite";
 import {
   type ArtifactRef,
   type ConceptLevel,
+  type DueCard,
   ENCODE_BEFORE_TEST_ALTERNATIVES,
   type Exchange,
   type FsrsState,
+  FsrsState as FsrsStateSchema,
   type GraderType,
   type Item,
   type ItemBody,
@@ -20,10 +22,14 @@ import {
   type Reply,
   Reply as ReplySchema,
   type RetentionTrend,
+  type ReviewCardParams,
+  type ReviewCardResult,
+  RowPhase as RowPhaseSchema,
   type ScaffoldLevel,
   type ScaffoldState,
   type Scene,
   type Signal,
+  type SkillMap,
   type SyllabusState,
   type SyllabusStateEntry,
   type SyllabusStatus,
@@ -43,15 +49,24 @@ import {
 import { gradeOfOutcome } from "./grader";
 import { offloadingMetrics, retentionTrend } from "./metrics";
 import {
+  CARD_GRADE,
+  endsIfCorrect,
   explainAllowed,
+  finalOf,
   gradeChoice,
+  lessonRows,
   levelChanges,
   levelsOf,
+  makesCard,
+  overallOf,
   phaseOf,
   placementLength,
   refuseTurn,
+  retestCard,
   type TurnRow,
   turnOwed,
+  weakestOf,
+  withGrade,
 } from "./turn-rules";
 
 // The Registrar (CONTEXT; doc 6 §1): the one module that owns all learner-memory writes
@@ -127,21 +142,6 @@ export type ConceptInterleave = {
   due: number;
 };
 
-// One Concept on the open learner-model screen (D-9; v0.4). The renderer paints this — so unlike
-// ConceptDecay it carries the Concept's LABEL and its prereq labels (text for the eyes). `mastery` is
-// mastery()'s headline (coverage × retention); `stability`/`dropInDays` are the soonest-dropping
-// Item's (decayForecast's), undefined when the Concept has no attempted evidence yet (unexplored,
-// never a fake 0). `prereqs` are the Concept's prerequisite ids (resolved to labels for display by the
-// caller).
-export type ConceptNode = {
-  id: string;
-  label: string;
-  mastery: number | undefined;
-  stability: number | undefined;
-  dropInDays: number | undefined;
-  prereqs: string[];
-};
-
 export type SessionRow = {
   id: string;
   opened_ms: number;
@@ -149,13 +149,15 @@ export type SessionRow = {
   last_activity_ms: number;
 };
 
-// One Track row on the home dashboard (v0.4; ADR-0022): its topic, how many Concepts it holds, its
-// average mastery (undefined when no Concept has evidence yet), and how many reviews are due in it.
+// One Track row on the home dashboard (v0.4; ADR-0022): its topic, how many Concepts it holds (its
+// plan's, once the lesson set one), how far the levels are toward the target (undefined with no plan),
+// whether the course is complete, and how many of its cards are due.
 export type TrackSummary = {
   id: string;
   topic: string;
   concepts: number;
-  mastery: number | undefined;
+  overall: number | undefined;
+  complete: boolean;
   due: number;
 };
 
@@ -281,9 +283,8 @@ export class Registrar {
   }
 
   // The home dashboard overview (v0.4; ADR-0022): every Subject with its Tracks, plus the ungrouped
-  // Tracks, each Track summarized by its Concept count, average mastery (over Concepts that have
-  // evidence — undefined when none do, never a fake 0), and due-review count. A pure read the renderer
-  // paints; no taint seam (it returns numbers plus the already-listable Subject/Track labels).
+  // Tracks, each Track summarized from its skill map. A pure read the renderer paints; no taint seam
+  // (it returns numbers plus the already-listable Subject/Track labels).
   subjectOverview(nowMs = this.clock()): {
     subjects: { id: string; label: string; tracks: TrackSummary[] }[];
     ungrouped: TrackSummary[];
@@ -294,20 +295,17 @@ export class Registrar {
       )
       .all();
     const summarize = (t: { id: string; topic: string }): TrackSummary => {
-      const concepts = this.db
-        .query<{ id: string }, [string]>("SELECT id FROM concepts WHERE track_id = ?")
-        .all(t.id);
-      const masteries = concepts
-        .map((c) => this.mastery(c.id, nowMs).mastery)
-        .filter((m): m is number => m !== undefined);
-      const mastery =
-        masteries.length > 0 ? masteries.reduce((a, b) => a + b, 0) / masteries.length : undefined;
+      const map = this.skillMap(t.id, nowMs);
+      const unplanned = this.db
+        .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM concepts WHERE track_id = ?")
+        .get(t.id)?.n;
       return {
         id: t.id,
         topic: t.topic,
-        concepts: concepts.length,
-        mastery,
-        due: this.dueReviews(nowMs, t.id).length,
+        concepts: map.concepts.length > 0 ? map.concepts.length : (unplanned ?? 0),
+        overall: map.overall,
+        complete: map.phase === "done",
+        due: map.concepts.reduce((sum, c) => sum + c.due, 0),
       };
     };
     const subjects = this.listSubjects();
@@ -527,7 +525,7 @@ export class Registrar {
   // HONESTY NOTE (ADR-0020): this returns Item prompts/bodies and Concept LABELS — text-bearing
   // learner memory — but it is an EXPORT/DISPLAY read: the CLI consumes it to write a LOCAL file the
   // learner asked for, and it is NEVER loaded into an agent session (no session in the request), so
-  // ADR-0027 memory-out propagation does not apply (mirrors subjectOverview/conceptGraph — no
+  // ADR-0027 memory-out propagation does not apply (mirrors subjectOverview/skillMap — no
   // restriction seam). If this were ever fed into a session, the route would need a restriction.consumed
   // over the Item ids (provenanceOf) and Concept ids (provenanceOfConcept).
   exportItems(track?: string): { items: Item[]; labels: Record<string, string> } {
@@ -1798,57 +1796,6 @@ export class Registrar {
     );
   }
 
-  // The open learner-model screen (D-9; v0.4): every Concept in a Track with its mastery picture and
-  // decay numbers, plus its prerequisite Concept ids — what `tuitor model` paints. Reuses mastery()
-  // for coverage/retention/mastery and decayForecast() for the soonest-dropping Item's stability/drop,
-  // so the screen and the agent's planner read the SAME numbers. Concepts in upsertConcept order (rowid
-  // ASC) for a stable screen; prereqs in concept_edges insert order.
-  //
-  // HONESTY NOTE (ADR-0020): this returns Concept LABELS — text-bearing learner memory. The read carries
-  // no session, so it has no taint seam. The labels are painted on the model screen (display); the ONE
-  // label that crosses into a session is the SELECTED Concept's, when `tuitor model` seeds a focused
-  // session — and that path (resumeConceptLive) reads provenanceOfConcept and taints the session if the
-  // Concept is tainted-origin, so the memory-out propagation holds for the only label that reaches one.
-  conceptGraph(track: string, nowMs = this.clock()): ConceptNode[] {
-    const concepts = this.db
-      .query<{ id: string; label: string }, [string]>(
-        "SELECT id, label FROM concepts WHERE track_id = ? ORDER BY rowid",
-      )
-      .all(track);
-    const decay = new Map(this.decayForecast(track, 0.9, nowMs).map((d) => [d.concept, d]));
-    return concepts.map((c) => {
-      const m = this.mastery(c.id, nowMs);
-      const d = decay.get(c.id);
-      const prereqs = this.db
-        .query<{ prereq_id: string }, [string]>(
-          "SELECT prereq_id FROM concept_edges WHERE concept_id = ? ORDER BY rowid",
-        )
-        .all(c.id)
-        .map((e) => e.prereq_id);
-      return {
-        id: c.id,
-        label: c.label,
-        mastery: m.mastery,
-        stability: d?.stability,
-        dropInDays: d?.dropInDays,
-        prereqs,
-      };
-    });
-  }
-
-  // The Track's misconception vocabulary (plans/11 §5) for the open learner-model screen — the tags the
-  // tutor has named, label + description, label ASC for a stable screen. DISPLAY-ONLY, same honesty note
-  // as conceptGraph: descriptions are text-bearing, but the model screen never loads them into a session,
-  // so no taint seam (mirror subjectOverview). Feeding these into a session would need a taint seam keyed
-  // on the misconceptions' birth_session.
-  listMisconceptions(track: string): { label: string; description: string }[] {
-    return this.db
-      .query<{ label: string; description: string }, [string]>(
-        "SELECT label, description FROM misconceptions WHERE track_id = ? ORDER BY label",
-      )
-      .all(track);
-  }
-
   // Record-shaped struggle (v0.2; doc 6 §4: "the Registrar derives record-shaped struggle —
   // wrong-streaks, hint depth, immediate-reveal rate — queryable forever"). Queried from the
   // existing tables (grade_reports, hint_state, item_attempts), scoped to a session's recent
@@ -1987,7 +1934,8 @@ export class Registrar {
   //
   // The turn rows are the record; everything else is derived by turn-rules.ts. The plan rides turn 1.
   // Its subskills are Concepts with ids `<track>/<key>`, so the short keys the model uses cannot
-  // collide across Tracks. An older Syllabus of the Track is not read or changed.
+  // collide across Tracks. An older Syllabus of the Track is not read or changed. A card is a turn
+  // row with an FSRS state; a re-test or a review is a new row that names its card (retest_of).
 
   setSessionPosture(session: string, posture: "teach" | "answer"): void {
     this.db.query("UPDATE sessions SET posture = ? WHERE id = ?").run(posture, session);
@@ -2009,21 +1957,26 @@ export class Registrar {
           reply: string | null;
           verdict: string | null;
           misconception: string | null;
+          retest_of: number | null;
+          due_ms: number | null;
         },
         [string]
       >(
-        "SELECT n, phase, question, explain, reply, verdict, misconception FROM turns WHERE track_id = ? ORDER BY n",
+        `SELECT n, phase, question, explain, reply, verdict, misconception, retest_of, due_ms
+         FROM turns WHERE track_id = ? ORDER BY n`,
       )
       .all(track)
       .map((r): TurnRow => {
         return {
           n: r.n,
-          phase: r.phase === "teach" ? "teach" : "placement",
+          phase: RowPhaseSchema.parse(r.phase),
           question: QuestionSchema.parse(JSON.parse(r.question)),
           ...(r.explain ? { explain: r.explain } : {}),
           ...(r.reply ? { reply: ReplySchema.parse(JSON.parse(r.reply)) } : {}),
           ...(r.verdict ? { verdict: VerdictSchema.parse(r.verdict) } : {}),
           ...(r.misconception ? { misconception: r.misconception } : {}),
+          ...(r.retest_of !== null ? { retestOf: r.retest_of } : {}),
+          ...(r.due_ms !== null ? { dueMs: r.due_ms } : {}),
         };
       });
   }
@@ -2037,35 +1990,46 @@ export class Registrar {
     return row ? Plan.parse(JSON.parse(row.plan)) : [];
   }
 
+  private targetLevel(track: string): number {
+    return (
+      this.db
+        .query<{ target_level: number }, [string]>("SELECT target_level FROM tracks WHERE id = ?")
+        .get(track)?.target_level ?? 4
+    );
+  }
+
   // Everything the agent and the renderer need about the loop, read in one call. `exchanges` holds
   // the most recent turns; the agent shows the model at most the last 12.
   trackState(session: string): Result<TrackState> {
     const track = this.trackOfSession(session);
     if (track === null) return refuse("trackState", `session ${session} has no Track`);
-    const t = this.db
-      .query<{ topic: string; target_level: number }, [string]>(
-        "SELECT topic, target_level FROM tracks WHERE id = ?",
-      )
-      .get(track);
+    const topic = this.db
+      .query<{ topic: string }, [string]>("SELECT topic FROM tracks WHERE id = ?")
+      .get(track)?.topic;
     const posture = this.db
       .query<{ posture: string }, [string]>("SELECT posture FROM sessions WHERE id = ?")
       .get(session)?.posture;
     const rows = this.turnRows(track);
     const plan = this.turnPlan(track);
+    const target = this.targetLevel(track);
+    const phase = phaseOf(plan, rows, target);
     return ok({
       track,
-      topic: t?.topic ?? track,
+      topic: topic ?? track,
       posture: posture === "answer" ? "answer" : "teach",
-      targetLevel: t?.target_level ?? 4,
-      phase: phaseOf(plan.length, rows),
+      targetLevel: target,
+      phase,
       placement: {
-        asked: rows.filter((r) => r.phase === "placement").length,
+        asked: lessonRows(rows).filter((r) => r.phase === "placement").length,
         length: plan.length === 0 ? 0 : placementLength(plan.length),
       },
-      concepts: levelsOf(plan, rows),
-      explainAllowed: explainAllowed(plan, rows),
+      final: finalOf(plan, rows, target),
+      concepts: levelsOf(plan, rows, target),
+      explainAllowed: explainAllowed(plan, rows, target),
       turns: rows.length,
-      owed: turnOwed(rows),
+      owed: phase !== "done" && turnOwed(rows),
+      endsIfCorrect: endsIfCorrect(plan, rows, target),
+      weakest: weakestOf(plan, rows),
       exchanges: rows.slice(-TRACK_STATE_EXCHANGES).map(exchangeOf),
     });
   }
@@ -2084,11 +2048,83 @@ export class Registrar {
   }
 
   private levelsNow(track: string): ConceptLevel[] {
-    return levelsOf(this.turnPlan(track), this.turnRows(track));
+    return levelsOf(this.turnPlan(track), this.turnRows(track), this.targetLevel(track));
+  }
+
+  // A Track's skill map, by Track: no session needed, so `tuitor model` and home can read it. Display
+  // only (never loaded into a session), like subjectOverview: no taint seam.
+  skillMap(track: string, nowMs = this.clock()): SkillMap {
+    const rows = this.turnRows(track);
+    const plan = this.turnPlan(track);
+    const target = this.targetLevel(track);
+    const levels = levelsOf(plan, rows, target);
+    const topic = this.db
+      .query<{ topic: string }, [string]>("SELECT topic FROM tracks WHERE id = ?")
+      .get(track)?.topic;
+    return {
+      track,
+      topic: topic ?? track,
+      targetLevel: target,
+      phase: phaseOf(plan, rows, target),
+      overall: overallOf(levels, target),
+      concepts: levels.map((l) => {
+        const on = rows.filter((r) => r.question.concept === l.id);
+        return {
+          ...l,
+          due: on.filter((r) => r.dueMs !== undefined && r.dueMs <= nowMs).length,
+          misconceptions: [...new Set(on.flatMap((r) => r.misconception ?? []))],
+        };
+      }),
+    };
+  }
+
+  // A graded row makes a new card (an unprompted Check on a tutor question), or reschedules the card
+  // it asked again. `rows` already hold the row's verdict.
+  private settleCard(track: string, rows: TurnRow[], n: number, now: number): void {
+    const row = rows.find((r) => r.n === n);
+    if (row?.verdict === undefined) return;
+    const grade = CARD_GRADE[row.verdict];
+    const card = row.retestOf ?? n;
+    let prev: FsrsState | undefined;
+    if (row.retestOf !== undefined) {
+      const stored = this.db
+        .query<{ fsrs: string | null }, [string, number]>(
+          "SELECT fsrs FROM turns WHERE track_id = ? AND n = ?",
+        )
+        .get(track, row.retestOf)?.fsrs;
+      if (!stored) throw new Error(`turn ${row.retestOf} of ${track} is not a card`);
+      prev = FsrsStateSchema.parse(JSON.parse(stored));
+    } else if (!makesCard(rows, n)) {
+      return;
+    }
+    const next = schedule(prev, grade, now);
+    this.db
+      .query("UPDATE turns SET fsrs = ?, due_ms = ? WHERE track_id = ? AND n = ?")
+      .run(JSON.stringify(next), new Date(next.due).getTime(), track, card);
+  }
+
+  // A new row that asks card `card` again (its question and Concept copied, its taint carried).
+  private askAgain(
+    track: string,
+    session: string,
+    card: number,
+    phase: "teach" | "review",
+    now: number,
+  ): number {
+    const n = this.turnRows(track).length + 1;
+    this.db
+      .query(
+        `INSERT INTO turns (track_id, n, session_id, phase, concept_id, question, asked_ms, retest_of, tainted)
+         SELECT track_id, ?, ?, ?, concept_id, question, ?, n, MAX(tainted, ?)
+         FROM turns WHERE track_id = ? AND n = ?`,
+      )
+      .run(n, session, phase, now, this.sessionRestricted(session) ? 1 : 0, track, card);
+    return n;
   }
 
   // Record the model's turn after the teaching rules pass: the plan (first turn), the grade of the
-  // last reply, and the new question — one transaction. Returns what it changed on the skill map.
+  // last reply (and its card), and the new question — one transaction. A turn whose grade completes
+  // the course has no question. Returns what it changed on the skill map.
   recordTutorTurn(
     session: string,
     turn: TutorTurnParams,
@@ -2097,13 +2133,15 @@ export class Registrar {
     if (track === null) return refuse("tutorTurn", `session ${session} has no Track`);
     const rows = this.turnRows(track);
     const plan = this.turnPlan(track);
-    const reason = refuseTurn(plan, rows, turn);
+    const target = this.targetLevel(track);
+    const reason = refuseTurn(plan, rows, target, turn);
     if (reason !== undefined)
       return refuse("tutorTurn", reason, [
         { method: "tutorTurn", description: "send a corrected turn" },
       ]);
-    const phase = phaseOf(turn.plan?.length ?? plan.length, rows);
-    const before = levelsOf(plan, rows);
+    const graded = withGrade(rows, turn.grade?.verdict);
+    const phase = phaseOf(turn.plan ?? plan, graded, target);
+    const before = levelsOf(plan, rows, target);
     const now = this.clock();
     const tainted = this.sessionRestricted(session) ? 1 : 0;
     const conceptId = (key: string) => `${track}/${key}`;
@@ -2111,13 +2149,15 @@ export class Registrar {
       for (const p of turn.plan ?? []) {
         this.upsertConcept(conceptId(p.id), p.label, track, [], session, false);
       }
-      const last = rows.at(-1);
+      const last = lessonRows(rows).at(-1);
       if (turn.grade && last) {
         this.db
           .query("UPDATE turns SET verdict = ?, misconception = ? WHERE track_id = ? AND n = ?")
           .run(turn.grade.verdict, turn.grade.misconception ?? null, track, last.n);
+        this.settleCard(track, graded, last.n, now);
       }
-      const explain = turn.explain ? turn.explain : null;
+      const q = turn.question;
+      if (q === undefined || phase === "start" || phase === "done") return;
       this.db
         .query(
           `INSERT INTO turns (track_id, n, session_id, phase, concept_id, plan, question, explain, asked_ms, tainted)
@@ -2127,11 +2167,11 @@ export class Registrar {
           track,
           turn.turn,
           session,
-          phase === "teach" ? "teach" : "placement",
-          conceptId(turn.question.concept),
+          phase,
+          conceptId(q.concept),
           turn.plan ? JSON.stringify(turn.plan) : null,
-          JSON.stringify(turn.question),
-          explain,
+          JSON.stringify(q),
+          turn.explain ? turn.explain : null,
           now,
           tainted,
         );
@@ -2139,38 +2179,144 @@ export class Registrar {
     return ok({ turn: turn.turn, changes: levelChanges(before, this.levelsNow(track)) });
   }
 
-  // Record the learner's reply to the open question. A reply to a multiple-choice question that names
-  // an option is graded here, by the daemon. When the tutor already owes a turn, nothing is recorded:
-  // the call only wakes the tutor again (`recorded: false`), which is also how a failed turn retries.
+  // Record the learner's reply to the open lesson question. A reply to a multiple-choice question that
+  // names an option is graded here, by the daemon; "just tell me" on a test question (final test or
+  // re-test) is a wrong answer. A graded reply settles its card, and may bring the app's own re-test
+  // of another card (retestCard). When the tutor already owes a turn, nothing is recorded: the call
+  // only wakes the tutor again (`recorded: false`), which is also how a failed turn retries.
   recordReply(
     session: string,
     reply: Reply,
-  ): Result<{ recorded: false } | { recorded: true; verdict?: Verdict; changes: LevelChange[] }> {
+  ): Result<
+    | { recorded: false }
+    | { recorded: true; verdict?: Verdict; changes: LevelChange[]; retest?: number }
+  > {
     const track = this.trackOfSession(session);
     if (track === null) return refuse("answer", `session ${session} has no Track`);
     const rows = this.turnRows(track);
-    const last = rows.at(-1);
+    const last = lessonRows(rows).at(-1);
     if (last === undefined || turnOwed(rows)) return ok({ recorded: false });
-    const before = levelsOf(this.turnPlan(track), rows);
+    const plan = this.turnPlan(track);
+    const target = this.targetLevel(track);
+    const before = levelsOf(plan, rows, target);
+    const tested = last.phase === "final" || last.retestOf !== undefined;
     const verdict =
       reply.kind === "text" && last.question.kind === "mcq"
         ? gradeChoice(last.question, reply.text)
-        : undefined;
-    this.db
-      .query(
-        `UPDATE turns SET reply = ?, replied_ms = ?, verdict = ?, tainted = MAX(tainted, ?)
-         WHERE track_id = ? AND n = ?`,
-      )
-      .run(
-        JSON.stringify(reply),
-        this.clock(),
-        verdict ?? null,
-        this.sessionRestricted(session) ? 1 : 0,
-        track,
-        last.n,
-      );
+        : reply.kind === "tellMe" && tested
+          ? "wrong"
+          : undefined;
+    const now = this.clock();
+    let retest: number | undefined;
+    this.db.transaction(() => {
+      this.db
+        .query(
+          `UPDATE turns SET reply = ?, replied_ms = ?, verdict = ?, tainted = MAX(tainted, ?)
+           WHERE track_id = ? AND n = ?`,
+        )
+        .run(
+          JSON.stringify(reply),
+          now,
+          verdict ?? null,
+          this.sessionRestricted(session) ? 1 : 0,
+          track,
+          last.n,
+        );
+      if (verdict === undefined) return;
+      this.settleCard(track, this.turnRows(track), last.n, now);
+      const card = retestCard(plan, this.turnRows(track), target);
+      if (card) retest = this.askAgain(track, session, card.n, "teach", now);
+    })();
     const changes = levelChanges(before, this.levelsNow(track));
-    return ok({ recorded: true, ...(verdict ? { verdict } : {}), changes });
+    return ok({
+      recorded: true,
+      ...(verdict ? { verdict } : {}),
+      changes,
+      ...(retest ? { retest } : {}),
+    });
+  }
+
+  // The cards due now across every Track, for `tuitor review`: oldest due first, no two in a row on
+  // the same Concept when another is due, at most `max`.
+  dueCards(max: number, nowMs = this.clock()): DueCard[] {
+    const due = this.db
+      .query<
+        {
+          track_id: string;
+          topic: string;
+          n: number;
+          concept_id: string;
+          label: string;
+          question: string;
+          session_id: string;
+          tainted: number;
+        },
+        [number]
+      >(
+        `SELECT t.track_id, tr.topic, t.n, t.concept_id, c.label, t.question, t.session_id, t.tainted
+         FROM turns t JOIN tracks tr ON tr.id = t.track_id JOIN concepts c ON c.id = t.concept_id
+         WHERE t.due_ms IS NOT NULL AND t.due_ms <= ? ORDER BY t.due_ms, t.track_id, t.n`,
+      )
+      .all(nowMs);
+    const picked: typeof due = [];
+    while (due.length > 0 && picked.length < max) {
+      const prev = picked.at(-1)?.concept_id;
+      const i = Math.max(
+        0,
+        due.findIndex((r) => r.concept_id !== prev),
+      );
+      picked.push(...due.splice(i, 1));
+    }
+    return picked.map((r) => ({
+      track: r.track_id,
+      topic: r.topic,
+      card: r.n,
+      label: r.label,
+      question: QuestionSchema.parse(JSON.parse(r.question)),
+      provenance: { sessionId: r.session_id, tainted: r.tainted === 1 },
+    }));
+  }
+
+  // The learner's answer to a review card: graded (by the daemon for a multiple-choice card, by the
+  // learner for a free one), recorded as a review row of the card's Track, and the card rescheduled.
+  reviewCard(session: string, p: ReviewCardParams): Result<ReviewCardResult> {
+    const rows = this.turnRows(p.track);
+    const card = rows.find((r) => r.n === p.card);
+    if (card?.dueMs === undefined)
+      return refuse("reviewCard", `turn ${p.card} of ${p.track} is not a card`);
+    let verdict: Verdict | undefined;
+    if (card.question.kind === "mcq") {
+      if (p.self !== undefined)
+        return refuse(
+          "reviewCard",
+          "a multiple-choice card is graded by the app, not by the learner",
+        );
+      verdict = gradeChoice(card.question, p.text);
+      if (verdict === undefined)
+        return refuse(
+          "reviewCard",
+          "pick one of the options: a letter, a number or the option text",
+        );
+    } else {
+      if (p.self === undefined)
+        return refuse("reviewCard", "a free card needs the learner's own grade (self)");
+      verdict = p.self;
+    }
+    const plan = this.turnPlan(p.track);
+    const target = this.targetLevel(p.track);
+    const before = levelsOf(plan, rows, target);
+    const now = this.clock();
+    this.db.transaction(() => {
+      const n = this.askAgain(p.track, session, p.card, "review", now);
+      this.db
+        .query(
+          "UPDATE turns SET reply = ?, replied_ms = ?, verdict = ? WHERE track_id = ? AND n = ?",
+        )
+        .run(JSON.stringify({ kind: "text", text: p.text }), now, verdict, p.track, n);
+      this.settleCard(p.track, this.turnRows(p.track), n, now);
+    })();
+    const dueMs = this.turnRows(p.track).find((r) => r.n === p.card)?.dueMs ?? now;
+    return ok({ verdict, changes: levelChanges(before, this.levelsNow(p.track)), dueMs });
   }
 }
 
@@ -2181,6 +2327,7 @@ function exchangeOf(r: TurnRow): Exchange {
   return {
     turn: r.n,
     phase: r.phase,
+    ...(r.retestOf !== undefined ? { retestOf: r.retestOf } : {}),
     question: r.question,
     ...(r.explain ? { explain: r.explain } : {}),
     ...(r.reply ? { reply: r.reply } : {}),

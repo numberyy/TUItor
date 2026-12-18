@@ -744,7 +744,6 @@ export class LiveDriver {
       statusBarPrefab,
       {
         mastery: [],
-        reviewDebt: 0,
         ...(meter ? { usage: meter } : {}),
         keys: this.lesson.teaching ? LESSON_KEYS : ASK_KEYS,
       },

@@ -1,4 +1,5 @@
 export { type Admission, admitComponent } from "./admission";
+export { CardReview, type ReviewTally } from "./cardreview";
 export { serializeCells } from "./cells";
 export {
   type CallResult,
@@ -10,9 +11,7 @@ export {
   rendererRequest,
 } from "./client";
 export {
-  type ConceptGraphView,
   ConceptMapRenderable,
-  type ConceptView,
   runConceptMap,
 } from "./conceptmap";
 export {

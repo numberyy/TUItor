@@ -301,7 +301,7 @@ export const RatifyProps = z.object({
 });
 export const StatusBarProps = z.object({
   mastery: z.array(z.object({ concept: z.string(), mastery: z.number().optional() })),
-  reviewDebt: z.number(),
+  reviewDebt: z.number().optional(),
   usage: z.object({ totalTokens: z.number(), costUsd: z.number().optional() }).optional(),
   keys: z.string().optional(),
 });

@@ -772,7 +772,7 @@ describe("mostRecentTrack resolves bare resume/model (v0.5)", () => {
 });
 
 describe("subjectOverview powers the home dashboard (v0.4; ADR-0022)", () => {
-  test("groups Tracks under Subjects with concept count + mastery + due; ungrouped listed apart", () => {
+  test("groups Tracks under Subjects with concept count + overall + due; ungrouped listed apart", () => {
     const { reg } = setup(); // track "trk" with concept "c1", session "sess"
     reg.placeTrackInSubject("trk", "subject:rust", "Rust");
     reg.openTrack("trk3", "Linux basics", "sess", false); // ungrouped
@@ -781,82 +781,16 @@ describe("subjectOverview powers the home dashboard (v0.4; ADR-0022)", () => {
     const rust = o.subjects[0]?.tracks[0];
     expect(rust?.id).toBe("trk");
     expect(rust?.concepts).toBe(1);
-    expect(rust?.mastery).toBeUndefined(); // no attempts yet → never a fake 0
+    expect(rust?.overall).toBeUndefined(); // no plan yet → never a fake 0
+    expect(rust?.complete).toBe(false);
     expect(rust?.due).toBe(0);
     expect(o.ungrouped.map((t) => t.id)).toEqual(["trk3"]);
   });
 });
 
-describe("conceptGraph + listMisconceptions power the open learner-model screen (D-9; v0.4)", () => {
-  function scheduled(reg: Registrar, id: string, activity: string, concept: string) {
-    proposeItem(reg, id, activity, { conceptLinks: [concept] });
-    reg.ratify(id, "kept");
-    reg.schedule(id);
-  }
-
-  test("every Concept appears with mastery + decay numbers + prereq ids, in upsertConcept order", () => {
-    const { reg, clock } = setup(); // concept c1 "Borrowing" exists
-    // A second Concept with c1 as a prerequisite; only c1 gets attempted evidence.
-    reg.upsertConcept("c2", "Lifetimes", "trk", ["c1"], "sess", false);
-    reg.openActivity("a1", "sess", "quiz");
-    scheduled(reg, "i1", "a1", "c1");
-    clock.advance(DAY);
-    reg.record(attempt("i1", "a1", true), "sess");
-    const g = reg.conceptGraph("trk", clock());
-    expect(g.map((c) => c.id)).toEqual(["c1", "c2"]); // upsertConcept (rowid) order
-    const c1 = g[0];
-    expect(c1?.label).toBe("Borrowing");
-    expect(c1?.mastery).toBeGreaterThan(0); // attempted → has a number
-    expect(c1?.stability).toBeGreaterThan(0);
-    expect(c1?.dropInDays).toBeGreaterThan(0); // just reviewed-correct → future drop
-    expect(c1?.prereqs).toEqual([]);
-    const c2 = g[1];
-    expect(c2?.mastery).toBeUndefined(); // no attempts → unexplored, never a fake 0
-    expect(c2?.stability).toBeUndefined();
-    expect(c2?.dropInDays).toBeUndefined();
-    expect(c2?.prereqs).toEqual(["c1"]); // prereq IDS — the CLI re-labels them
-  });
-
-  test("deterministic: the same daemon state at the same tick yields a byte-identical graph", () => {
-    const { reg, clock } = setup();
-    reg.openActivity("a1", "sess", "quiz");
-    scheduled(reg, "i1", "a1", "c1");
-    clock.advance(DAY);
-    reg.record(attempt("i1", "a1", true), "sess");
-    const a = reg.conceptGraph("trk", clock());
-    const b = reg.conceptGraph("trk", clock());
-    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
-  });
-
-  test("listMisconceptions returns the Track's tags, label ASC, with descriptions", () => {
-    const { reg } = setup();
-    reg.mintMisconception(
-      "trk",
-      "borrow-after-move",
-      "thinks a moved value is still usable",
-      "sess",
-      false,
-    );
-    reg.mintMisconception(
-      "trk",
-      "alias-vs-copy",
-      "confuses a reference with a copy",
-      "sess",
-      false,
-    );
-    const m = reg.listMisconceptions("trk");
-    expect(m.map((x) => x.label)).toEqual(["alias-vs-copy", "borrow-after-move"]); // label ASC
-    expect(m[0]?.description).toBe("confuses a reference with a copy");
-  });
-
-  test("an empty Track yields an empty graph and no misconceptions, never a crash", () => {
-    const { reg } = setup();
-    expect(reg.conceptGraph("ghost")).toEqual([]);
-    expect(reg.listMisconceptions("ghost")).toEqual([]);
-  });
-
+describe("mintMisconception", () => {
   test("mintMisconception slugs the agent's label and reports created (bug H4)", () => {
-    const { reg } = setup();
+    const { db, reg } = setup();
     // A typed prose label normalizes to a stable tag (spaces/punctuation → one separator), never stored raw.
     const first = reg.mintMisconception("trk", "Borrow vs Move!", "conflated", "sess", false);
     expect(first).toEqual({ track: "trk", tag: "borrow_vs_move", created: true });
@@ -864,7 +798,9 @@ describe("conceptGraph + listMisconceptions power the open learner-model screen 
     const again = reg.mintMisconception("trk", "borrow   vs   move", "updated", "sess", false);
     expect(again).toEqual({ track: "trk", tag: "borrow_vs_move", created: false });
     // Exactly one tag exists in the vocabulary — the typo did not fork it.
-    expect(reg.listMisconceptions("trk").map((x) => x.label)).toEqual(["borrow_vs_move"]);
+    expect(db.query("SELECT label FROM misconceptions WHERE track_id = 'trk'").all()).toEqual([
+      { label: "borrow_vs_move" },
+    ]);
     // An already-canonical tag (with dashes) is a fixed point — minted exactly as given.
     expect(reg.mintMisconception("trk", "alias-vs-copy", "x", "sess", false).tag).toBe(
       "alias-vs-copy",

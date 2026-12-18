@@ -50,9 +50,10 @@ and doesn't survive `bun build --compile`. Install from source with Bun for now.
 ```sh
 tuitor learn "<topic>"     # create/reopen a Track and start a lesson
 tuitor learn ./notes.md    # teach FROM a local file (that session is then sandboxed — see Trust)
-tuitor                     # home: your Subjects → Tracks (mastery + due), pick one to continue
+tuitor                     # home: your Subjects → Tracks (overall level + due cards), pick one to continue
 tuitor resume              # jump back into your most recent Track
-tuitor model               # your learner model: per-Concept mastery, decay, prereqs, misconceptions
+tuitor review              # your due cards, offline, with zero tokens
+tuitor model "<topic>"     # a course's skill map: each Concept's level 0–5, due cards, misconceptions
 tuitor stats               # your offloading-health numbers
 tuitor export anki [track] # export scheduled cards to an Anki-importable .txt (local file, no upload)
 tuitor export json [track] # back up your durable learner state to JSONL (local file, no upload)
@@ -70,9 +71,9 @@ tuitor --help
   widgets, then tier-2 declarative scenes, generating fresh tier-3 components only when nothing
   reusable fits. The harness executes them; degradation always lands somewhere useful
   (T3 → T2 → T1 → markdown).
-- **Review is offline and zero-token.** Pre-authored hints and a deterministic/self-asserted grader
-  mean a review never waits on a model; an explain-back can be graded by a small judge against a fixed
-  rubric, and a low-confidence judge defers to your self-grade.
+- **Review is offline and zero-token.** A lesson question you answered on your own comes back as a
+  card on a spaced schedule: the app grades a multiple-choice card, and you grade a free card against
+  its model answer. A review miss lowers that Concept's level, so the next lesson goes back to it.
 
 ## Trust & privacy
 

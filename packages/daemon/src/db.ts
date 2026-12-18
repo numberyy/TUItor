@@ -399,6 +399,19 @@ const MIGRATIONS: { id: number; up: string }[] = [
       ALTER TABLE sessions ADD COLUMN posture TEXT NOT NULL DEFAULT 'teach';
     `,
   },
+  {
+    id: 14,
+    up: `
+      -- Checks become cards (spec 12 §6.5). A card is a turn row with an FSRS state: an unprompted
+      -- Check on a question the tutor asked. The app asks a card again as a new row that names it in
+      -- retest_of: a re-test in the lesson (phase teach) or a review (phase review, outside the
+      -- lesson). That row's grade reschedules the card. phase now also takes final and review.
+      ALTER TABLE turns ADD COLUMN retest_of INTEGER;
+      ALTER TABLE turns ADD COLUMN fsrs TEXT;
+      ALTER TABLE turns ADD COLUMN due_ms INTEGER;
+      CREATE INDEX idx_turns_due ON turns (due_ms) WHERE due_ms IS NOT NULL;
+    `,
+  },
 ];
 
 // Load the sqlite-vec extension and assert its ABI with SELECT vec_version() (v0.3 prereqs §5: a

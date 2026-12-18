@@ -7,18 +7,15 @@ import { type DaemonRunHandle, runDaemon } from "@tuitor/daemon";
 import { PROTOCOL_VERSION } from "@tuitor/schemas";
 import { type Conn, call, connectOrSpawn, disconnect } from "../src/client";
 import { runReview } from "../src/index";
-import { reviewActivity, startReviewSession } from "../src/review";
+import { startReviewSession } from "../src/review";
 
-// `tuitor review` end-to-end over the REAL socket with NO agent and NO model (P1-2; doc 6 §8). This is
-// the audit's load-bearing proof that "review runs offline with zero tokens" is no longer false: a real
-// tuitord, two FSRS-due scheduled Items, and the offline-review driver running the live renderer in THIS
-// process over a createTestRenderer-backed Shell — zero tokens, no terminal, no API. The driver sequences
-// the Conductor's four routes (startReview → reviewNext/reviewSubmit → reviewFinish): the first due quiz
-// renders (asserted), the learner attempts it (the attempt routes through reviewSubmit, the Registrar
-// records it), the queue advances to the second quiz (asserted), and reviewFinish composes the exit
-// ticket (asserted) — a full due-queue session end-to-end.
+// `tuitor review` end-to-end over the REAL socket with NO agent and NO model (spec 12 §6.5): a real
+// tuitord, two cards made in a lesson (a multiple-choice answer and a graded free answer), and the review
+// screen running in THIS process on a createTestRenderer-backed Shell. The daemon grades the
+// multiple-choice card; the learner grades the free card after its model answer shows. Zero tokens.
 
 const TRACK = "track:review-it";
+const DAY = 86_400_000;
 
 let daemon: DaemonRunHandle;
 let dir: string;
@@ -35,57 +32,68 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 }, 15_000);
 
-const HINTS = [
-  { level: 1, text: "h1" },
-  { level: 2, text: "h2" },
-  { level: 3, text: "h3" },
-];
-
-// Seed two due, scheduled MCQ Items on distinct Concepts entirely through Dispatch — the same shape the
-// daemon's conductor-dispatch test uses, but for the CLI driver. Scheduled at `atMs`, so they are FSRS-due
-// at any clock >= atMs (newCardState makes a fresh card due immediately).
+// A lesson's first turns through Dispatch, with the agent's moves written out: a right multiple-choice
+// answer and a free answer the tutor grades right. Both are unprompted Checks, so both become cards,
+// due days after `atMs`.
 async function seed(conn: Conn, atMs: number): Promise<void> {
   const S = "review-seed-sess";
   let n = 0;
-  const send = (method: string, params: Record<string, unknown>) =>
-    call(conn, {
+  const send = async (
+    caller: "agent" | "renderer",
+    method: string,
+    params: Record<string, unknown>,
+  ) => {
+    const r = await call(conn, {
       protocolVersion: PROTOCOL_VERSION,
       callId: `seed-${n++}`,
-      caller: "renderer",
+      caller,
       method,
       params,
-      context: { nowMs: atMs, session: S },
+      context: { nowMs: atMs + n, session: S },
     });
-  await send("openTrack", { id: TRACK, topic: "Review", session: S });
-  await send("openSession", { id: S, track: TRACK });
-  await send("openActivity", { id: "a1", session: S, kind: "quiz" });
-  for (const [item, concept, prompt] of [
-    ["i1", "c1", "Q1: does it move?"],
-    ["i2", "c2", "Q2: does it copy?"],
-  ]) {
-    await send("upsertConcept", {
-      id: concept,
-      label: concept,
-      track: TRACK,
-      prereqs: [],
-      session: S,
-    });
-    await send("propose", {
-      proposal: {
-        id: item,
-        graderType: "deterministic",
-        prompt,
-        body: { format: "mcq", options: ["no", "yes"], answerIndex: 1 },
-        hints: HINTS,
-        artifactRef: { artifact: "prefab", name: "quiz", props: {} },
-        conceptLinks: [concept],
-        activityId: "a1",
-      },
-      session: S,
-    });
-    await send("ratify", { item, verdict: "kept" });
-    await send("schedule", { item });
-  }
+    if (r.result.outcome !== "ok") throw new Error(`${method}: ${JSON.stringify(r.result)}`);
+    return r;
+  };
+  await send("renderer", "learnTrack", {
+    track: TRACK,
+    topic: "Review",
+    session: S,
+    posture: "teach",
+  });
+  const q = (concept: string, extra: Record<string, unknown>) => ({
+    concept,
+    targetLevel: 1,
+    form: "recall",
+    kind: "free",
+    modelAnswer: "the target stays inside lo..hi",
+    ...extra,
+  });
+  await send("agent", "tutorTurn", {
+    turn: 1,
+    plan: [
+      { id: "halving", label: "rule out half" },
+      { id: "invariant", label: "target stays in range" },
+      { id: "bounds", label: "lo and hi updates" },
+      { id: "complexity", label: "why log n" },
+    ],
+    question: q("halving", {
+      kind: "mcq",
+      text: "Q1: what does one comparison rule out?",
+      options: ["half the range", "one item", "nothing"],
+      answerIndex: 0,
+    }),
+  });
+  await send("renderer", "answer", { kind: "text", text: "A" });
+  await send("agent", "tutorTurn", {
+    turn: 2,
+    question: q("invariant", { text: "Q2: what stays true?" }),
+  });
+  await send("renderer", "answer", { kind: "text", text: "the target is in lo..hi" });
+  await send("agent", "tutorTurn", {
+    turn: 3,
+    grade: { verdict: "correct" },
+    question: q("bounds", { text: "Q3: how does lo move?" }),
+  });
 }
 
 async function waitForFrame(
@@ -102,95 +110,58 @@ async function waitForFrame(
   throw new Error(`frame never showed "${needle}"`);
 }
 
-// Find the live quiz renderable for an item id on the Shell's transcript and drive its key handler
-// directly (the offline-review driver mounts it through the same registry/Shell path the lesson loop uses).
-function quizFor(renderer: { root: { getChildren(): unknown[] } }, item: string) {
-  const root = renderer.root as {
-    getChildren(): {
-      id: string;
-      getChildren(): { id: string; getChildren(): { id: string }[] }[];
-    }[];
-  };
-  const widget = root
-    .getChildren()[0]
-    ?.getChildren()
-    .find((c) => c.id === "transcript")
-    ?.getChildren()
-    .find((c) => c.id === `quiz-${item}`) as
-    | { focus: () => void; onKeyDown?: (k: unknown) => void }
-    | undefined;
-  return widget;
-}
-
-test("tuitor review drives a due-queue end-to-end: two due quizzes render, both grade through reviewSubmit, the exit ticket composes", async () => {
+test("tuitor review runs the due cards: the app grades a multiple-choice card, the learner a free one", async () => {
   const conn = await connectOrSpawn(env);
   const atMs = 1_000_000;
   await seed(conn, atMs);
-
-  // A monotonic injected clock that starts AFTER the seed so both scheduled Items are due.
-  let t = atMs + 1000;
+  let t = atMs + 30 * DAY;
   const clock = () => (t += 1000);
-
   const setup = await createTestRenderer({ width: 70, height: 22 });
   const review = await startReviewSession(conn, TRACK, {
     clock,
     sessionId: () => "review:it",
     makeRenderer: async () => setup.renderer,
     mode: "alternate-screen",
-    // No real terminal in a test → no recording (the recorder/tee is exercised by recording.test.ts and
-    // live-recording.test.ts; here we isolate the review loop).
     record: false,
   });
-
   try {
     expect(review.queued).toBe(2);
-
-    // The Conductor armed the interleaved queue; the driver mounted the first due quiz. Either Q1 or Q2
-    // may lead (interleaving orders by Concept), so resolve which item is showing from the frame.
-    const f1 = await waitForFrame(setup, "Q");
-    const firstItem = f1.includes("Q1") ? "i1" : "i2";
-    expect(f1).toContain(f1.includes("Q1") ? "Q1: does it move?" : "Q2: does it copy?");
-
-    // Attempt the first quiz: arrow-down to the correct "yes" (index 1), Enter submits. The submit routes
-    // through the review client → reviewSubmit (the Conductor grades it and advances the queue).
-    const q1 = quizFor(setup.renderer, firstItem);
-    if (!q1) throw new Error("first quiz renderable not found");
-    q1.focus();
-    q1.onKeyDown?.({ name: "down", ctrl: false, meta: false });
-    q1.onKeyDown?.({ name: "return", ctrl: false, meta: false });
-
-    // The queue advances to the SECOND quiz (a fresh frame for the other item) — proof the attempt graded
-    // through reviewSubmit and the driver re-polled reviewNext.
-    const secondItem = firstItem === "i1" ? "i2" : "i1";
-    const secondPrompt = secondItem === "i1" ? "Q1: does it move?" : "Q2: does it copy?";
-    const f2 = await waitForFrame(setup, secondPrompt);
-    expect(f2).toContain(secondPrompt);
-
-    const q2 = quizFor(setup.renderer, secondItem);
-    if (!q2) throw new Error("second quiz renderable not found");
-    q2.focus();
-    q2.onKeyDown?.({ name: "down", ctrl: false, meta: false });
-    q2.onKeyDown?.({ name: "return", ctrl: false, meta: false });
-
-    // The queue drains → reviewFinish composes the exit ticket. Both Items were answered correctly, so
-    // the ticket is the reviewed-well bookend over both.
-    const ticket = await review.done;
-    expect(ticket.source).toBe("reviewed_well");
-    expect(ticket.items.sort()).toEqual(["i1", "i2"]);
+    const f1 = await waitForFrame(setup, "Q1: what does one comparison rule out?");
+    expect(f1).toContain("A) half the range");
+    expect(f1).toContain("Review · rule out half");
+    expect(f1).toContain("due 2");
+    // Typed in the composer, like the learner: the answer goes through the screen's own submit.
+    setup.mockInput.typeText("A");
+    setup.mockInput.pressEnter();
+    const f2 = await waitForFrame(setup, "Q2: what stays true?");
+    expect(f2).toContain("due 1");
+    await review.review.submit("lo and hi keep it between them");
+    const shown = await waitForFrame(setup, "Were you right?");
+    expect(shown).toContain("the target stays inside lo..hi");
+    await review.review.submit("maybe");
+    await waitForFrame(setup, "Type y (right)");
+    await review.review.submit("y");
+    expect(await review.done).toEqual({ reviewed: 2, right: 2 });
+    // Both cards were rescheduled: nothing is due at the same time any more.
+    const again = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "after",
+      caller: "renderer",
+      method: "dueCards",
+      params: {},
+      context: { nowMs: t },
+    });
+    expect(again.result).toMatchObject({ outcome: "ok", value: [] });
   } finally {
     review.stop();
     disconnect(conn);
   }
 }, 30_000);
 
-test("reviewActivity names a stable session-scoped activity", () => {
-  expect(reviewActivity("review:1")).toBe("review:1:review");
-});
-
 // The empty-queue pre-flight (live dogfood): `tuitor review` with nothing due used to boot the FULL
 // alternate-screen renderer, tear it down, and only then print "…your review queue is empty (empty)."
 // — a jarring flash plus a doubled "(empty)" (the ticket's source printed verbatim). Now runReview
-// pre-flights dueReviews over the socket BEFORE any renderer exists: the injected makeRenderer here is
+// pre-flights dueCards over the socket BEFORE any renderer exists: the injected makeRenderer here is
 // POISONED, so this test proves the empty path never touches the terminal, and the printed line is the
 // single clean sentence.
 test("tuitor review with an empty queue prints one clean line and never boots the renderer", async () => {

@@ -6,7 +6,7 @@ import { theme } from "../theme";
 // Pinned, display-only — it reports the Registrar's numbers, it never calls Dispatch. Each
 // Concept shows mastery as a coarse bar; an undefined mastery is "unexplored", never zero
 // (CONTEXT: a Concept with no evidence shows as unexplored, never as failing). Review debt
-// is the count of due Items.
+// is the count of due cards; a bar with none given (the lesson) shows no due cell.
 
 export type MasteryEntry = { concept: string; mastery: number | undefined };
 // The session token/cost meter (v0.2; prerequisites "cost meter", doc 1 §9: a visible per-session
@@ -17,7 +17,7 @@ export type UsageMeter = { totalTokens: number; costUsd?: number };
 // `keys` is a short line of key hints, shown first.
 export type StatusBarProps = {
   mastery: MasteryEntry[];
-  reviewDebt: number;
+  reviewDebt?: number;
   usage?: UsageMeter;
   keys?: string;
 };
@@ -43,7 +43,7 @@ export const statusBarPrefab: PrefabDef<StatusBarProps> = {
     propsSchema: {
       type: "object",
       properties: { reviewDebt: { type: "number" } },
-      required: ["mastery", "reviewDebt"],
+      required: ["mastery"],
     },
     events: [],
   }),
@@ -61,7 +61,9 @@ export const statusBarPrefab: PrefabDef<StatusBarProps> = {
       if (i > 0) chunks.push(fg(theme.muted)("  "));
       chunks.push(fg(theme.text)(`${e.concept} `), bar(e.mastery));
     });
-    chunks.push(fg(theme.muted)("   │ due "), fg(theme.title)(String(props.reviewDebt)));
+    if (props.reviewDebt !== undefined) {
+      chunks.push(fg(theme.muted)("   │ due "), fg(theme.title)(String(props.reviewDebt)));
+    }
     // The session cost meter, appended after review debt (doc 1 §9: a visible per-session meter). The
     // dollar figure shows only when an adapter reported a cost; otherwise tokens alone (honest, never
     // a fabricated $0). Absent entirely for a session that spends nothing (review).

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { type CanvasOp, type DispatchResponse, TrackState } from "@tuitor/schemas";
+import {
+  type CanvasOp,
+  type DispatchResponse,
+  type DueCard,
+  SkillMap,
+  TrackState,
+} from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
 import { req } from "./helpers";
 
@@ -26,16 +32,28 @@ function free(concept: string, targetLevel = 1, text = `q on ${concept}`) {
   };
 }
 
-function setup() {
+function setup(targetLevel?: number) {
   const d = new Dispatch(openDb(":memory:"));
   let t = 1_000;
-  const call = (method: string, params: unknown, caller: "agent" | "renderer" = "agent") => {
-    t += 10;
+  // `at` moves the clock forward to a later time (a review days after the lesson).
+  const call = (
+    method: string,
+    params: unknown,
+    caller: "agent" | "renderer" = "agent",
+    at?: number,
+  ) => {
+    t = Math.max(t + 10, at ?? 0);
     return d.handle(req(method, params, t, `c${t}`, S, caller));
   };
   call(
     "learnTrack",
-    { track: "track:bs", topic: "Binary search", session: S, posture: "teach" },
+    {
+      track: "track:bs",
+      topic: "Binary search",
+      session: S,
+      posture: "teach",
+      ...(targetLevel ? { targetLevel } : {}),
+    },
     "renderer",
   );
   const digests: string[][] = [];
@@ -241,5 +259,156 @@ describe("the Socratic loop through Dispatch", () => {
     expect(okValue(call("answer", { kind: "text", text: "what is a monad?" }))).toEqual({
       recorded: false,
     });
+  });
+});
+
+function mcq(concept: string, targetLevel = 1) {
+  return {
+    ...free(concept, targetLevel),
+    kind: "mcq" as const,
+    options: ["a", "b", "c"],
+    answerIndex: 0,
+  };
+}
+
+const DAY = 86_400_000;
+
+describe("memory: cards, re-tests, review and the final test (spec 12 §6.5)", () => {
+  // A placement of right multiple-choice answers at level 2, one per concept: each concept is 2?.
+  function placed(targetLevel?: number) {
+    const s = setup(targetLevel);
+    PLAN.forEach((p, i) => {
+      const plan = i === 0 ? { plan: PLAN } : {};
+      okValue(s.call("tutorTurn", { turn: i + 1, ...plan, question: mcq(p.id, 2) }));
+      okValue(s.call("answer", { kind: "text", text: "A" }, "renderer"));
+    });
+    return s;
+  }
+
+  test("an unprompted check becomes a card; a review answer reschedules it, a review miss lowers the level", () => {
+    const { call, state } = placed();
+    okValue(call("tutorTurn", { turn: 5, question: mcq("halving", 2) }));
+    okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    expect(state().concepts[0]).toEqual({ id: "halving", label: "rule out half", level: 2 });
+    // A right answer schedules its card days ahead: nothing is due on the day of the lesson.
+    expect(okValue(call("dueCards", {}, "renderer"))).toEqual([]);
+    const later = 30 * DAY;
+    const due = okValue(call("dueCards", {}, "renderer", later)) as DueCard[];
+    expect(due.map((c) => [c.card, c.question.concept])).toEqual([
+      [1, "halving"],
+      [2, "invariant"],
+      [3, "bounds"],
+      [4, "complexity"],
+      [5, "halving"],
+    ]);
+    expect(due[0]).toMatchObject({
+      track: "track:bs",
+      topic: "Binary search",
+      label: "rule out half",
+    });
+    expect(
+      refusal(call("reviewCard", { track: "track:bs", card: 1, text: "maybe" }, "renderer")),
+    ).toContain("pick one of the options");
+    const missed = okValue(
+      call("reviewCard", { track: "track:bs", card: 1, text: "B" }, "renderer"),
+    ) as { verdict: string; changes: unknown[]; dueMs: number };
+    expect(missed.verdict).toBe("wrong");
+    expect(missed.changes).toEqual([
+      { concept: "halving", label: "rule out half", from: "2", to: "1" },
+    ]);
+    // Missed: the card is due again within the hour.
+    expect(missed.dueMs - later).toBeLessThan(DAY / 24);
+    // The review row is not a lesson question: the tutor still owes the next turn, number 7.
+    const s = state();
+    expect(s).toMatchObject({ owed: true, turns: 6 });
+    expect(s.exchanges.at(-1)).toMatchObject({ phase: "review", retestOf: 1, verdict: "wrong" });
+    expect(
+      refusal(call("reviewCard", { track: "track:bs", card: 6, text: "A" }, "renderer")),
+    ).toContain("not a card");
+  });
+
+  test("the app re-tests a card of another concept after five teach questions, with no tutor turn", () => {
+    const { call, state, ops } = placed();
+    for (let n = 5; n <= 9; n++) {
+      okValue(call("tutorTurn", { turn: n, question: mcq("halving", 2) }));
+      const res = okValue(call("answer", { kind: "text", text: "A" }, "renderer")) as {
+        retest?: number;
+      };
+      expect(res.retest).toBe(n === 9 ? 10 : undefined);
+    }
+    // The card whose concept was checked longest ago: invariant, asked at turn 2.
+    const s = state();
+    expect(s.owed).toBe(false);
+    expect(s.exchanges.at(-1)).toMatchObject({ turn: 10, phase: "teach", retestOf: 2 });
+    expect(ops.at(-1)).toMatchObject({ type: "track", state: { turns: 10 } });
+    // "Just tell me" on a test question is a wrong answer: the re-test misses, the placement level goes.
+    expect(okValue(call("answer", { kind: "tellMe" }, "renderer"))).toMatchObject({
+      recorded: true,
+      verdict: "wrong",
+      changes: [{ concept: "invariant", from: "2?", to: "0" }],
+    });
+    // "Just tell me" lets the tutor explain it now; the other concepts were placed at 2.
+    expect(state()).toMatchObject({
+      owed: true,
+      explainAllowed: ["invariant"],
+    });
+  });
+
+  test("the final test starts when every concept is at the target; passing it ends the course", () => {
+    const { call, state } = placed(2);
+    let n = 5;
+    for (const p of PLAN) {
+      okValue(call("tutorTurn", { turn: n++, question: mcq(p.id, 2) }));
+      okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    }
+    expect(state()).toMatchObject({ phase: "final", final: { asked: 0, length: 5 } });
+    for (const p of PLAN) {
+      okValue(call("tutorTurn", { turn: n++, question: mcq(p.id, 2) }));
+      okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    }
+    expect(state().final).toEqual({ asked: 4, length: 5, left: [] });
+    expect(refusal(call("tutorTurn", { turn: n, question: mcq("bounds", 2) }))).toContain(
+      "connect",
+    );
+    okValue(call("tutorTurn", { turn: n++, question: { ...free("bounds", 2), form: "connect" } }));
+    okValue(
+      call("answer", { kind: "text", text: "the bounds keep the halves honest" }, "renderer"),
+    );
+    expect(state().endsIfCorrect).toBe(true);
+    okValue(call("tutorTurn", { turn: n, grade: { verdict: "correct" } }));
+    expect(state()).toMatchObject({ phase: "done", owed: false, weakest: [] });
+    expect(refusal(call("tutorTurn", { turn: n, question: free("bounds") }))).toContain("complete");
+  });
+
+  test("home and the model screen read the same levels as the lesson", () => {
+    const { call, state } = placed();
+    okValue(call("tutorTurn", { turn: 5, question: mcq("halving", 2) }));
+    okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    okValue(call("tutorTurn", { turn: 6, question: mcq("invariant", 2) }));
+    okValue(call("answer", { kind: "text", text: "B" }, "renderer"));
+    const later = 30 * DAY;
+    const map = SkillMap.parse(okValue(call("skillMap", { track: "track:bs" }, "renderer", later)));
+    const lesson = state().concepts;
+    expect(map.concepts.map(({ id, level, provisional }) => ({ id, level, provisional }))).toEqual(
+      lesson.map(({ id, level, provisional }) => ({ id, level, provisional })),
+    );
+    // halving 2 of 4, the others 0: the placed 2? of bounds and complexity counts once confirmed.
+    expect(map.overall).toBe(2 / 16);
+    // Every unprompted check is a card, a miss too: invariant holds its placement card and the miss.
+    expect(map.concepts.map((c) => c.due)).toEqual([2, 2, 1, 1]);
+    expect(map.concepts[1]?.misconceptions).toEqual([]);
+    const home = okValue(call("subjectOverview", { nowMs: later }, "renderer")) as {
+      ungrouped: unknown[];
+    };
+    expect(home.ungrouped).toEqual([
+      {
+        id: "track:bs",
+        topic: "Binary search",
+        concepts: 4,
+        overall: 2 / 16,
+        complete: false,
+        due: 6,
+      },
+    ]);
   });
 });

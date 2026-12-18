@@ -1,26 +1,46 @@
 import { BoxRenderable, bold, fg, type StyledText, TextRenderable } from "@opentui/core";
-import type { ConceptLevel, Exchange, LevelChange, Reply, TrackState } from "@tuitor/schemas";
+import type {
+  ConceptLevel,
+  Exchange,
+  LevelChange,
+  LoopPhase,
+  Question,
+  Reply,
+  TrackState,
+} from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import type { Shell } from "./shell";
 import { theme } from "./theme";
 
 // The Socratic lesson on screen (spec 12 §6.6): the skill map in the panel on top, and the exchanges as
 // lines in the transcript: the tutor's explanation and question, the learner's reply, the verdict, and
-// a line for each level that changed. Everything comes from the daemon's TrackState: the one pull when
-// the screen opens and the `track` op each tutorTurn or answer pushes. The composer sends the learner's
-// text through the `answer` route. An `ask` sitting has no exchanges: its lines are the learner's
-// questions (echoed here) and the tutor's `text` answers.
+// a line for each level that changed. A question the app asks again from a card (a re-test) says so;
+// an answer from `tuitor review` shows as one line. The start of the final test and the end of the
+// course show once. Everything comes from the daemon's TrackState: the one pull when the screen opens
+// and the `track` op each tutorTurn or answer pushes. The composer sends the learner's text through
+// the `answer` route. An `ask` sitting has no exchanges: its lines are the learner's questions (echoed
+// here) and the tutor's `text` answers.
 
-const OPTION_LETTERS = "ABCDE";
-// The tutor's lines carry this prefix; their text wraps under itself.
-const TUTOR = { text: { chunks: [fg(theme.title)("tutor › ")] } as StyledText, width: 8 };
-const INDENT = { text: { chunks: [fg(theme.text)("")] } as StyledText, width: 8 };
+export const OPTION_LETTERS = "ABCDE";
+// A line prefix: the tutor's lines carry one, and their text wraps under itself.
+export type LinePrefix = { text: StyledText; width: number };
+const TUTOR: LinePrefix = {
+  text: { chunks: [fg(theme.title)("tutor › ")] } as StyledText,
+  width: 8,
+};
+export const INDENT: LinePrefix = {
+  text: { chunks: [fg(theme.text)("")] } as StyledText,
+  width: 8,
+};
 
 export class Lesson {
   private state?: TrackState;
   // The highest turn whose question, reply and verdict are on screen. Each push carries the whole
-  // state, so a line is printed only for a turn past its mark.
+  // state, so a line is printed only for a turn past its mark. A review row moves only the question
+  // mark: a lesson question asked before it may still get its reply.
   private readonly shown = { question: 0, reply: 0, verdict: 0 };
+  // The phase whose opening line is on screen (the final test, or the end of the course).
+  private phaseShown?: LoopPhase;
 
   constructor(
     private readonly shell: Shell,
@@ -36,9 +56,16 @@ export class Lesson {
     for (const c of changes) this.shell.printLine(changeLine(c));
     for (const e of state.exchanges) {
       if (e.turn <= this.shown.question) continue;
+      if (e.phase === "review") {
+        this.printReview(e, state);
+        continue;
+      }
+      if (e.phase !== "final") this.phaseShown = undefined;
+      else if (this.phaseShown !== "final") this.printPhase(state, "final");
       this.printQuestion(e);
       this.printAnswer(e);
     }
+    if (state.phase === "done" && this.phaseShown !== "done") this.printPhase(state, "done");
     const teach = state.posture === "teach";
     if (teach && state.concepts.length > 0) {
       this.shell.setPanel(this.panel(state), state.concepts.length + 2);
@@ -111,18 +138,37 @@ export class Lesson {
     }
   }
 
-  private printQuestion(e: Exchange): void {
-    if (e.explain) this.tutorSays(e.explain);
-    this.shell.printLine(
-      { chunks: [bold(fg(theme.text)(e.question.text))] } as StyledText,
-      e.explain ? INDENT : TUTOR,
-    );
-    (e.question.options ?? []).forEach((option, i) => {
+  private printPhase(state: TrackState, phase: "final" | "done"): void {
+    this.phaseShown = phase;
+    if (phase === "final") {
       this.shell.printLine(
-        { chunks: [fg(theme.text)(`${OPTION_LETTERS[i]}) ${option}`)] } as StyledText,
-        INDENT,
+        muted("final test · one question per concept, then one that joins them · no teaching"),
       );
-    });
+      return;
+    }
+    this.shell.printLine(
+      { chunks: [bold(fg(theme.correct)("Course complete."))] } as StyledText,
+      TUTOR,
+    );
+    this.showProgress();
+    for (const w of state.weakest) {
+      const seen = w.misconceptions.length > 0 ? ` (${w.misconceptions.join("; ")})` : "";
+      this.shell.printLine(muted(`weakest · ${w.label}: ${w.misses} miss(es)${seen}`));
+    }
+    this.shell.printLine(muted("Your cards come back in  tuitor review."));
+  }
+
+  private printReview(e: Exchange, state: TrackState): void {
+    const label = state.concepts.find((c) => c.id === e.question.concept)?.label;
+    const verdict = e.verdict === "correct" ? "✓" : e.verdict === undefined ? "·" : "✗";
+    this.shell.printLine(muted(`review · ${label ?? e.question.concept} ${verdict}`));
+    this.shown.question = e.turn;
+  }
+
+  private printQuestion(e: Exchange): void {
+    if (e.retestOf !== undefined) this.shell.printLine(muted("a question from earlier (re-test)"));
+    if (e.explain) this.tutorSays(e.explain);
+    printQuestion(this.shell, e.question, e.explain ? INDENT : TUTOR);
     this.shown.question = e.turn;
   }
 
@@ -131,6 +177,7 @@ export class Lesson {
   }
 
   private printAnswer(e: Exchange): void {
+    if (e.phase === "review") return;
     if (e.reply && e.turn > this.shown.reply) {
       this.shell.echoLearnerMessage(e.reply.kind === "tellMe" ? "just tell me" : e.reply.text);
       this.shown.reply = e.turn;
@@ -167,6 +214,17 @@ export class Lesson {
   }
 }
 
+// A question as transcript lines: its text after `prefix`, then its options lettered A–E.
+export function printQuestion(shell: Shell, q: Question, prefix: LinePrefix): void {
+  shell.printLine({ chunks: [bold(fg(theme.text)(q.text))] } as StyledText, prefix);
+  (q.options ?? []).forEach((option, i) => {
+    shell.printLine(
+      { chunks: [fg(theme.text)(`${OPTION_LETTERS[i]}) ${option}`)] } as StyledText,
+      INDENT,
+    );
+  });
+}
+
 // How far the loop has moved: turns, then whether the last turn has its reply and its verdict.
 function progressOf(state: TrackState): number {
   const last = state.exchanges.at(-1);
@@ -175,19 +233,31 @@ function progressOf(state: TrackState): number {
 
 // The concept of the open question, if one is open.
 function currentOf(state: TrackState): string | undefined {
-  return state.owed ? undefined : state.exchanges.at(-1)?.question.concept;
+  if (state.owed || state.phase === "done") return undefined;
+  return state.exchanges.findLast((e) => e.phase !== "review")?.question.concept;
 }
 
 function phaseText(state: TrackState): string {
-  if (state.phase === "placement") {
-    return `placement ${state.placement.asked}/${state.placement.length}`;
+  switch (state.phase) {
+    case "placement":
+      return `placement ${state.placement.asked}/${state.placement.length}`;
+    case "final":
+      return `final test ${state.final.asked}/${state.final.length}`;
+    case "done":
+      return "complete";
+    case "teach":
+      return "teach";
+    case "start":
+      return "planning";
   }
-  return state.phase === "teach" ? "teach" : "planning";
 }
 
 function placeholderOf(state: TrackState): string {
   if (state.posture === "answer") return "ask a question…";
-  const open = state.owed ? undefined : state.exchanges.at(-1)?.question;
+  if (state.phase === "done") return "the course is complete · tab, then q to quit";
+  const open = state.owed
+    ? undefined
+    : state.exchanges.findLast((e) => e.phase !== "review")?.question;
   if (!open) return "wait for the next question…";
   if (open.kind === "mcq") {
     const last = OPTION_LETTERS[(open.options?.length ?? 1) - 1];
@@ -196,11 +266,11 @@ function placeholderOf(state: TrackState): string {
   return `type your answer · "just tell me"`;
 }
 
-function labelWidth(concepts: ConceptLevel[]): number {
+export function labelWidth(concepts: ConceptLevel[]): number {
   return Math.min(28, Math.max(...concepts.map((c) => c.label.length)));
 }
 
-function mapRow(c: ConceptLevel, width: number, current: string | undefined): StyledText {
+export function mapRow(c: ConceptLevel, width: number, current?: string): StyledText {
   const label = c.label.length > width ? `${c.label.slice(0, width - 1)}…` : c.label.padEnd(width);
   // A placement level not yet confirmed shows as "3?"; the bar shows it too.
   const shown = c.provisional ?? c.level;
@@ -217,11 +287,11 @@ function mapRow(c: ConceptLevel, width: number, current: string | undefined): St
   } as StyledText;
 }
 
-function muted(text: string): StyledText {
+export function muted(text: string): StyledText {
   return { chunks: [fg(theme.muted)(text)] } as StyledText;
 }
 
-function verdictLine(verdict: Exchange["verdict"], misconception?: string): StyledText {
+export function verdictLine(verdict: Exchange["verdict"], misconception?: string): StyledText {
   const head =
     verdict === "correct"
       ? fg(theme.correct)("✓ right")
@@ -233,7 +303,7 @@ function verdictLine(verdict: Exchange["verdict"], misconception?: string): Styl
   } as StyledText;
 }
 
-function changeLine(c: LevelChange): StyledText {
+export function changeLine(c: LevelChange): StyledText {
   const from = Number.parseInt(c.from, 10);
   const to = Number.parseInt(c.to, 10);
   const arrow = to > from ? "▲" : to < from ? "▼" : "•";

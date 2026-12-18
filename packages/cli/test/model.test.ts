@@ -1,76 +1,80 @@
 import { describe, expect, test } from "bun:test";
 import { Dispatch, openDb } from "@tuitor/daemon";
-import { type DispatchRequest, PROTOCOL_VERSION } from "@tuitor/schemas";
-import { buildConceptGraphView } from "../src/index";
+import { type DispatchRequest, PROTOCOL_VERSION, SkillMap } from "@tuitor/schemas";
+import { trackNamed } from "../src/index";
 
-// `tuitor model` (D-9; v0.4): the open learner model screen reads conceptGraph + listMisconceptions and
-// the CLI re-labels prereq ids for the screen. The view-builder is pure and the screen's data spine, so
-// it is unit-tested here; the daemon-side numbers are tested in the daemon suite, and the full live
-// resume is the integration driver's job (live.test.ts). buildConceptGraphView is the seam the screen
-// and resumeConceptLive's seed both ride.
+// `tuitor model [topic]` (spec 12 §6.4): the argument names a course by its topic as typed, and the
+// screen paints the daemon's skillMap read. The levels themselves are tested in the daemon suite.
 
-// A daemon conceptGraph node (prereqs as Concept IDS) — the shape the route returns.
-const NODES = [
-  {
-    id: "c1",
-    label: "Borrowing",
-    mastery: 0.6,
-    stability: 4.2,
-    dropInDays: 3.4,
-    prereqs: [],
-  },
-  {
-    id: "c2",
-    label: "Lifetimes",
-    mastery: undefined,
-    stability: undefined,
-    dropInDays: undefined,
-    prereqs: ["c1", "ghost"],
-  },
+const TRACKS = [
+  { id: "track:binary-search", topic: "Binary search" },
+  { id: "track:rust-ownership", topic: "teach me Rust ownership" },
 ];
 
-describe("buildConceptGraphView assembles the screen's data from the two daemon reads", () => {
-  test("resolves prereq IDS to LABELS, keeps the daemon's Concept order, threads the numbers through", () => {
-    const view = buildConceptGraphView("track:rust", NODES, [
-      { label: "borrow-after-move", description: "moved is dead" },
-    ]);
-    expect(view.track).toBe("track:rust");
-    expect(view.concepts.map((c) => c.id)).toEqual(["c1", "c2"]); // daemon order preserved
-    expect(view.concepts[0]?.mastery).toBe(0.6);
-    expect(view.concepts[0]?.dropInDays).toBe(3.4);
-    expect(view.concepts[1]?.mastery).toBeUndefined(); // unexplored, never a fake 0
-    // "c1" resolves to its label; an unknown prereq id degrades to the bare id, never vanishing.
-    expect(view.concepts[1]?.prereqs).toEqual(["Borrowing", "ghost"]);
-    expect(view.misconceptions).toEqual([
-      { label: "borrow-after-move", description: "moved is dead" },
-    ]);
+describe("trackNamed: a topic as typed resolves to its Track", () => {
+  test("a Track id, a topic, a request-shaped topic", () => {
+    expect(trackNamed("track:binary-search", TRACKS)).toBe("track:binary-search");
+    expect(trackNamed("binary search", TRACKS)).toBe("track:binary-search");
+    expect(trackNamed("BINARY SEARCH", TRACKS)).toBe("track:binary-search");
+    expect(trackNamed("rust ownership", TRACKS)).toBe("track:rust-ownership");
   });
 
-  test("the conceptGraph route the CLI calls returns the node shape the builder consumes", () => {
-    // The real route over an in-process Dispatch — proves the CLI's reads line up with the daemon's
-    // contract (the screen breaks silently if the field names drift). A Track with one bare Concept.
-    const d = new Dispatch(openDb(":memory:"));
-    const S = "s1";
-    const send = (method: string, params: Record<string, unknown>, id: string) => {
-      const request: DispatchRequest = {
-        protocolVersion: PROTOCOL_VERSION,
-        callId: id,
-        caller: "renderer",
-        method,
-        params,
-        context: { nowMs: 1000, session: S },
-      };
-      return d.handle(request);
-    };
-    send("openTrack", { id: "t", topic: "Rust", session: S }, "0");
-    send("openSession", { id: S, track: "t" }, "1");
-    send("upsertConcept", { id: "c", label: "Borrow", track: "t", prereqs: [], session: S }, "2");
-    const r = send("conceptGraph", { track: "t", nowMs: 1000 }, "3");
-    expect(r.result.outcome).toBe("ok");
-    if (r.result.outcome !== "ok") throw new Error("unreachable");
-    const nodes = (r.result.value as { concepts: typeof NODES }).concepts;
-    const view = buildConceptGraphView("t", nodes, []);
-    expect(view.concepts.map((c) => c.label)).toEqual(["Borrow"]);
-    expect(view.concepts[0]?.mastery).toBeUndefined(); // no attempts → unexplored
+  test("an unknown topic resolves to nothing", () => {
+    expect(trackNamed("quantum chromodynamics", TRACKS)).toBeUndefined();
   });
+});
+
+test("the skillMap route the CLI calls returns the SkillMap shape the screen paints", () => {
+  const d = new Dispatch(openDb(":memory:"));
+  const S = "s1";
+  let n = 0;
+  const send = (caller: "agent" | "renderer", method: string, params: Record<string, unknown>) => {
+    const request: DispatchRequest = {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: `c${n++}`,
+      caller,
+      method,
+      params,
+      context: { nowMs: 1000 + n, session: S },
+    };
+    const r = d.handle(request);
+    if (r.result.outcome !== "ok") throw new Error(`${method}: ${JSON.stringify(r.result)}`);
+    return r.result.value;
+  };
+  send("renderer", "learnTrack", {
+    track: "t",
+    topic: "Binary search",
+    session: S,
+    posture: "teach",
+  });
+  send("agent", "tutorTurn", {
+    turn: 1,
+    plan: [
+      { id: "halving", label: "rule out half" },
+      { id: "invariant", label: "target stays in range" },
+      { id: "bounds", label: "lo and hi updates" },
+      { id: "complexity", label: "why log n" },
+    ],
+    question: {
+      concept: "halving",
+      targetLevel: 1,
+      form: "recall",
+      kind: "mcq",
+      text: "What does one comparison rule out?",
+      options: ["half the range", "one item", "nothing"],
+      answerIndex: 0,
+      modelAnswer: "half the range",
+    },
+  });
+  send("renderer", "answer", { kind: "text", text: "A" });
+  const map = SkillMap.parse(send("renderer", "skillMap", { track: "t" }));
+  expect(map.topic).toBe("Binary search");
+  expect(map.concepts.map((c) => c.label)).toEqual([
+    "rule out half",
+    "target stays in range",
+    "lo and hi updates",
+    "why log n",
+  ]);
+  expect(map.concepts[0]).toMatchObject({ id: "halving", level: 0, provisional: 1, due: 0 });
+  expect(map.overall).toBe(0);
 });

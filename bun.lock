@@ -64,6 +64,7 @@
         "@opentui/core": "0.4.1",
         "@tuitor/daemon": "workspace:*",
         "@tuitor/schemas": "workspace:*",
+        "zod": "4.4.3",
       },
     },
     "packages/schemas": {

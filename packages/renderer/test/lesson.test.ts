@@ -54,10 +54,13 @@ function state(exchanges: Exchange[], over: Partial<TrackState> = {}): TrackStat
     targetLevel: 4,
     phase: exchanges.length === 0 ? "start" : "placement",
     placement: { asked: exchanges.length, length: 4 },
+    final: { asked: 0, length: 5, left: [] },
     concepts: exchanges.length === 0 ? [] : CONCEPTS,
     explainAllowed: [],
     turns: exchanges.length,
     owed: last === undefined || last.reply !== undefined,
+    endsIfCorrect: false,
+    weakest: [],
     exchanges,
     ...over,
   };

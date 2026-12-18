@@ -13,6 +13,7 @@ import {
   type DispatchRequest,
   DispatchRequest as DispatchRequestSchema,
   type DispatchResponse,
+  type DueCard,
   Event,
   GRADER_FORMATS,
   GraderType,
@@ -38,6 +39,7 @@ import {
   type Refusal,
   RequestCellsParams,
   RestrictionCause,
+  ReviewCardParams,
   type Rung,
   RunRequest,
   type RunResult,
@@ -550,6 +552,9 @@ function slugSubject(label: string): string {
   return `subject:${slug || "untitled"}`;
 }
 
+// How many due cards one `tuitor review` sitting takes at most.
+const REVIEW_SIZE = 20;
+
 const ROUTES = {
   openTrack: route({
     params: z.object({ id: z.string(), topic: z.string(), session: z.string() }),
@@ -899,6 +904,23 @@ const ROUTES = {
       return ok({ ...recorded.value, state: state.value });
     },
   }),
+  // dueCards: the cards due now across every Track (`tuitor review`). The questions are text-bearing
+  // learner memory, so loading them propagates restriction (ADR-0020).
+  dueCards: route({
+    params: z.object({}),
+    handle: ({ reg }) => ok(reg.dueCards(REVIEW_SIZE)),
+    restriction: { records: (value) => (value as DueCard[]).map((c) => c.provenance) },
+  }),
+  // reviewCard: the learner's answer to one due card, graded and recorded as a review row of the
+  // card's Track; the card is rescheduled. Offline: no tutor is involved.
+  reviewCard: route({
+    params: ReviewCardParams,
+    callers: ["renderer"],
+    handle: ({ reg }, p, session) => {
+      if (!session) return refuseResult("reviewCard", "a review answer must name its session");
+      return reg.reviewCard(session, p);
+    },
+  }),
   // startAgent spawns and tracks the per-session agent child (ADR-0017, design §2). One agent per
   // session: a second call for a live session is an idempotent no-op. A session-less request has
   // nothing to attach an agent to; a session never opened in the Registrar is refused too (F-STARTAGENT)
@@ -1142,7 +1164,7 @@ const ROUTES = {
   // (first ratified entry not done), and done/total — exactly the OverviewMap's plan + youAreHere. Track
   // resolves like the other curriculum routes (a wrong-guess handle falls back to the session's Track),
   // so it never wedges. The Concept LABELS are text-bearing learner memory, so loading them propagates
-  // restriction by Concept id (ADR-0027), like the conceptGraph/recentStruggles reads.
+  // restriction by Concept id (ADR-0027), like the recentStruggles read.
   syllabusState: route({
     params: SyllabusStateParams,
     handle: ({ reg }, p, session) => {
@@ -1269,34 +1291,11 @@ const ROUTES = {
     params: z.object({}),
     handle: ({ reg }) => ok({ track: reg.mostRecentTrack() ?? null }),
   }),
-  // The open learner-model screen (D-9; v0.4): every Concept in a Track with mastery + decay numbers +
-  // prereq ids, painted by `tuitor model`. The request carries no session, so the read itself has no
-  // restriction seam. But the screen is NOT purely display-only: selecting a Concept seeds a session
-  // focused on it, which loads that Concept's LABEL into the session — so the SELECT path
-  // (resumeConceptLive) resolves the chosen Concept's provenance (conceptProvenance below) and
-  // restricts the session if it is untrusted-origin (ADR-0027). `track` is explicit; numbers pinned to
-  // nowMs (the injected clock).
-  conceptGraph: route({
-    params: z.object({
-      track: z.string(),
-      nowMs: z.number().int().nonnegative().optional(),
-    }),
-    handle: ({ reg }, p) => ok({ concepts: reg.conceptGraph(p.track, p.nowMs) }),
-  }),
-  // The provenance of one Concept by id — what the model-screen SELECT path reads before seeding a
-  // session focused on that Concept: an untrusted-origin Concept (minted in an ingested session)
-  // restricts the focused session (ADR-0027 memory-out). Ids + a flag only; null when the Concept is
-  // unknown.
-  conceptProvenance: route({
-    params: z.object({ concept: z.string() }),
-    handle: ({ reg }, p) => ok(reg.provenanceOfConcept(p.concept) ?? null),
-  }),
-  // The Track's misconception vocabulary for the model screen (plans/11 §5) — label + description, the
-  // tags the tutor named. DISPLAY-ONLY, same posture as conceptGraph: descriptions are text, but the
-  // screen never loads them into a session, so no restriction seam (mirror subjectOverview).
-  listMisconceptions: route({
+  // A Track's skill map (`tuitor model`): its plan with levels, due cards and misconceptions. A DISPLAY
+  // read with no session, same posture as subjectOverview: no restriction seam.
+  skillMap: route({
     params: z.object({ track: z.string() }),
-    handle: ({ reg }, p) => ok({ misconceptions: reg.listMisconceptions(p.track) }),
+    handle: ({ reg }, p) => ok(reg.skillMap(p.track)),
   }),
   // The Anki export bridge read (v0.4 ecosystem bridge — "ride it, don't build it"): every SCHEDULED,
   // FSRS-backed Item plus the Concept-id -> label map the CLI turns into Anki tags. `track` scopes to
@@ -1304,7 +1303,7 @@ const ROUTES = {
   // asked for — there is ZERO network egress anywhere on this path (local-first invariant: learner
   // data leaves the machine only as the LLM API call; an export is not that). All front/back/tag
   // derivation and the skip-and-count of code_task/explain_back live in export.ts (presentation),
-  // never in the daemon. DISPLAY/EXPORT read, same posture as subjectOverview/conceptGraph: it
+  // never in the daemon. DISPLAY/EXPORT read, same posture as subjectOverview/skillMap: it
   // returns text (prompts, bodies, labels) but is NEVER loaded into an agent session (no session in
   // the request), so — like those reads — NO restriction seam (if it ever fed a session, add a
   // `restriction.consumed` over the Item + Concept ids).

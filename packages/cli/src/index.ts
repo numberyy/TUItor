@@ -1,14 +1,7 @@
 #!/usr/bin/env bun
 import { writeFileSync } from "node:fs";
 import { createCliRenderer } from "@opentui/core";
-import {
-  type ConceptGraphView,
-  type ConceptView,
-  type DashOverview,
-  type DashTrack,
-  runConceptMap,
-  runDashboard,
-} from "@tuitor/renderer";
+import { type DashOverview, type DashTrack, runConceptMap, runDashboard } from "@tuitor/renderer";
 import {
   type DispatchResponse,
   ExportItems,
@@ -20,6 +13,7 @@ import {
   PROTOCOL_VERSION,
   type RetentionTrend,
   RetentionTrend as RetentionTrendSchema,
+  SkillMap,
 } from "@tuitor/schemas";
 import { runLogin, runLoginFromCodex, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
 import { runBless } from "./bless";
@@ -32,6 +26,7 @@ import {
   describeResume,
   type FlowDeps,
   learn,
+  nearDuplicateTrack,
   resume,
   settleAsk,
   slugTrack,
@@ -287,46 +282,8 @@ async function resumeTrackLive(
   await runLiveSession(conn, plan.session, undefined, env, { mode: screenModeFromEnv(env) });
 }
 
-// Re-enter a Track from the open learner-model screen's enter-action (D-9): the same warm/cold resume
-// as resumeTrackLive. The Socratic loop has no way to steer to one Concept yet, so the picked Concept
-// only decides the restriction below and the opening notice.
-async function resumeConceptLive(
-  conn: Conn,
-  env: Record<string, string | undefined>,
-  track: string,
-  conceptId: string,
-  conceptLabel: string,
-): Promise<void> {
-  const deps = liveDeps();
-  const newSession = deps.sessionId();
-  const caller = socketCaller(conn, newSession);
-  const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
-  // ADR-0027: showing the chosen Concept's LABEL in this session loads text-bearing learner memory.
-  // If the Concept is untrusted-origin (e.g. minted from an ingested PDF), RESTRICT this session so it
-  // runs no unreviewed T3 code — the same memory-out propagation an untrusted Item load triggers.
-  // Resolve the Concept's provenance by id (the screen passes the id for exactly this).
-  const prov = await caller.send("conceptProvenance", { concept: conceptId }, deps.clock());
-  if (
-    prov.result.outcome === "ok" &&
-    (prov.result.value as { tainted?: boolean } | null)?.tainted === true
-  ) {
-    await caller.send(
-      "restrictSession",
-      {
-        session: plan.session,
-        cause: { origin: "memory_out", detail: `focused concept ${conceptId}` },
-      },
-      deps.clock(),
-    );
-  }
-  process.stdout.write(`${describeResume(plan)}\n`);
-  await runLiveSession(conn, plan.session, undefined, env, { mode: screenModeFromEnv(env) }, [
-    `The tutor cannot focus on "${conceptLabel}" yet: it goes on with the lesson's plan.`,
-  ]);
-}
-
-// Bare `tuitor`: the home dashboard (v0.4; ADR-0022). Paint the learner's Subjects → Tracks (mastery
-// + due), let them pick one, and re-enter it. With nothing learned yet, print the one-liner to start
+// Bare `tuitor`: the home dashboard (v0.4; ADR-0022). Paint the learner's Subjects → Tracks (overall
+// level + due cards), let them pick one, and re-enter it. With nothing learned yet, print the one-liner to start
 // rather than an empty screen. The dashboard renderer is fully destroyed before the live Session opens
 // its own — one renderer owns the terminal at a time.
 export async function runHome(
@@ -370,30 +327,6 @@ export async function runHome(
   }
 }
 
-// The daemon's conceptGraph node shape (prereqs as Concept IDS), passed straight through. Kept local so
-// the CLI does not import the daemon — it only re-labels the ids for the screen.
-type ConceptNode = Omit<ConceptView, "prereqs"> & { id: string; prereqs: string[] };
-
-// Assemble the renderer's ConceptGraphView from the two daemon reads: resolve each Concept's prereq IDS
-// to its LABELS (the screen paints labels, never ids), keeping the daemon's Concept order. An unknown
-// prereq id (a Concept not in this Track) degrades to the bare id rather than vanishing.
-export function buildConceptGraphView(
-  track: string,
-  nodes: ConceptNode[],
-  misconceptions: { label: string; description: string }[],
-): ConceptGraphView {
-  const labelOf = new Map(nodes.map((n) => [n.id, n.label]));
-  const concepts: ConceptView[] = nodes.map((n) => ({
-    id: n.id,
-    label: n.label,
-    mastery: n.mastery,
-    stability: n.stability,
-    dropInDays: n.dropInDays,
-    prereqs: n.prereqs.map((p) => labelOf.get(p) ?? p),
-  }));
-  return { track, concepts, misconceptions };
-}
-
 // The newest-CREATED Track, resolved daemon-side (global created_ms order) — what `tuitor model` /
 // `tuitor resume` re-enter with no track arg. Resolving in the daemon (not by picking the first
 // Subject's first Track from the overview) means a newer Track under an OLDER Subject is not hidden.
@@ -411,125 +344,89 @@ async function fetchMostRecentTrack(conn: Conn): Promise<string | undefined> {
   return (res.result.value as { track: string | null }).track ?? undefined;
 }
 
-// Every Track with at least one mapped Concept, from the same subjectOverview read the home dashboard
-// paints — flattened across Subjects + ungrouped, keeping the daemon's newest-first Track order within
-// each bucket. Used by the no-arg `tuitor model` empty state: when the newest Track has no Concepts yet
-// (live dogfood: a freshly-abandoned prompt-Track), the learner is pointed at the Tracks that DO hold
-// their map instead of a dead end. A non-ok read degrades to an empty list — the caller then prints the
-// plain empty one-liner, never a crash (the read is display-only, nothing to lose).
-async function fetchMappedTracks(conn: Conn): Promise<DashTrack[]> {
+// Every Track on the home dashboard, flattened across Subjects + ungrouped, newest first within each.
+async function fetchTracks(conn: Conn): Promise<DashTrack[]> {
   const now = Date.now();
   const res = await call(conn, {
     protocolVersion: PROTOCOL_VERSION,
-    callId: "mapped-tracks",
+    callId: "tracks",
     caller: "renderer",
     method: "subjectOverview",
     params: { nowMs: now },
     context: { nowMs: now },
   });
   if (res.result.outcome !== "ok") {
-    // Degrade to the plain empty-state, but never SILENTLY (the empty one-liner would otherwise claim
-    // "nothing mapped" when the read merely failed — an affirmatively-wrong message). The learner sees
-    // why the track list is missing; the screen still opens.
-    const why =
-      res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message;
-    process.stderr.write(`tuitor: could not read the track overview (${why})\n`);
-    return [];
+    throw new Error(`could not read the track overview (${reasonOf(res.result)})`);
   }
   const overview = res.result.value as DashOverview;
-  return [...overview.subjects.flatMap((s) => s.tracks), ...overview.ungrouped].filter(
-    (t) => t.concepts > 0,
-  );
+  return [...overview.subjects.flatMap((s) => s.tracks), ...overview.ungrouped];
 }
 
-// `tuitor model [track]`: the open learner model screen (D-9; v0.4). Paint every Concept in a Track with
-// its mastery bar, decay numbers, prereqs, and the Track's misconception tags; the learner arrows to a
-// Concept and presses enter to start a session FOCUSED on it (resumeConceptLive seeds the tutor). With no
-// track arg it targets the most-recent Track. An empty graph prints a one-liner rather than a blank
-// screen — and the NO-ARG case additionally names the Tracks that do have mapped Concepts, so a bare
-// `tuitor model` never dead-ends on an accidentally-empty newest Track while older Tracks hold the
-// learner's real map. The screen renderer is fully destroyed before the live Session opens its own.
+// The Track a `tuitor model` argument names: a Track id, or a topic as typed ("binary search") — the
+// same match `tuitor learn` uses to steer into an existing Track.
+export function trackNamed(
+  arg: string,
+  tracks: { id: string; topic: string }[],
+): string | undefined {
+  return (
+    tracks.find((t) => t.id === arg || t.id === slugTrack(arg)) ?? nearDuplicateTrack(arg, tracks)
+  )?.id;
+}
+
+// `tuitor model [topic]`: a course's skill map (spec 12 §6.4) — levels 0–5, due cards, misconceptions.
+// The argument is a topic or a Track id; with none, the most recent Track. A course with no plan yet
+// prints one line and boots no screen. Enter continues the course (the screen renderer is fully
+// destroyed before the live Session opens its own).
 export async function runModel(
-  trackArg: string | undefined,
+  arg: string | undefined,
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
-    let track = trackArg;
+    const tracks = await fetchTracks(conn);
+    const track = arg === undefined ? await fetchMostRecentTrack(conn) : trackNamed(arg, tracks);
     if (track === undefined) {
-      track = await fetchMostRecentTrack(conn);
-      if (track === undefined) {
-        process.stdout.write('Nothing mapped yet — run  tuitor learn "<topic>"  to start.\n');
-        return;
-      }
-    }
-    const now = Date.now();
-    const [graphRes, misRes] = await Promise.all([
-      call(conn, {
-        protocolVersion: PROTOCOL_VERSION,
-        callId: "model-graph",
-        caller: "renderer",
-        method: "conceptGraph",
-        params: { track, nowMs: now },
-        context: { nowMs: now },
-      }),
-      call(conn, {
-        protocolVersion: PROTOCOL_VERSION,
-        callId: "model-mis",
-        caller: "renderer",
-        method: "listMisconceptions",
-        params: { track },
-        context: { nowMs: now },
-      }),
-    ]);
-    if (graphRes.result.outcome !== "ok") {
-      process.stderr.write(`model unavailable: ${reasonOf(graphRes.result)}\n`);
+      const known = tracks.map((t) => `  ${titleTrack(t.topic)}`).join("\n");
+      process.stdout.write(
+        arg === undefined || tracks.length === 0
+          ? 'Nothing mapped yet — run  tuitor learn "<topic>"  to start.\n'
+          : `No course matches "${arg}". Your courses:\n${known}\n`,
+      );
       return;
     }
-    const nodes = (graphRes.result.value as { concepts: ConceptNode[] }).concepts;
-    if (nodes.length === 0) {
-      // No-arg empty state (live dogfood): the newest Track is often a freshly-abandoned prompt-Track
-      // with zero Concepts while OLDER Tracks hold the learner's real map (78 Concepts elsewhere, and
-      // the command dead-ended on "Nothing mapped"). When the learner did NOT name a Track, name the
-      // Tracks that DO have mapped Concepts so the next move is a copy-paste, not a guess. An EXPLICIT
-      // empty track keeps the plain one-liner — the learner asked about that Track specifically.
-      if (trackArg === undefined) {
-        const mapped = await fetchMappedTracks(conn);
-        if (mapped.length > 0) {
-          const lines = mapped.map(
-            (t) => `  ${t.id}  ${titleTrack(t.topic)} (${t.concepts} concept(s))`,
-          );
-          process.stdout.write(
-            `Nothing mapped in ${track} (your most recent track) yet. Tracks with mapped concepts:\n` +
-              `${lines.join("\n")}\n` +
-              `Run  tuitor model <track>  to open one.\n`,
-          );
-          return;
-        }
-      }
-      process.stdout.write(`Nothing mapped in ${track} yet — keep going to build it up.\n`);
+    const res = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "model",
+      caller: "renderer",
+      method: "skillMap",
+      params: { track },
+      context: { nowMs: Date.now() },
+    });
+    if (res.result.outcome !== "ok") {
+      process.stderr.write(`model unavailable: ${reasonOf(res.result)}\n`);
       return;
     }
-    const misconceptions =
-      misRes.result.outcome === "ok"
-        ? (misRes.result.value as { misconceptions: { label: string; description: string }[] })
-            .misconceptions
-        : [];
-    const view = buildConceptGraphView(track, nodes, misconceptions);
-    // The screen renderer is fully destroyed (even if the picker throws) before the live Session opens
-    // its own — one renderer owns the terminal at a time.
+    const map = SkillMap.parse(res.result.value);
+    if (map.overall === undefined) {
+      // With no argument, name the courses that do have a map, so the next move is a copy-paste.
+      const mapped = arg === undefined ? tracks.filter((t) => t.overall !== undefined) : [];
+      process.stdout.write(
+        mapped.length > 0
+          ? `Nothing mapped in ${titleTrack(map.topic)} (your most recent course) yet. Courses with a skill map:\n` +
+              `${mapped.map((t) => `  ${titleTrack(t.topic)}`).join("\n")}\n` +
+              `Run  tuitor model "<topic>"  to open one.\n`
+          : `Nothing mapped in ${titleTrack(map.topic)} yet — continue the course to build it up.\n`,
+      );
+      return;
+    }
     const renderer = await createCliRenderer({ exitOnCtrlC: false });
-    let concept: string | undefined;
+    let resume = false;
     try {
-      concept = await runConceptMap(renderer, view);
+      resume = await runConceptMap(renderer, map);
     } finally {
       renderer.destroy();
     }
-    if (concept !== undefined) {
-      // `concept` is the Concept id; map it to its label for the seed (the view already has both).
-      const label = view.concepts.find((c) => c.id === concept)?.label ?? concept;
-      await resumeConceptLive(conn, env, track, concept, label);
-    }
+    if (resume) await resumeTrackLive(conn, env, track);
   } catch (e) {
     process.stderr.write(`couldn't open model: ${(e as Error).message}\n`);
   } finally {
@@ -558,19 +455,10 @@ export async function runResume(
   }
 }
 
-// `tuitor review`: the offline-review session (P1-2; doc 6 §8). Drive the FSRS-due queue end-to-end
-// over the live renderer with NO agent and NO model — the README's "review runs offline with zero
-// tokens" promise made real. The Conductor (in tuitord) owns the queue/interleaving/grading/exit-ticket;
-// this opens a session, arms the queue (startReview), and hands off to the offline-review driver
-// (review.ts), which reuses the Shell + the prefab registry the lesson loop already uses. No tutor
-// pre-flight: review never needs a provider (that is the whole point). A review session's `sessions` row
-// needs a valid Track FK; the Conductor's queue is cross-Track regardless, so we bind the row to the
-// learner's most-recent Track. Nothing learned yet → nothing to review, surfaced as a one-liner; an
-// empty due queue is caught by a cheap sessionless dueReviews pre-flight and surfaced the same way,
-// without ever booting (and visibly flashing) the alternate-screen renderer.
-// The one nothing-due line, shared by the pre-flight and the armed-queue fallback below so the two
-// paths can never drift into different wordings (the old fallback printed the ticket's source verbatim,
-// which for an empty queue is literally "empty" — the doubled "…is empty (empty)." wart).
+// `tuitor review`: the due cards, offline, with zero tokens (spec 12 §6.5; review.ts). A sessionless
+// dueCards read first, so an empty queue prints one line and never opens the alternate screen. The
+// review session row needs a Track, so it binds to the most recent one; the cards come from every
+// Track.
 const NOTHING_DUE = "Nothing due right now — your review queue is empty.";
 
 export async function runReview(
@@ -586,23 +474,20 @@ export async function runReview(
       process.stdout.write('Nothing to review yet — run  tuitor learn "<topic>"  to start.\n');
       return;
     }
-    // Pre-flight the due queue BEFORE any renderer exists (live dogfood: an empty queue used to boot
-    // the full alternate screen, tear it down, and only then print the nothing-due line — a jarring
-    // flash for a no-op). dueReviews reads the same cross-Track population startReview arms, and this
-    // call is sessionless (no session in context), so the route's memory-out restriction seam
-    // propagates nothing and the check writes no state. A non-ok pre-flight is NOT swallowed into a
-    // fake "nothing due" — it falls through to the real session, where the Conductor (the authority)
-    // surfaces the failure loudly; only a confirmed-empty queue short-circuits.
     const now = Date.now();
     const due = await call(conn, {
       protocolVersion: PROTOCOL_VERSION,
       callId: "review-preflight",
       caller: "renderer",
-      method: "dueReviews",
-      params: { nowMs: now },
+      method: "dueCards",
+      params: {},
       context: { nowMs: now },
     });
-    if (due.result.outcome === "ok" && (due.result.value as unknown[]).length === 0) {
+    if (due.result.outcome !== "ok") {
+      process.stderr.write(`couldn't review: ${reasonOf(due.result)}\n`);
+      return;
+    }
+    if ((due.result.value as unknown[]).length === 0) {
       process.stdout.write(`${NOTHING_DUE}\n`);
       return;
     }
@@ -610,19 +495,9 @@ export async function runReview(
       mode: screenModeFromEnv(env),
       ...deps,
     });
-    if (review.queued === 0) {
-      // The pre-flight saw due Items but the Conductor armed none (graded elsewhere in the gap, or the
-      // pre-flight read was non-ok and we fell through): tear the empty session down at once (the
-      // driver's first reviewNext is `done`, which finishes + resolves the ticket) and print the same
-      // nothing-due line.
-      await review.done;
-      process.stdout.write(`${NOTHING_DUE}\n`);
-      return;
-    }
-    process.stdout.write(`Reviewing ${review.queued} due item(s) — zero tokens, all offline.\n`);
-    const ticket = await review.done;
+    const tally = await review.done;
     process.stdout.write(
-      `Review done: ${ticket.items.length} card(s) revisited (${ticket.source}).\n`,
+      `Review done: ${tally.reviewed} of ${review.queued} card(s), ${tally.right} right — zero tokens.\n`,
     );
   } catch (e) {
     process.stderr.write(`couldn't review: ${(e as Error).message}\n`);
@@ -860,7 +735,7 @@ export async function runForget(
 const HELP = `tuitor — agent-driven terminal learning (pre-release — \`tuitor --version\`)
 
 usage:
-  tuitor                   home: your Subjects → Tracks (mastery + due); pick one to continue
+  tuitor                   home: your Subjects → Tracks (overall level + due cards); pick one to continue
   tuitor ask "<question>"  a quick answer in plain text; ask follow-ups; records nothing
   tuitor learn "<topic>" [--mastery]  create or reopen a Track and begin a lesson (--mastery: aim for level 5)
   tuitor learn <file> [--trust]  teach from a local file; restricted by default, --trust to vouch for it
@@ -868,7 +743,7 @@ usage:
   tuitor trust --forget <path>  forget an always-trusted source
   tuitor resume            jump straight back into your last Track (warm within ~4h, else a cold recap)
   tuitor review            review your due cards offline, with zero tokens (no tutor needed)
-  tuitor model [track]     open your learner model: every Concept's mastery, decay, prereqs; pick one to focus
+  tuitor model [topic]     a course's skill map: each Concept's level 0–5, due cards, misconceptions
   tuitor stats             show your offloading-health numbers
   tuitor library           show the component library's reuse metric (uses, crashes, reuse/day)
   tuitor export anki [track] [outfile]  export your scheduled cards to an Anki-importable .txt (local file, no upload)

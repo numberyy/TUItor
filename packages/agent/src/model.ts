@@ -35,6 +35,11 @@ async function modelRuntimeFor(
   return runtime;
 }
 
+// How long one model request may take. Live turns take 2–12 s; a stream that hangs (seen live: an
+// open connection with no reply for 4+ minutes) aborts here, so the tutor retries once and then says
+// so, and the lesson never waits forever.
+const MODEL_TIMEOUT_MS = 60_000;
+
 // The configured model as a ModelCall. Reasoning effort comes from config ("off" sends none).
 export async function modelCallFor(
   config: ProviderModelConfig,
@@ -45,7 +50,10 @@ export async function modelCallFor(
   if (!model) throw new Error(`${config.provider}/${config.model} is not in pi's model catalog`);
   const effort = config.reasoningEffort;
   return (context) =>
-    runtime.completeSimple(model, context, effort && effort !== "off" ? { reasoning: effort } : {});
+    runtime.completeSimple(model, context, {
+      signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
+      ...(effort && effort !== "off" ? { reasoning: effort } : {}),
+    });
 }
 
 // One tiny live request to the configured model: `tuitor doctor`'s proof that this account may use it.

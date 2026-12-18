@@ -10,10 +10,11 @@ import {
   TextRenderable,
 } from "@opentui/core";
 import { runFullScreenSelect } from "./selection";
-import { listWindow, masteryBar, theme } from "./theme";
+import { listWindow, percentBar, theme } from "./theme";
 
 // The home dashboard (v0.4; ADR-0022): bare `tuitor` paints the learner's Subjects → Tracks with a
-// mastery bar + due-review count, and they arrow to a Track and press enter to continue it. The shape
+// bar of how far the levels are toward the target + the due cards, and they arrow to a Track and press
+// enter to continue it. The shape
 // mirrors the daemon's subjectOverview read (the CLI passes it straight through), kept local so the
 // renderer never imports the daemon. A full-terminal selection screen, not a Canvas mount — it runs
 // before any Session opens.
@@ -22,7 +23,8 @@ export type DashTrack = {
   id: string;
   topic: string;
   concepts: number;
-  mastery: number | undefined;
+  overall: number | undefined;
+  complete: boolean;
   due: number;
 };
 export type DashOverview = {
@@ -138,10 +140,9 @@ export class DashboardRenderable extends BoxRenderable {
   // How many Track rows fit below the chrome (border, title, footer, group headings, overflow lines).
   // Sized from the terminal height so a long overview windows around the cursor instead of clipping it.
   private readonly visibleRows: number;
-  // Whether any Track is still unreviewed (no mastery evidence yet). When true the body carries ONE
-  // explainer line instead of repeating a bleak "░░░░░ —" per row — honest ("unexplored, never
-  // failing", plans/11 §2) without reading like a wall of failure on a fresh install.
-  private readonly anyUnreviewed: boolean;
+  // Whether any Track has no skill map yet (an older Track, from before the Socratic lesson). When true
+  // the body carries ONE explainer line instead of an empty bar per row.
+  private readonly anyUnmapped: boolean;
 
   constructor(
     ctx: CliRenderer,
@@ -164,12 +165,12 @@ export class DashboardRenderable extends BoxRenderable {
     const l = layout(overview);
     this.groups = l.groups;
     this.rows = l.rows;
-    this.anyUnreviewed = this.rows.some((r) => r.track.mastery === undefined);
+    this.anyUnmapped = this.rows.some((r) => r.track.overall === undefined);
     // Reserve chrome: border (2), title, footer, every group heading (TWO lines each — the heading
-    // chunk is `\n${label}\n`), both overflow indicators, and the one-line unreviewed explainer when
+    // chunk is `\n${label}\n`), both overflow indicators, and the one-line unmapped explainer when
     // it shows. The window can span every group, so we reserve all of them. Floor at 1 so a tiny
     // terminal still shows the selected row.
-    const chrome = 4 + this.groups.length * 2 + 2 + (this.anyUnreviewed ? 1 : 0);
+    const chrome = 4 + this.groups.length * 2 + 2 + (this.anyUnmapped ? 1 : 0);
     this.visibleRows = Math.max(1, ctx.height - chrome);
     this.body = new TextRenderable(ctx, { content: this.composeBody() });
     this.add(this.body);
@@ -198,11 +199,12 @@ export class DashboardRenderable extends BoxRenderable {
       chunks.push(fg(theme.muted)('\nNothing yet — run  tuitor learn "<topic>"  to start.\n'));
       return { chunks } as StyledText;
     }
-    // The unreviewed explainer, ONCE at the top (not per row): an unreviewed Track shows its size
-    // below instead of an empty bar, and this line says why — honest and less bleak than a column of
-    // "░░░░░ —" on a dashboard nothing has been reviewed on yet.
-    if (this.anyUnreviewed) {
-      chunks.push(dim("new tracks show size — mastery fills in after your first review\n"));
+    // The unmapped explainer, ONCE at the top (not per row): a Track with no skill map shows its size
+    // below instead of an empty bar, and this line says why.
+    if (this.anyUnmapped) {
+      chunks.push(
+        dim("tracks with no skill map show their size — continue one to start its lesson\n"),
+      );
     }
     const { start, end } = listWindow(this.rows.length, this.selected, this.visibleRows);
     if (start > 0) chunks.push(dim(`  ↑ ${start} more\n`));
@@ -219,18 +221,18 @@ export class DashboardRenderable extends BoxRenderable {
           }
           const sel = i === this.selected;
           const style = sel ? fg(theme.accent) : fg(theme.text);
-          const due = t.due > 0 ? `  ${t.due} due` : "";
+          const due = `${t.complete ? "  ✓ complete" : ""}${t.due > 0 ? `  ${t.due} due` : ""}`;
           // The clean display title (raw legacy prompts are cleaned here; new Tracks arrive clean),
           // truncated so the stat column stays aligned; "≈" marks a near-duplicate of an earlier row.
           const title = displayTitle(t.topic);
           const name = `${this.rows[i]?.similar ? "≈ " : ""}${
             title.length > 28 ? `${title.slice(0, 27)}…` : title
           }`;
-          // An unreviewed Track shows its SIZE (an honest number it does have) instead of an empty
-          // mastery bar; a Track with no Concepts yet says so plainly.
+          // A Track with no skill map shows its SIZE (an honest number it does have) instead of an
+          // empty bar; a Track with no Concepts yet says so plainly.
           const stat =
-            t.mastery !== undefined
-              ? masteryBar(t.mastery)
+            t.overall !== undefined
+              ? percentBar(t.overall)
               : t.concepts > 0
                 ? `${t.concepts} concept${t.concepts === 1 ? "" : "s"}`
                 : "nothing recorded yet";

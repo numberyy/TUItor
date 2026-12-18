@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Provenance } from "./common";
 
 // The Socratic turn loop's wire shapes (spec 12 §6). One model call per learner action: the agent
 // reads TrackState, the model answers with exactly one TutorTurn, the daemon checks it against the
@@ -67,11 +68,14 @@ export type Plan = z.infer<typeof Plan>;
 
 // The model's whole turn. `grade` is the verdict on the learner's last free-text answer (the daemon
 // grades mcq itself). `explain` is direct teaching, allowed only when a teaching rule permits it.
-// `plan` comes on the first turn of a Track only.
+// `question` is left out only when the turn's grade completes the course. `plan` comes on the first
+// turn of a Track only.
 export const TutorTurn = z.object({
   grade: TurnGrade.optional(),
   explain: z.string().max(600).optional(),
-  question: Question,
+  question: Question.optional().describe(
+    "the next question; leave it out only when your grade completes the course",
+  ),
   plan: Plan.optional(),
 });
 export type TutorTurn = z.infer<typeof TutorTurn>;
@@ -88,8 +92,15 @@ export const AnswerParams = z.discriminatedUnion("kind", [
 ]);
 export type AnswerParams = z.infer<typeof AnswerParams>;
 
-export const LoopPhase = z.enum(["start", "placement", "teach"]);
+// The phase the next question is asked in: no plan yet, the placement test, the teach loop, the final
+// mixed test (every Concept at the target level), and done (the final test passed).
+export const LoopPhase = z.enum(["start", "placement", "teach", "final", "done"]);
 export type LoopPhase = z.infer<typeof LoopPhase>;
+
+// The phase a turn row was asked in. `review` rows come from `tuitor review`: they are not part of the
+// lesson, but their verdicts count for the levels like every other Check.
+export const RowPhase = z.enum(["placement", "teach", "final", "review"]);
+export type RowPhase = z.infer<typeof RowPhase>;
 
 export const ConceptLevel = z.object({
   id: ConceptKey,
@@ -106,10 +117,12 @@ export const Reply = z.discriminatedUnion("kind", [
 ]);
 export type Reply = z.infer<typeof Reply>;
 
-// One tutor turn and what the learner did with it.
+// One question and what the learner did with it. `retestOf` names the card (its turn) when the app
+// asked the question again from a card: a re-test in the lesson, or a review.
 export const Exchange = z.object({
   turn: z.number().int().min(1),
-  phase: LoopPhase,
+  phase: RowPhase,
+  retestOf: z.number().int().min(1).optional(),
   explain: z.string().optional(),
   question: Question,
   reply: Reply.optional(),
@@ -126,9 +139,38 @@ export const LevelChange = z.object({
 });
 export type LevelChange = z.infer<typeof LevelChange>;
 
+// A Track's skill map for `tuitor model` (spec 12 §6.4): the plan's Concepts with their levels, the
+// cards due on each, and the misconceptions the answers showed. `overall` is how far the levels are
+// toward the target, 0–1 (each Concept counts up to the target); undefined with no plan yet.
+export const SkillMap = z.object({
+  track: z.string(),
+  topic: z.string(),
+  targetLevel: z.number().int().min(1).max(5),
+  phase: LoopPhase,
+  overall: z.number().min(0).max(1).optional(),
+  concepts: z.array(
+    ConceptLevel.extend({
+      due: z.number().int().min(0),
+      misconceptions: z.array(z.string()),
+    }),
+  ),
+});
+export type SkillMap = z.infer<typeof SkillMap>;
+
+// A Concept the learner missed most, for the summary when the course is done.
+export const WeakArea = z.object({
+  id: ConceptKey,
+  label: z.string(),
+  misses: z.number().int().min(1),
+  misconceptions: z.array(z.string()),
+});
+export type WeakArea = z.infer<typeof WeakArea>;
+
 // Everything the agent and the renderer need about a Track's Socratic loop, read in one call.
-// `owed` is true when the tutor must take the next turn: no turn yet, or the last question has a
-// reply. `exchanges` are the most recent turns, oldest first.
+// `owed` is true when the tutor must take the next turn: no turn yet, or the last lesson question has
+// a reply (never when the course is done). `exchanges` are the most recent turns, oldest first.
+// `final` counts the current final-test run and names the Concepts it has not asked about yet.
+// `endsIfCorrect`: grading the learner's last answer correct completes the course.
 export const TrackState = z.object({
   track: z.string(),
   topic: z.string(),
@@ -136,11 +178,46 @@ export const TrackState = z.object({
   targetLevel: z.number().int().min(1).max(5),
   phase: LoopPhase,
   placement: z.object({ asked: z.number().int(), length: z.number().int() }),
+  final: z.object({
+    asked: z.number().int(),
+    length: z.number().int(),
+    left: z.array(ConceptKey),
+  }),
   concepts: z.array(ConceptLevel),
   // The Concepts on which the next turn may teach directly (`explain`), by the rules in spec 12 §6.3.
   explainAllowed: z.array(ConceptKey),
   turns: z.number().int().min(0),
   owed: z.boolean(),
+  endsIfCorrect: z.boolean(),
+  weakest: z.array(WeakArea),
   exchanges: z.array(Exchange),
 });
 export type TrackState = z.infer<typeof TrackState>;
+
+// A card due for review: what the review screen shows, and the provenance of its text (ADR-0020).
+export const DueCard = z.object({
+  track: z.string(),
+  topic: z.string(),
+  card: z.number().int().min(1),
+  label: z.string(),
+  question: Question,
+  provenance: Provenance,
+});
+export type DueCard = z.infer<typeof DueCard>;
+
+// The learner's answer to a review card: the typed text, and for a free question their own grade
+// after they saw the model answer (the daemon grades a multiple-choice answer itself).
+export const ReviewCardParams = z.object({
+  track: z.string(),
+  card: z.number().int().min(1),
+  text: z.string(),
+  self: Verdict.optional(),
+});
+export type ReviewCardParams = z.infer<typeof ReviewCardParams>;
+
+export const ReviewCardResult = z.object({
+  verdict: Verdict,
+  changes: z.array(LevelChange),
+  dueMs: z.number().int(),
+});
+export type ReviewCardResult = z.infer<typeof ReviewCardResult>;
