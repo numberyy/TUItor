@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import type { PlanEntry, Question, Reply, Verdict } from "@tuitor/schemas";
+import type { CodeTask, PlanEntry, Question, Reply, TestRun, Verdict } from "@tuitor/schemas";
 import {
   checksOf,
   endsIfCorrect,
   explainAllowed,
   finalOf,
   gradeChoice,
+  gradeCode,
+  gradeReply,
   levelChanges,
   levelOf,
   levelsOf,
@@ -13,9 +15,11 @@ import {
   phaseOf,
   placementLength,
   RETEST_EVERY,
+  type RunTests,
   refuseTurn,
   retestCard,
   type TurnRow,
+  testRunOf,
   turnOwed,
   weakestOf,
 } from "../src/turn-rules";
@@ -43,6 +47,7 @@ function q(concept: string, targetLevel = 1, extra: Partial<Question> = {}): Que
 }
 
 const said = (text: string): Reply => ({ kind: "text", text });
+const codeReply = (passed: boolean[]): Reply => ({ kind: "code", code: "x", run: { passed } });
 const tellMe: Reply = { kind: "tellMe" };
 
 // Rows in turn order: [phase, question, reply?, verdict?, explain?]
@@ -202,6 +207,29 @@ describe("levels from checks (spec 12 §6.4)", () => {
     expect(levelOf(checksOf(teachMiss), T).level).toBe(3);
   });
 
+  test("a right re-test or review never raises a level: a repeat can only lower one", () => {
+    // Live case 1: a placement answer at 4, then a right review of that card. The review is not the
+    // second Check level 4 needs, so the level stays provisional.
+    const placedThenReviewed = rows(
+      ["placement", q("complexity", 4), said("a"), "correct"],
+      ["review", q("complexity", 4), said("a"), "correct"],
+    );
+    placedThenReviewed[1] = { ...(placedThenReviewed[1] as TurnRow), retestOf: 1 };
+    expect(levelOf(checksOf(placedThenReviewed), T)).toEqual({ level: 0, provisional: 4 });
+    // Live case 2: level 2 from two teach answers, then a right re-test and a right review of a level-4
+    // card did not reach 4.
+    const repeats = rows(
+      ["teach", q("halving", 2), said("a"), "correct"],
+      ["teach", q("halving", 4), said("b"), "correct"],
+      ["teach", q("halving", 4), said("c"), "correct"],
+      ["review", q("halving", 4), said("d"), "correct"],
+    );
+    repeats[2] = { ...(repeats[2] as TurnRow), retestOf: 2 };
+    repeats[3] = { ...(repeats[3] as TurnRow), retestOf: 2 };
+    expect(levelOf(checksOf(repeats.slice(0, 2)), T).level).toBe(2);
+    expect(levelOf(checksOf(repeats), T).level).toBe(2);
+  });
+
   test("a final-test miss puts the level one below the target", () => {
     const atFive = rows(
       ["teach", q("halving", 5, { form: "edge" }), said("a"), "correct"],
@@ -332,6 +360,59 @@ describe("the daemon grades multiple-choice replies", () => {
   });
 });
 
+describe("the daemon grades code by its tests", () => {
+  test("every test passes → correct, some → partial, none → wrong", () => {
+    expect(gradeCode({ passed: [true, true] })).toBe("correct");
+    expect(gradeCode({ passed: [true, false] })).toBe("partial");
+    expect(gradeCode({ passed: [false, false], error: "SyntaxError" })).toBe("wrong");
+  });
+
+  test("the test run is read off the program's value; a run that failed fails every test", () => {
+    expect(testRunOf({ ok: true, value: "[true,false]" }, 2)).toEqual({ passed: [true, false] });
+    expect(testRunOf({ ok: false, error: "interrupted" }, 2)).toEqual({
+      passed: [false, false],
+      error: "interrupted",
+    });
+    // Code that empties or replaces the result cannot pass: the count must match.
+    expect(testRunOf({ ok: true, value: "[true]" }, 2).passed).toEqual([false, false]);
+    expect(testRunOf({ ok: true, value: "yes" }, 1).error).toBe("the tests did not finish");
+  });
+});
+
+describe("gradeReply — the daemon's verdict on a reply to the open question", () => {
+  const mcq = q("halving", 1, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 });
+  const task: CodeTask = { language: "js", starter: "", tests: ["f() === 1", "f(2) === 2"] };
+  const code = q("halving", 1, { kind: "code", code: task });
+  const row = (question: Question, extra: Partial<TurnRow> = {}): TurnRow => ({
+    n: 1,
+    phase: "teach",
+    question,
+    ...extra,
+  });
+
+  test("an option or code is graded; a message on a teach question is for the tutor", () => {
+    expect(gradeReply(row(mcq), said("A"))).toEqual({ verdict: "correct" });
+    expect(gradeReply(row(mcq), said("why?"))).toEqual({});
+    expect(gradeReply(row(code), codeReply([true, false]))).toEqual({ verdict: "partial" });
+    expect(gradeReply(row(code), said("I am stuck"))).toEqual({});
+    expect(gradeReply(row(q("halving")), said("an answer"))).toEqual({});
+  });
+
+  test("a test question the app grades needs an answer; just tell me misses it", () => {
+    const final = { phase: "final" as const };
+    const retest = { retestOf: 3 };
+    expect(gradeReply(row(mcq, final), said("why?"))).toEqual({
+      refuse: expect.stringContaining("pick one of the options"),
+    });
+    expect(gradeReply(row(code, retest), said("I am stuck"))).toEqual({
+      refuse: expect.stringContaining("submit your code"),
+    });
+    expect(gradeReply(row(code, retest), tellMe)).toEqual({ verdict: "wrong" });
+    // The tutor grades a typed answer to a free test question.
+    expect(gradeReply(row(q("halving"), final), said("an answer"))).toEqual({});
+  });
+});
+
 describe("refuseTurn — the rules a model turn must pass", () => {
   const start = { turn: 1, plan: PLAN, question: q("halving") };
 
@@ -362,20 +443,84 @@ describe("refuseTurn — the rules a model turn must pass", () => {
     expect(refuseTurn([], [], T, { ...start, question: noAnswer })).toContain("answerIndex");
   });
 
-  test("no grade on a multiple-choice reply; no explain during placement", () => {
-    const mcqRow = rows([
-      "placement",
-      q("halving", 1, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 }),
-      said("A"),
-      "correct",
-    ]);
+  test("a code question: tests that its model answer passes and its starter fails", () => {
+    const task: CodeTask = {
+      language: "js",
+      starter: "function f() {}",
+      tests: ["f() === 1", "f(2) === 2"],
+    };
+    const code = (extra: Partial<Question> = {}) =>
+      q("halving", 1, { kind: "code", code: task, modelAnswer: "RIGHT", ...extra });
+    // A fake sandbox: the model answer "RIGHT" passes, "HALF" passes one test, anything else none.
+    const runs: string[] = [];
+    const runTests: RunTests = (src): TestRun => {
+      runs.push(src);
+      if (src === "RIGHT") return { passed: [true, true] };
+      if (src === "HALF") return { passed: [true, false] };
+      if (src === "BROKEN") return { passed: [false, false], error: "SyntaxError" };
+      return { passed: [false, false] };
+    };
+    const turn = (question: Question) => ({ ...start, question });
+    expect(refuseTurn([], [], T, turn(code()), runTests)).toBeUndefined();
+    expect(runs).toEqual(["RIGHT", "function f() {}"]);
+    expect(refuseTurn([], [], T, turn(code({ modelAnswer: "HALF" })), runTests)).toContain(
+      "it fails: f(2) === 2",
+    );
+    expect(refuseTurn([], [], T, turn(code({ modelAnswer: "BROKEN" })), runTests)).toContain(
+      "did not run: SyntaxError",
+    );
+    const solved = code({ code: { ...task, starter: "RIGHT" } });
+    expect(refuseTurn([], [], T, turn(solved), runTests)).toContain("already passes");
+    expect(refuseTurn([], [], T, turn(code({ code: undefined })), runTests)).toContain(
+      "needs code",
+    );
+    expect(refuseTurn([], [], T, turn(q("halving", 1, { code: task })), runTests)).toContain(
+      "only a code question has code",
+    );
     expect(
-      refuseTurn(PLAN, mcqRow, T, {
-        turn: 2,
-        grade: { verdict: "correct" },
-        question: q("invariant"),
-      }),
-    ).toContain("multiple-choice");
+      refuseTurn([], [], T, turn(code({ options: ["a", "b", "c"], answerIndex: 0 })), runTests),
+    ).toContain("a code question has no options");
+    // The app grades code: the tutor may not.
+    const answered = rows(["placement", code(), codeReply([true, true]), "correct"]);
+    expect(
+      refuseTurn(
+        PLAN,
+        answered,
+        T,
+        { turn: 2, grade: { verdict: "wrong" }, question: q("invariant") },
+        runTests,
+      ),
+    ).toContain("the app already graded the last reply (correct)");
+    // A message on a code question is not an answer: the tutor does not grade it either.
+    const message = rows(["placement", code(), said("what is xs?")]);
+    expect(
+      refuseTurn(
+        PLAN,
+        message,
+        T,
+        { turn: 2, grade: { verdict: "wrong" }, question: q("invariant") },
+        runTests,
+      ),
+    ).toContain("code question; the app runs its tests");
+  });
+
+  test("no grade on a multiple-choice reply or one the app graded; no explain during placement", () => {
+    const mcq = q("halving", 1, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 });
+    const grade = { turn: 2, grade: { verdict: "correct" as const }, question: q("invariant") };
+    expect(refuseTurn(PLAN, rows(["placement", mcq, said("A"), "correct"]), T, grade)).toContain(
+      "the app already graded the last reply (correct)",
+    );
+    expect(refuseTurn(PLAN, rows(["placement", mcq, said("why?")]), T, grade)).toContain(
+      "multiple-choice",
+    );
+    // "just tell me" on a final-test question is a miss the app already recorded (found live).
+    const finalTellMe: TurnRow[] = [
+      ...placementDone,
+      { n: 5, phase: "final", question: q("halving"), reply: { kind: "tellMe" }, verdict: "wrong" },
+    ];
+    expect(
+      refuseTurn(PLAN, finalTellMe, T, { ...grade, turn: 6, grade: { verdict: "wrong" } }),
+    ).toContain("the app already graded the last reply (wrong)");
     const freeRow = rows(["placement", q("halving"), said("idk")]);
     expect(
       refuseTurn(PLAN, freeRow, T, {
@@ -577,6 +722,17 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
     const pick = retestCard(PLAN, base, T);
     expect(pick?.question.concept).not.toBe("halving");
     expect(pick?.n).toBe(2);
+    // Code is graded by the app too: a re-test follows it.
+    const coded = append(base.slice(0, -1), {
+      phase: "teach",
+      question: q("halving", 1, {
+        kind: "code",
+        code: { language: "js", starter: "", tests: ["true"] },
+      }),
+      reply: { kind: "code", code: "x", run: { passed: [true] } },
+      verdict: "correct",
+    });
+    expect(retestCard(PLAN, coded, T)?.n).toBe(2);
     // A typed answer waits for the tutor's grade: no re-test in front of it.
     const typed = append(base.slice(0, -1), {
       phase: "teach",

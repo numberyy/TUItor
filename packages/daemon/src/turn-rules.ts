@@ -1,4 +1,5 @@
 import type {
+  CodeTask,
   ConceptLevel,
   FsrsGrade,
   LevelChange,
@@ -7,6 +8,7 @@ import type {
   Question,
   Reply,
   RowPhase,
+  TestRun,
   TutorTurn,
   Verdict,
   WeakArea,
@@ -33,8 +35,9 @@ export type TurnRow = {
 };
 
 // A Check: one graded answer, with `prompted` true when the tutor explained this Concept, or the
-// learner said "just tell me" on it, since the previous Check on it. `drop` marks a miss that lowers
-// the level: in the final test, or on a card asked again.
+// learner said "just tell me" on it, since the previous Check on it. `repeat` marks a card asked again
+// (a re-test or a review): it can only lower a level. `drop` marks a miss that lowers the level: in the
+// final test, or on a repeat.
 export type Check = {
   n: number;
   concept: string;
@@ -43,6 +46,7 @@ export type Check = {
   verdict: Verdict;
   phase: RowPhase;
   prompted: boolean;
+  repeat: boolean;
   drop: boolean;
 };
 
@@ -143,6 +147,7 @@ export function checksOf(rows: TurnRow[]): Check[] {
       verdict: r.verdict,
       phase: r.phase,
       prompted: promptedSince.get(c) === true,
+      repeat: r.retestOf !== undefined,
       drop: r.verdict !== "correct" && (r.phase === "final" || r.retestOf !== undefined),
     });
     promptedSince.set(c, false);
@@ -170,9 +175,10 @@ function ruleLevel(checks: Check[]): number {
 
 // One Concept's level from its Checks (in turn order). Only the Checks since the last drop are
 // evidence: a missed re-test or review lowers the level by 1, a final-test miss puts it one below the
-// target (back to the teach loop). A correct placement answer gives a provisional level, capped below
-// the lowest wrong placement answer. It shows until the ordinary rule reaches it (the placement answer
-// and one more correct Check at that target or higher) or a later Check misses.
+// target (back to the teach loop). A right re-test or review is not evidence: the card was answered
+// before, so a repeat can only lower a level. A correct placement answer gives a provisional level,
+// capped below the lowest wrong placement answer. It shows until the ordinary rule reaches it (the
+// placement answer and one more correct Check at that target or higher) or a later Check misses.
 export function levelOf(checks: Check[], target: number): { level: number; provisional?: number } {
   let level = 0;
   let evidence: Check[] = [];
@@ -182,6 +188,7 @@ export function levelOf(checks: Check[], target: number): { level: number; provi
       evidence = [];
       continue;
     }
+    if (c.repeat) continue;
     evidence.push(c);
     level = Math.max(level, ruleLevel(evidence));
   }
@@ -265,10 +272,10 @@ export function makesCard(rows: TurnRow[], n: number): boolean {
 }
 
 // The card the app asks again in the lesson, with no model call (spec 12 §6.5): in the teach loop,
-// right after the app graded a multiple-choice answer (a typed answer waits for the tutor's grade,
-// which comes with the tutor's next question), and RETEST_EVERY questions after the last re-test or
-// the placement test. A card on another Concept: one the learner missed the last time first, else
-// the card of the Concept whose latest Check is the oldest.
+// right after the app graded an answer (a multiple-choice option or code; a typed answer waits for the
+// tutor's grade, which comes with the tutor's next question), and RETEST_EVERY questions after the
+// last re-test or the placement test. A card on another Concept: one the learner missed the last time
+// first, else the card of the Concept whose latest Check is the oldest.
 export function retestCard(
   plan: PlanEntry[],
   rows: TurnRow[],
@@ -277,8 +284,13 @@ export function retestCard(
   if (phaseOf(plan, rows, target) !== "teach") return undefined;
   const lesson = lessonRows(rows);
   const last = lesson.at(-1);
-  if (last?.question.kind !== "mcq" || last.reply?.kind !== "text" || last.verdict === undefined)
-    return undefined;
+  const appGraded =
+    last !== undefined &&
+    last.question.kind !== "free" &&
+    last.reply !== undefined &&
+    last.reply.kind !== "tellMe" &&
+    last.verdict !== undefined;
+  if (!appGraded) return undefined;
   const after = Math.max(
     lesson.findLastIndex((r) => r.retestOf !== undefined),
     lesson.findLastIndex((r) => r.phase === "placement"),
@@ -343,13 +355,88 @@ export function gradeChoice(question: Question, text: string): Verdict | undefin
   return picked === question.answerIndex ? "correct" : "wrong";
 }
 
+// The sandbox source that runs `code` against a code question's tests: the code, then each test in its
+// own try, with the results as the program's final value (a JSON array). The value channel carries the
+// verdict, so console output cannot forge it; the intrinsics the tests need are captured before the
+// code runs, so code that replaces them cannot either.
+export function testSource(code: string, tests: string[]): string {
+  const thunks = tests.map((t) => `function(){return (${t}\n)}`).join(",");
+  return [
+    `const __B=Boolean,__J=JSON.stringify,__T=[${thunks}],__N=__T.length;`,
+    code,
+    ";(function(){var r=[];for(var i=0;i<__N;i++){try{r.push(__B(__T[i]()))}catch(e){r.push(false)}}return __J(r)})()",
+  ].join("\n");
+}
+
+// The test run read off the sandbox's result: one pass/fail per test, or the error when the code did
+// not run (then every test fails).
+export function testRunOf(
+  run: { ok: boolean; value?: string; error?: string },
+  count: number,
+): TestRun {
+  const failed = (error: string): TestRun => ({ passed: Array(count).fill(false), error });
+  if (!run.ok) return failed(run.error ?? "the code did not run");
+  let passed: unknown;
+  try {
+    passed = JSON.parse(run.value ?? "");
+  } catch {
+    return failed("the tests did not finish");
+  }
+  if (
+    !Array.isArray(passed) ||
+    passed.length !== count ||
+    !passed.every((p) => typeof p === "boolean")
+  )
+    return failed("the tests did not finish");
+  return { passed };
+}
+
+// Runs `code` against a code question's tests (the daemon backs it with the sandbox).
+export type RunTests = (code: string, task: CodeTask) => TestRun;
+
+// The daemon's grade of code: every test passes → correct, some → partial, none → wrong.
+export function gradeCode(run: TestRun): Verdict {
+  const passed = run.passed.filter(Boolean).length;
+  if (passed === run.passed.length) return "correct";
+  return passed > 0 ? "partial" : "wrong";
+}
+
+// The daemon's verdict on a reply to the open lesson question, or why the reply is not taken: an
+// option of a multiple-choice question and code for a code question are graded here, and "just tell
+// me" on a test question (the final test or a re-test) is a miss. Any other reply is a message for
+// the tutor (no verdict); on a test question that the app grades, the learner must answer it.
+export function gradeReply(
+  open: TurnRow,
+  reply: Reply,
+): { verdict?: Verdict } | { refuse: string } {
+  const tested = open.phase === "final" || open.retestOf !== undefined;
+  if (reply.kind === "tellMe") return tested ? { verdict: "wrong" } : {};
+  if (reply.kind === "code") return { verdict: gradeCode(reply.run) };
+  if (open.question.kind === "mcq") {
+    const verdict = gradeChoice(open.question, reply.text);
+    if (verdict !== undefined) return { verdict };
+  }
+  if (tested && open.question.kind === "mcq")
+    return {
+      refuse:
+        "this is a test question: pick one of the options (a letter, a number or the option text)",
+    };
+  if (tested && open.question.kind === "code")
+    return {
+      refuse: 'this is a test question: submit your code from the editor, or say "just tell me"',
+    };
+  return {};
+}
+
 // Check one model turn against the rules. Returns the refusal reason, or undefined when the turn
-// may be recorded. `plan` is the Track's plan before this turn (empty in the start phase).
+// may be recorded. `plan` is the Track's plan before this turn (empty in the start phase). A code
+// question needs `runTests`: its model answer must pass every test, and its starter must fail one.
 export function refuseTurn(
   plan: PlanEntry[],
   rows: TurnRow[],
   target: number,
   turn: TutorTurn & { turn: number },
+  runTests?: RunTests,
 ): string | undefined {
   if (phaseOf(plan, rows, target) === "done")
     return "the course is complete: there is no next turn";
@@ -366,10 +453,14 @@ export function refuseTurn(
   const typedAnswer =
     last?.reply?.kind === "text" && last.question.kind === "free" && last.verdict === undefined;
   if (turn.grade !== undefined) {
+    if (last?.verdict !== undefined)
+      return `the app already graded the last reply (${last.verdict}): send no grade`;
     if (!typedAnswer)
       return last?.question.kind === "mcq"
         ? "do not grade a reply to a multiple-choice question; the app grades it"
-        : "there is no typed answer to a free question to grade";
+        : last?.question.kind === "code"
+          ? "do not grade a reply to a code question; the app runs its tests"
+          : "there is no typed answer to a free question to grade";
   } else if (typedAnswer && (last.phase === "final" || last.retestOf !== undefined)) {
     return "grade the learner's reply: a test question is always graded (a reply that does not answer it is wrong)";
   }
@@ -391,7 +482,22 @@ export function refuseTurn(
     if (q.answerIndex === undefined || q.answerIndex >= n)
       return "a multiple-choice question needs answerIndex pointing at one of its options";
   } else if (q.options !== undefined || q.answerIndex !== undefined) {
-    return "a free question has no options; use kind mcq for options";
+    return `a ${q.kind} question has no options; use kind mcq for options`;
+  }
+  if (q.kind !== "code" && q.code !== undefined)
+    return "only a code question has code; use kind code";
+  if (q.kind === "code") {
+    if (q.code === undefined) return "a code question needs code: language, starter and tests";
+    if (runTests === undefined) throw new Error("refuseTurn: a code question needs runTests");
+    const task = q.code;
+    const answer = runTests(q.modelAnswer, task);
+    if (answer.error !== undefined)
+      return `your modelAnswer must pass every test, but it did not run: ${answer.error}`;
+    const failing = task.tests.filter((_, i) => answer.passed[i] !== true);
+    if (failing.length > 0)
+      return `your modelAnswer must pass every test; it fails: ${failing.join(" | ")}`;
+    if (runTests(task.starter, task).passed.every(Boolean))
+      return "the starter already passes every test: give a stub to complete or a version with a bug";
   }
   if (phase === "final") {
     const left = finalLeft(fullPlan, graded);

@@ -309,9 +309,9 @@ export async function startLiveSession(
     .refreshCostMeter()
     .catch((e) => shell.showNotice(`The status bar could not be read: ${String(e)}`, "error"));
   // Focus the footer input on startup so a keyboard learner can type to the tutor at once (F-FOCUS) —
-  // opentui 0.4.1 autofocuses only on mouse-click. As mounts arrive the live driver hands focus to the
-  // freshest interactive widget; Tab (below) cycles it back here.
-  shell.focusInput();
+  // opentui 0.4.1 autofocuses only on mouse-click — unless an open code question's editor took focus.
+  // Tab (below) cycles focus between them.
+  if (driver.lesson.codeEditor === undefined) shell.focusInput();
 
   let stopped = false;
   const stop = (): void => {
@@ -326,11 +326,12 @@ export async function startLiveSession(
   };
   // Ctrl-C always quits. The bare keys work ONLY in the neutral state — neither the composer nor a
   // mounted widget holds focus — so a letter typed into an answer is input, not a command: `q` quits,
-  // `p` prints the skill map, `r` asks the tutor to just tell (both lesson only). Tab moves focus — opentui 0.4.1 has no
-  // Tab traversal, so the host drives it: from the composer to the live interactive widget if there is
-  // one, else to the neutral state; from anywhere else back to the composer. The renderer is configured
-  // not to exit on Ctrl-C itself (exitOnCtrlC:false) so teardown runs here: stop the driver and destroy
-  // the renderer, then `done` resolves and the CLI command returns (the daemon keeps running).
+  // `p` prints the skill map, `r` asks the tutor to just tell (both lesson only). Tab moves focus —
+  // opentui 0.4.1 has no Tab traversal, so the host drives it: from the composer to the live widget (a
+  // code question's editor) if there is one, from there to the neutral state, and from the neutral
+  // state back to the composer. The renderer is configured not to exit on Ctrl-C itself
+  // (exitOnCtrlC:false) so teardown runs here: stop the driver and destroy the renderer, then `done`
+  // resolves and the CLI command returns (the daemon keeps running).
   renderer.keyInput.on("keypress", (key: { name: string; ctrl: boolean }) => {
     if (key.ctrl && key.name === "c") {
       stop();
@@ -341,6 +342,8 @@ export async function startLiveSession(
       if (shell.input?.focused === true) {
         if (widget) widget.focus();
         else shell.input.blur();
+      } else if (widget?.focused === true) {
+        widget.blur();
       } else {
         shell.focusInput();
       }

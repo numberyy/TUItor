@@ -50,3 +50,47 @@ test("the last answer of the final test: a correct grade alone completes the cou
     "If you grade it correct, the course is complete: send only the grade, with no question.",
   );
 });
+
+test("a code exchange shows the starter, the tests, and which tests the learner's code failed", () => {
+  const codeQuestion = {
+    ...question("halving"),
+    kind: "code" as const,
+    code: {
+      language: "js" as const,
+      starter: "function sum(xs) {}",
+      tests: ["sum([1, 2]) === 3", "sum([]) === 0"],
+    },
+  };
+  const block = stateBlock({
+    ...FINAL,
+    phase: "teach",
+    exchanges: [
+      {
+        turn: 12,
+        phase: "teach",
+        question: codeQuestion,
+        reply: {
+          kind: "code",
+          code: "function sum(xs) { return xs.reduce((a, b) => a + b); }",
+          run: { passed: [true, false] },
+        },
+        verdict: "partial",
+      },
+      {
+        turn: 13,
+        phase: "teach",
+        question: codeQuestion,
+        reply: {
+          kind: "code",
+          code: "function sum(",
+          run: { passed: [false, false], error: "SyntaxError" },
+        },
+        verdict: "wrong",
+      },
+    ],
+  });
+  expect(block).toContain('js starter: "function sum(xs) {}"');
+  expect(block).toContain("tests: sum([1, 2]) === 3 | sum([]) === 0");
+  expect(block).toContain("(1 of 2 tests pass; fails: sum([]) === 0)  -> partial");
+  expect(block).toContain('code "function sum(" (did not run: SyntaxError)  -> wrong');
+});

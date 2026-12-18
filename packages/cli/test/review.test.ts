@@ -209,3 +209,100 @@ test("tuitor review with an empty queue prints one clean line and never boots th
   expect(out).not.toContain("(empty)");
   expect(errs.join("")).toBe("");
 }, 15_000);
+
+// A lesson whose first question is a code question, answered with code that passes its tests: an
+// unprompted Check, so it becomes a code card.
+const RIGHT = "function sum(xs) { return xs.reduce((a, b) => a + b, 0); }";
+async function seedCode(conn: Conn, atMs: number): Promise<void> {
+  const S = "review-code-seed";
+  let n = 0;
+  const send = async (
+    caller: "agent" | "renderer",
+    method: string,
+    params: Record<string, unknown>,
+  ) => {
+    const r = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: `code-seed-${n++}`,
+      caller,
+      method,
+      params,
+      context: { nowMs: atMs + n, session: S },
+    });
+    if (r.result.outcome !== "ok") throw new Error(`${method}: ${JSON.stringify(r.result)}`);
+  };
+  await send("renderer", "learnTrack", {
+    track: TRACK,
+    topic: "Review",
+    session: S,
+    posture: "teach",
+  });
+  await send("agent", "tutorTurn", {
+    turn: 1,
+    plan: [
+      { id: "sum", label: "summing a list" },
+      { id: "map", label: "map" },
+      { id: "filter", label: "filter" },
+      { id: "reduce", label: "reduce" },
+    ],
+    question: {
+      concept: "sum",
+      targetLevel: 2,
+      form: "apply",
+      kind: "code",
+      text: "Write sum(xs): the sum of the numbers in xs.",
+      code: {
+        language: "js",
+        starter: "function sum(xs) {\n  // your code\n}",
+        tests: ["sum([1, 2, 3]) === 6", "sum([]) === 0"],
+      },
+      modelAnswer: RIGHT,
+    },
+  });
+  await send("renderer", "answer", { kind: "code", code: RIGHT });
+}
+
+test("a code card opens its editor: q typed there is code, Tab cycles, ctrl-s runs the tests", async () => {
+  const conn = await connectOrSpawn(env);
+  const atMs = 1_000_000;
+  await seedCode(conn, atMs);
+  let t = atMs + 30 * DAY;
+  const clock = () => (t += 1000);
+  const setup = await createTestRenderer({ width: 80, height: 30 });
+  const review = await startReviewSession(conn, TRACK, {
+    clock,
+    sessionId: () => "review:code",
+    makeRenderer: async () => setup.renderer,
+    mode: "alternate-screen",
+    record: false,
+  });
+  try {
+    expect(review.queued).toBe(1);
+    const f = await waitForFrame(setup, "Write sum(xs)");
+    expect(f).toContain("tests the app runs on your code:");
+    expect(f).toContain("sum([]) === 0");
+    expect(f).toContain("JavaScript · ctrl-s submit");
+    expect(f).toContain("function sum(xs) {");
+    const editor = review.review.codeEditor;
+    expect(editor?.focused).toBe(true);
+    // A letter typed in the editor is code: the session does not quit.
+    setup.mockInput.pressKey("q");
+    await setup.renderOnce();
+    expect(editor?.plainText.startsWith("q")).toBe(true);
+    // Tab: editor → off both → composer → editor.
+    setup.mockInput.pressTab();
+    expect(editor?.focused).toBe(false);
+    expect(review.shell.input?.focused).toBe(false);
+    setup.mockInput.pressTab();
+    expect(review.shell.input?.focused).toBe(true);
+    setup.mockInput.pressTab();
+    expect(editor?.focused).toBe(true);
+    editor?.setText(RIGHT);
+    setup.mockInput.pressKey("s", { ctrl: true });
+    // The only card is graded right, so the review ends (and its screen closes).
+    expect(await review.done).toEqual({ reviewed: 1, right: 1 });
+  } finally {
+    review.stop();
+    disconnect(conn);
+  }
+}, 30_000);

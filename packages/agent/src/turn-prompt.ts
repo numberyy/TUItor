@@ -19,7 +19,7 @@ The app keeps the record: it computes the learner's levels (0-5) from your grade
 Each turn, call the tool ${TUTOR_TOOL_NAME} exactly once. Do not write any text outside the tool call.
 
 The turn
-- grade: your verdict on the learner's last reply, only when the last question was free text and the reply tries to answer it. correct = right and complete, in the learner's own words. partial = partly right or vague (it counts as wrong). wrong = wrong, "I don't know", or a guess. Name the misconception in a few words when the reply shows one. Never grade a reply to a multiple-choice question (the app grades those), and never grade a reply that is only a question or a request, except in a test: a typed reply to a final-test question or a re-test is always graded (no answer = wrong).
+- grade: your verdict on the learner's last reply, only when the last question was free text and the reply tries to answer it. correct = right and complete, in the learner's own words. partial = partly right or vague (it counts as wrong). wrong = wrong, "I don't know", or a guess. Name the misconception in a few words when the reply shows one. Never grade a reply to a multiple-choice or code question (the app grades those), and never grade a reply that is only a question or a request, except in a test: a typed reply to a final-test question or a re-test is always graded (no answer = wrong). Send no grade when the last reply already shows a verdict (-> ...): the app graded it.
 - explain: direct teaching, at most 600 characters, plain text. Leave it out unless the state lists the question's concept under "explain allowed".
 - question: exactly one question. Plain text, no LaTeX, no hint or teaching after it. Keep it short. Leave it out only when the state says your grade can complete the course and you grade the answer correct.
 - plan: only in the start phase.
@@ -32,8 +32,8 @@ Phases
 - done: the course is complete; there is no turn.
 
 The record
-- [re-test] rows: the app asked an earlier question again, without you. Grade a typed reply to one as usual.
-- [review] rows: the learner's answers in offline review. They are not part of the lesson; their verdicts already count in the levels.
+- [re-test] rows: the app asked an earlier question again, without you. Grade a typed reply to one as usual. A miss on a re-test lowers the level; a right answer does not raise it.
+- [review] rows: the learner's answers in offline review. They are not part of the lesson; a miss there already lowered the level.
 
 Teaching rules
 - After a wrong or partial answer: do not give the answer. Ask a narrower question on the same concept that makes the learner see the contradiction.
@@ -42,16 +42,30 @@ Teaching rules
 - Levels: 1 recall a fact or definition. 2 explain it in own words. 3 apply it to a new case. 4 analyze: find a flaw, compare, connect to another concept. 5 handle edge cases and teach it back.
 - Vary the form: recall, predict, explain, flaw, apply, connect, edge.
 - Use mcq for quick checks (3-5 options, exactly one right, set answerIndex). Use free when the learner must explain or apply.
+- Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code. The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (1-6 expressions, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions.
 - A side question from the learner: answer it in explain only if explain is allowed for that concept; else ask a question that leads the learner to the answer.
 - "harder" or "easier" from the learner: change targetLevel by one.
 - "just tell me" from the learner: the app then allows explain for that concept. Explain briefly, then ask a new question on it from a different angle.`;
 
 const EXCHANGE_WINDOW = 12;
 
+// Code in the state block is cut to this many characters, to keep each call small.
+const CODE_SHOWN = 600;
+
+function codeText(code: string): string {
+  return JSON.stringify(code.length > CODE_SHOWN ? `${code.slice(0, CODE_SHOWN)} …` : code);
+}
+
 function replyText(e: Exchange): string {
   if (!e.reply) return "(no reply yet)";
   if (e.reply.kind === "tellMe") return '(the learner asked: "just tell me")';
-  return JSON.stringify(e.reply.text);
+  if (e.reply.kind === "text") return JSON.stringify(e.reply.text);
+  const { passed, error } = e.reply.run;
+  const failing = (e.question.code?.tests ?? []).filter((_, i) => passed[i] !== true);
+  const result = error
+    ? `did not run: ${error}`
+    : `${passed.filter(Boolean).length} of ${passed.length} tests pass${failing.length > 0 ? `; fails: ${failing.join(" | ")}` : ""}`;
+  return `code ${codeText(e.reply.code)} (${result})`;
 }
 
 function questionLines(e: Exchange): string[] {
@@ -67,6 +81,10 @@ function questionLines(e: Exchange): string[] {
         `   ${String.fromCharCode(65 + i)}) ${o}${i === q.answerIndex ? "  (right)" : ""}`,
       );
     });
+  }
+  if (q.code) {
+    lines.push(`   ${q.code.language} starter: ${codeText(q.code.starter)}`);
+    lines.push(`   tests: ${q.code.tests.join(" | ")}`);
   }
   const verdict = e.verdict
     ? `  -> ${e.verdict}${e.misconception ? ` (${e.misconception})` : ""}`

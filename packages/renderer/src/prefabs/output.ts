@@ -68,7 +68,9 @@ export function sourceGutter(ctx: RenderContext, source: string): TextRenderable
   return new TextRenderable(ctx, { wrapMode: "none", content: { chunks } as StyledText });
 }
 
-function outputBlock(ctx: RenderContext, result: RunResult): TextRenderable {
+// What a run printed, its value or its error: the output pane's body, and the run line of a code
+// question's editor.
+export function outputBlock(ctx: RenderContext, result: RunResult): TextRenderable {
   const chunks: TextChunk[] = [];
   if (result.output.length > 0) {
     for (const line of result.output.split("\n")) {

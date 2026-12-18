@@ -281,7 +281,11 @@ test("a scripted-agent live session: seed wakes the agent, the quiz push renders
     setup.mockInput.pressKey("q");
     await setup.renderOnce();
     expect(live.shell.input?.focused).toBe(false); // unchanged: q did not quit, the widget is still focused
-    // Tab again cycles focus back to the footer input (the default text target).
+    // Tab moves focus off the widget to the neutral state, and Tab again back to the footer input (the
+    // default text target).
+    setup.mockInput.pressTab();
+    await setup.renderOnce();
+    expect(live.shell.input?.focused).toBe(false);
     setup.mockInput.pressTab();
     await setup.renderOnce();
     expect(live.shell.input?.focused).toBe(true);

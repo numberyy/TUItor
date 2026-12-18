@@ -18,7 +18,8 @@ import { SocketDispatchClient } from "./live";
 // `tuitor review`: the due cards, offline (spec 12 §6.5). No agent and no model run: zero tokens. A
 // card is a question from a lesson; the daemon grades a multiple-choice answer, the learner grades a
 // free one after seeing its model answer (renderer CardReview). Each answer is a review row of the
-// card's Track, so it counts for the levels (a miss lowers one) and reschedules the card.
+// card's Track: a miss lowers that Concept's level (a right answer never raises one), and the card
+// is rescheduled.
 
 // The deterministic seams a review session needs. The clock rides the Dispatch context (ADR-0010);
 // makeRenderer/mode/recording mirror live.ts so the integration test stands a test renderer in for the
@@ -99,19 +100,16 @@ export async function startReviewSession(
   const stdout = recorder ? teeStream(out, recorder) : out;
   const renderer = await (deps.makeRenderer ?? createCliRenderer)({ exitOnCtrlC: false, stdout });
   // The status bar's "due" counts down as cards are answered.
-  const showDue = (): void => {
-    const due = cards.length - review.tally.reviewed;
+  const showDue = (tally: ReviewTally): void => {
+    const due = cards.length - tally.reviewed;
     shell.mount(statusBarPrefab, { mastery: [], reviewDebt: due, keys: KEYS }, "pinned");
   };
   const submit = (text: string): void => {
-    review
-      .submit(text)
-      .then(showDue)
-      .catch((e) => shell.showNotice(`Not taken: ${String(e)}`, "error"));
+    review.submit(text).catch((e) => shell.showNotice(`Not taken: ${String(e)}`, "error"));
   };
   const shell = new Shell(renderer, client, { input: { submit }, clock, mode: deps.mode });
-  const review = new CardReview(shell, client, cards);
-  showDue();
+  const review = new CardReview(shell, client, cards, showDue);
+  showDue(review.tally);
 
   let stopped = false;
   let quit: (tally: ReviewTally) => void = () => {};
@@ -126,14 +124,25 @@ export async function startReviewSession(
     renderer.destroy();
     recorder?.close();
   };
-  // Ctrl-C quits. `q` quits only after Tab took focus off the composer (a letter typed there is an
-  // answer); Tab again goes back to it.
+  // Ctrl-C quits. `q` quits only when neither the composer nor a code card's editor has focus (a
+  // letter typed there is an answer). Tab moves focus from the composer to the open code editor if
+  // there is one, from there off both, and from there back to the composer.
   renderer.keyInput.on("keypress", (key: { name: string; ctrl: boolean }) => {
+    const editor = review.codeEditor;
     if (key.ctrl && key.name === "c") stop();
     else if (key.name === "tab") {
-      if (shell.input?.focused === true) shell.input.blur();
+      if (shell.input?.focused === true) {
+        if (editor) editor.focus();
+        else shell.input.blur();
+      } else if (editor?.focused === true) editor.blur();
       else shell.focusInput();
-    } else if (key.name === "q" && !key.ctrl && shell.input?.focused !== true) stop();
+    } else if (
+      key.name === "q" &&
+      !key.ctrl &&
+      shell.input?.focused !== true &&
+      editor?.focused !== true
+    )
+      stop();
   });
 
   const closeSession = () =>
@@ -151,6 +160,5 @@ export async function startReviewSession(
     return tally;
   });
   review.start();
-  shell.focusInput();
   return { shell, review, queued: cards.length, done, stop };
 }

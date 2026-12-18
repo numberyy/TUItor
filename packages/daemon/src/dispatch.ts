@@ -8,6 +8,7 @@ import {
   type CanvasOp,
   type Capability,
   CellsDetail,
+  type CodeTask,
   DifficultyEstimate,
   type Digest,
   type DispatchRequest,
@@ -88,6 +89,7 @@ import {
   type RestrictionDecl,
   Trust,
 } from "./trust";
+import { type RunTests, testRunOf, testSource } from "./turn-rules";
 
 // A Digest sink: where the EventDigest's wake-up Digests go. The server registers one per
 // subscribed session (the socket that sent a Subscribe frame). A session with no subscriber
@@ -151,17 +153,20 @@ const KNOWN_CALLERS: ReadonlySet<Caller> = new Set([
 
 // The daemon-instance capability bundle a route reaches for the methods that touch per-session
 // machinery the Registrar does not own — the EventDigest (emitEvent), the cost meter
-// (reportUsage/sessionUsage), the agent-child lifecycle (startAgent), the sandbox precompute
-// (runCode/gradeCodeAttempt), and the restrictSession apply. Folding these once-special-cased wire
-// methods into the ROUTES table (audit §4 candidate D) means a route handler — not a hand-written
-// if-branch in dispatch() — needs to call them, so they are exposed here behind one typed seam, the
-// same way `approvals`/`pushReviewComponent`/`trust` already reach Dispatch internals from a route.
+// (reportUsage/sessionUsage), the agent-child lifecycle (startAgent), the sandbox runs precomputed for
+// the call (runCode, gradeCodeAttempt and the tests of code questions), and the restrictSession
+// apply. Folding these once-special-cased wire methods into the ROUTES table (audit §4 candidate D)
+// means a route handler — not a hand-written if-branch in dispatch() — needs to call them, so they
+// are exposed here behind one typed seam, the same way `approvals`/`pushReviewComponent`/`trust`
+// already reach Dispatch internals from a route.
 // Every closure binds the live Dispatch, so a route mutates the one authoritative copy (no duplicated
 // state). Pure DELIVERY of the same operations the if-ladder ran — behaviour-preserving by construction.
 type DaemonCtx = {
-  // The sandbox run precomputed BEFORE the transaction (a typed pre-hook; sandbox runs are not
-  // transactional). runCode returns it; gradeCodeAttempt grades on it. Undefined for any other method.
-  prerun: () => RunResult | undefined;
+  // The sandbox run of `source` precomputed BEFORE the transaction (a typed pre-hook; sandbox runs are
+  // not transactional). A source that was not precomputed is a programming error: it throws.
+  ran: (source: string) => RunResult;
+  // Run code against a code question's tests, on the precomputed runs.
+  runTests: RunTests;
   // Feed one raw UI event into the session's EventDigest and STAGE any produced wake (emitEvent).
   ingestEvent: (session: string, event: Event) => void;
   // Has this session been opened in the Registrar? startAgent refuses against a non-session so a
@@ -336,9 +341,9 @@ const GradeExtensionAttemptParams = z.object({
   context: AttemptContext,
 });
 
-// Build the sandbox run for a code Item attempt: the source to execute, its language, and the
-// run's birth provenance. precomputeRun and gradeCodeAttempt share this so the run is constructed
-// once (no duplication, no drift between the precomputed run and the graded one).
+// The sandbox source for a code Item attempt (always JS). precomputeRuns and gradeCodeAttempt share
+// this so the run is constructed once (no duplication, no drift between the precomputed run and the
+// graded one).
 //
 // predict_output runs the read-only starter and grades on its stdout. fix_this / fill_in_blank
 // runs the learner's edited source, then evaluates the execution-check expression as the program's
@@ -346,16 +351,9 @@ const GradeExtensionAttemptParams = z.object({
 // captured into locals (__B/__S) at the very top, BEFORE the learner code runs, so a learner who
 // shadows globalThis.Boolean/String cannot forge the verdict (C2): the verdict is computed with
 // the pre-learner intrinsics and travels the value channel, which no learner statement can hijack.
-function buildCodeRun(
-  body: ItemBody & { format: "code_task" },
-  response: string,
-  provenance: Provenance,
-): { source: string; language: "js"; provenance: Provenance } {
-  if ((body.activity ?? "fix_this") === "predict_output") {
-    return { source: body.starter ?? "", language: "js", provenance };
-  }
-  const source = `const __B=Boolean,__S=String;\n${response}\n;(__B(${body.executionCheck}))`;
-  return { source, language: "js", provenance };
+function codeRunSource(body: ItemBody & { format: "code_task" }, response: string): string {
+  if ((body.activity ?? "fix_this") === "predict_output") return body.starter ?? "";
+  return `const __B=Boolean,__S=String;\n${response}\n;(__B(${body.executionCheck}))`;
 }
 
 // The static accident-scan import allowlist (v0.3 prereqs §3; ADR-0006). A Generated Component may
@@ -870,9 +868,9 @@ const ROUTES = {
   tutorTurn: route({
     params: TutorTurnParams,
     callers: ["agent"],
-    handle: ({ reg }, p, session) => {
+    handle: ({ reg, daemon }, p, session) => {
       if (!session) return refuseResult("tutorTurn", "a tutor turn must name its session");
-      const recorded = reg.recordTutorTurn(session, p);
+      const recorded = reg.recordTutorTurn(session, p, daemon.runTests);
       if (!recorded.ok) return recorded;
       const state = reg.trackState(session);
       if (!state.ok) return state;
@@ -895,7 +893,7 @@ const ROUTES = {
       const recorded =
         before.value.posture === "answer"
           ? ok({ recorded: false as const })
-          : reg.recordReply(session, p);
+          : reg.recordReply(session, p, daemon.runTests);
       if (!recorded.ok) return recorded;
       daemon.ingestEvent(session, { kind: "learner_message", atMs: req.context.nowMs, text });
       if (!recorded.value.recorded) return recorded;
@@ -916,9 +914,9 @@ const ROUTES = {
   reviewCard: route({
     params: ReviewCardParams,
     callers: ["renderer"],
-    handle: ({ reg }, p, session) => {
+    handle: ({ reg, daemon }, p, session) => {
       if (!session) return refuseResult("reviewCard", "a review answer must name its session");
-      return reg.reviewCard(session, p);
+      return reg.reviewCard(session, p, daemon.runTests);
     },
   }),
   // startAgent spawns and tracks the per-session agent child (ADR-0017, design §2). One agent per
@@ -964,14 +962,10 @@ const ROUTES = {
   // an internal error (throw), never a silent re-run.
   runCode: route({
     params: RunRequest,
-    handle: ({ daemon }) => {
-      const prerun = daemon.prerun();
-      if (!prerun) throw new Error("runCode: no precomputed run");
-      return ok(prerun);
-    },
+    handle: ({ daemon }, p) => ok(daemon.ran(p.source)),
   }),
   // gradeCodeAttempt: execution-checked grading (roadmap 02 exit criterion 2). The sandbox ran BEFORE
-  // the transaction (precomputeRun); this consumes that result and hands the run to the Grader's
+  // the transaction (precomputeRuns); this consumes that result and hands the run to the Grader's
   // deterministic strategy, which decides correctness by execution (the run-result→correct decision now
   // lives in grader.ts, not inline here — ADR-0012, audit §4 candidate C). The attempt then records
   // through the Registrar as an ordinary deterministic `attempted` Signal — zero model involvement, and
@@ -990,12 +984,9 @@ const ROUTES = {
         );
       }
       const activity = item.body.activity ?? "fix_this";
-      // The run is guaranteed precomputed for a valid code Item (precomputeRun builds it from the same
-      // body). Its absence means the precompute path and this one disagree on what counts as runnable —
-      // a programming bug, not a learner outcome — so throw an internal error rather than silently
-      // re-deriving a run and masking the divergence.
-      const run = daemon.prerun();
-      if (!run) throw new Error(`gradeCodeAttempt: no precomputed run for code item ${p.item}`);
+      // The run is guaranteed precomputed for a valid code Item (precomputeRuns builds it from the same
+      // body); `ran` throws when it was not, a programming bug, not a learner outcome.
+      const run = daemon.ran(codeRunSource(item.body, p.response));
       // The Grader's deterministic strategy reads the run by activity (predict_output → stdout match;
       // fix_this/fill_in_blank → execution-check value) and applies the hint cap. The deterministic
       // strategy never defers, so the GradeReport is always present; `correct` is reported back to the
@@ -2190,10 +2181,10 @@ export class Dispatch {
   // The QuickJS sandbox (v0.2): brokers run_code and execution-checked grading off the main
   // thread behind a WASM boundary. Lazily spawns its worker on first run.
   private readonly sandbox = new Sandbox();
-  // The sandbox run precomputed for the in-flight call BEFORE the transaction opened (sandbox runs
-  // are not transactional). dispatch() consumes it for runCode / gradeCodeAttempt; undefined for
-  // every other method. Set once per handle() and cleared after the transaction.
-  private prerun: RunResult | undefined;
+  // The sandbox runs precomputed for the in-flight call BEFORE the transaction opened (sandbox runs
+  // are not transactional), by source. Routes read them through `ran`; empty for a call that runs no
+  // code. Set once per handle() and cleared after the transaction.
+  private runs = new Map<string, RunResult>();
   // One EventDigest per session, created lazily on the first event. In-memory like the
   // Canvas's mount state — a session's wake economy is ephemeral; the durable record is the
   // Journal and the Registrar.
@@ -2429,7 +2420,7 @@ export class Dispatch {
     // does no DB I/O, so holding the write lock across it would be pure contention for nothing. The
     // precomputed result is stashed for dispatch() to consume; it is cleared after, so a non-sandbox
     // call never sees a stale run.
-    this.prerun = this.precomputeRun(req);
+    this.runs = this.precomputeRuns(req);
     // Reset the push staging buffer for this call (F-COMMIT): dispatch()/ingestEvent stage their
     // canvas/digest pushes here; they flush only after the transaction commits.
     this.pendingPushes = [];
@@ -2468,8 +2459,8 @@ export class Dispatch {
       } catch {}
       return response;
     } finally {
-      // Clear the precomputed run so the next (possibly non-sandbox) call never reads a stale one.
-      this.prerun = undefined;
+      // Clear the precomputed runs so the next call never reads a stale one.
+      this.runs = new Map();
       // Drop any staged pushes still here — on the rollback path they were never flushed, so a
       // rolled-back call delivers nothing; on the success path flushPushes already drained them.
       this.pendingPushes = [];
@@ -2551,7 +2542,9 @@ export class Dispatch {
           sessions: this.sessions,
           library: this.library,
           daemon: {
-            prerun: () => this.prerun,
+            ran: (source) => this.ran(source),
+            runTests: (code, task) =>
+              testRunOf(this.ran(testSource(code, task.tests)), task.tests.length),
             ingestEvent: (s, event) => this.ingestEvent(s, event),
             sessionExists: (s) => this.reg.sessionExists(s),
             startAgent: (s, adapter) => this.startAgent(s, adapter),
@@ -2632,42 +2625,55 @@ export class Dispatch {
     return this.trust.isRestricted(session);
   }
 
-  // Precompute the sandbox run for a sandbox-brokered method BEFORE the DB transaction opens, so the
-  // run (which can block on a runaway and does no DB I/O) never holds a write lock. Returns the
-  // RunResult dispatch() will consume, or undefined for a non-sandbox method or a request that can
-  // refuse before running (malformed params, a missing/non-code Item). Reads here are read-only.
-  private precomputeRun(req: DispatchRequest): RunResult | undefined {
+  // Precompute the sandbox runs a call needs BEFORE the DB transaction opens, so a run (which can block
+  // on a runaway and does no DB I/O) never holds a write lock: runCode's source, a code Item attempt,
+  // and the tests of a code question (the tutor's model answer and starter when it asks one, the
+  // learner's code in a lesson or a review). A request that refuses before it runs anything (malformed
+  // params, no such Item or question) gets no run. Reads here are read-only. The seed is the in-flight
+  // context's (seed ?? nowMs), so a run is deterministic and replays byte-identically (ADR-0010); a run
+  // never throws: a guest fault, limit hit or worker crash is a structured RunResult.
+  private precomputeRuns(req: DispatchRequest): Map<string, RunResult> {
     const session = sessionOf(req);
-    if (req.method === "runCode") {
-      const rp = RunRequest.safeParse(req.params);
-      if (!rp.success) return undefined;
-      return this.runCode(rp.data.source, rp.data.language, session);
-    }
-    if (req.method === "gradeCodeAttempt") {
-      const gp = GradeCodeAttemptParams.safeParse(req.params);
-      if (!gp.success || session === null) return undefined;
-      const item = this.reg.itemState(gp.data.item);
-      if (item?.body.format !== "code_task") return undefined;
-      const built = buildCodeRun(item.body, gp.data.response, {
-        sessionId: session,
-        tainted: this.reg.sessionRestricted(session),
-      });
-      return this.sandbox.run({ ...built, seed: this.seed });
-    }
-    return undefined;
-  }
-
-  // Run guest source in the QuickJS sandbox and stamp the result with the calling session's
-  // provenance. The seed is the in-flight context's (seed ?? nowMs), so the run is deterministic
-  // and replays byte-identically (ADR-0010). The run never throws — a guest fault, limit hit, or
-  // worker crash is a structured RunResult so Dispatch always returns ok with a result the renderer
-  // can display (the degradation ladder lands on text).
-  private runCode(source: string, language: "js" | "ts", session: string | null): RunResult {
+    const runs = new Map<string, RunResult>();
     const provenance: Provenance = {
       sessionId: session ?? "",
       tainted: session ? this.reg.sessionRestricted(session) : false,
     };
-    return this.sandbox.run({ source, language, seed: this.seed, provenance });
+    const run = (source: string, language: "js" | "ts") => {
+      runs.set(source, this.sandbox.run({ source, language, seed: this.seed, provenance }));
+    };
+    const runTests = (code: string, task: CodeTask) =>
+      run(testSource(code, task.tests), task.language);
+    if (req.method === "runCode") {
+      const p = RunRequest.safeParse(req.params);
+      if (p.success) run(p.data.source, p.data.language);
+    } else if (req.method === "gradeCodeAttempt") {
+      const p = GradeCodeAttemptParams.safeParse(req.params);
+      const item = p.success && session !== null ? this.reg.itemState(p.data.item) : undefined;
+      if (p.success && item?.body.format === "code_task")
+        run(codeRunSource(item.body, p.data.response), "js");
+    } else if (req.method === "tutorTurn") {
+      const q = TutorTurnParams.safeParse(req.params).data?.question;
+      if (q?.code !== undefined) {
+        runTests(q.modelAnswer, q.code);
+        runTests(q.code.starter, q.code);
+      }
+    } else if (req.method === "answer") {
+      const p = AnswerParams.safeParse(req.params).data;
+      const task = p?.kind === "code" && session ? this.reg.openQuestion(session)?.code : undefined;
+      if (p?.kind === "code" && task !== undefined) runTests(p.code, task);
+    } else if (req.method === "reviewCard") {
+      const p = ReviewCardParams.safeParse(req.params).data;
+      const task = p ? this.reg.turnQuestion(p.track, p.card)?.code : undefined;
+      if (p?.reply.kind === "code" && task !== undefined) runTests(p.reply.code, task);
+    }
+    return runs;
+  }
+
+  private ran(source: string): RunResult {
+    const run = this.runs.get(source);
+    if (run === undefined) throw new Error("no sandbox run was precomputed for this source");
+    return run;
   }
 
   // Push the review-to-unlock TRIGGER to the session's live canvas sink (P1-6; ADR-0019/0020). Mirrors

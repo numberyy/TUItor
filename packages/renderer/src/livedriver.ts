@@ -601,12 +601,13 @@ export class LiveDriver {
   }
 
   // The live widget the host's Tab key cycles focus to (F-FOCUS) — the most-recently-mounted
-  // interactive artifact, else the pinned overview-map revisit surface (G13/I3) when one is live so the
-  // learner can Tab to it to go back across the lesson, else undefined (Tab keeps the footer focused). A
-  // lesson widget always wins the Tab target; the revisit map is the fallback so it never steals focus
-  // from a live quiz/slider yet stays reachable when none holds it.
+  // interactive artifact, else the editor of the lesson's open code question, else the pinned
+  // overview-map revisit surface (G13/I3) when one is live so the learner can Tab to it to go back
+  // across the lesson, else undefined (Tab keeps the footer focused). A lesson widget always wins the
+  // Tab target; the revisit map is the fallback so it never steals focus from a live quiz/slider yet
+  // stays reachable when none holds it.
   active(): Renderable | undefined {
-    return this.activeInteractive ?? this.revisitSurface;
+    return this.activeInteractive ?? this.lesson.codeEditor ?? this.revisitSurface;
   }
 
   // Mount the renderer-side review-to-unlock pane for a quarantined Generated Component the daemon Refused

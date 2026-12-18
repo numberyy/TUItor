@@ -1,14 +1,24 @@
-import { BoxRenderable, bold, fg, type StyledText, TextRenderable } from "@opentui/core";
+import {
+  BoxRenderable,
+  bold,
+  fg,
+  type StyledText,
+  type TextareaRenderable,
+  TextRenderable,
+} from "@opentui/core";
 import type {
+  AnswerParams,
   ConceptLevel,
   Exchange,
   LevelChange,
   LoopPhase,
   Question,
   Reply,
+  TestRun,
   TrackState,
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
+import { CodeBox } from "./codebox";
 import type { Shell } from "./shell";
 import { theme } from "./theme";
 
@@ -18,8 +28,9 @@ import { theme } from "./theme";
 // an answer from `tuitor review` shows as one line. The start of the final test and the end of the
 // course show once. Everything comes from the daemon's TrackState: the one pull when the screen opens
 // and the `track` op each tutorTurn or answer pushes. The composer sends the learner's text through
-// the `answer` route. An `ask` sitting has no exchanges: its lines are the learner's questions (echoed
-// here) and the tutor's `text` answers.
+// the `answer` route; an open code question has its editor on the stage, which sends the code. An
+// `ask` sitting has no exchanges: its lines are the learner's questions (echoed here) and the tutor's
+// `text` answers.
 
 export const OPTION_LETTERS = "ABCDE";
 // A line prefix: the tutor's lines carry one, and their text wraps under itself.
@@ -41,6 +52,9 @@ export class Lesson {
   private readonly shown = { question: 0, reply: 0, verdict: 0 };
   // The phase whose opening line is on screen (the final test, or the end of the course).
   private phaseShown?: LoopPhase;
+  // The turn of the open question, and the editor when it is a code question.
+  private openTurn?: number;
+  private code?: CodeBox;
 
   constructor(
     private readonly shell: Shell,
@@ -74,6 +88,32 @@ export class Lesson {
     }
     this.shell.setThinking(teach && state.owed);
     this.shell.setPlaceholder(placeholderOf(state));
+    this.syncOpen(state);
+  }
+
+  // The textarea of the open code question's editor, if one is open (the host's Tab target).
+  get codeEditor(): TextareaRenderable | undefined {
+    return this.code?.editor;
+  }
+
+  // When the open question changes, focus where the learner answers it: a code question's editor,
+  // mounted on the stage until the question has its reply, else the composer. So text typed after a
+  // key of the neutral state (r, p) goes to the composer, not to the keys.
+  private syncOpen(state: TrackState): void {
+    const open = openOf(state);
+    if (open?.turn === this.openTurn) return;
+    this.openTurn = open?.turn;
+    if (this.code !== undefined) this.shell.unmount(this.code.id);
+    this.code = undefined;
+    const task = open?.question.code;
+    if (open === undefined || task === undefined) {
+      this.shell.focusInput();
+      return;
+    }
+    this.code = new CodeBox(this.shell.renderer, `code-${open.turn}`, task, this.client, (code) =>
+      this.send({ kind: "code", code }, code),
+    );
+    this.shell.mountFocus(this.code);
   }
 
   // False in an `ask` sitting: it has no plan, so the lesson keys (progress, just tell me) do nothing.
@@ -93,10 +133,10 @@ export class Lesson {
       this.showProgress();
       return;
     }
-    const reply: Reply = /^just tell me[.!]?$/i.test(text)
+    const answer: AnswerParams = /^just tell me[.!]?$/i.test(text)
       ? { kind: "tellMe" }
       : { kind: "text", text };
-    await this.send(reply, text);
+    await this.send(answer, text);
   }
 
   async tellMe(): Promise<void> {
@@ -114,13 +154,13 @@ export class Lesson {
     for (const c of state.concepts) this.shell.printLine(mapRow(c, width, currentOf(state)));
   }
 
-  private async send(reply: Reply, typed: string): Promise<void> {
+  private async send(answer: AnswerParams, typed: string): Promise<void> {
     const ask = this.state?.posture === "answer";
     if (ask) {
       this.shell.echoLearnerMessage(typed);
       this.shell.setThinking(true);
     }
-    const res = (await this.client.call({ method: "answer", params: reply })).result;
+    const res = (await this.client.call({ method: "answer", params: answer })).result;
     if (res.outcome === "refusal") {
       this.shell.showNotice(`Not sent: ${res.refusal.reason}`, "error");
       return;
@@ -179,11 +219,12 @@ export class Lesson {
   private printAnswer(e: Exchange): void {
     if (e.phase === "review") return;
     if (e.reply && e.turn > this.shown.reply) {
-      this.shell.echoLearnerMessage(e.reply.kind === "tellMe" ? "just tell me" : e.reply.text);
+      this.shell.echoLearnerMessage(replyText(e.reply));
       this.shown.reply = e.turn;
     }
     if (e.verdict && e.turn > this.shown.verdict) {
       this.shell.printLine(verdictLine(e.verdict, e.misconception));
+      if (e.reply?.kind === "code") printTestRun(this.shell, e.question, e.reply.run);
       this.shown.verdict = e.turn;
     }
   }
@@ -214,7 +255,8 @@ export class Lesson {
   }
 }
 
-// A question as transcript lines: its text after `prefix`, then its options lettered A–E.
+// A question as transcript lines: its text after `prefix`, then its options lettered A–E, or the tests
+// a code answer must pass.
 export function printQuestion(shell: Shell, q: Question, prefix: LinePrefix): void {
   shell.printLine({ chunks: [bold(fg(theme.text)(q.text))] } as StyledText, prefix);
   (q.options ?? []).forEach((option, i) => {
@@ -223,6 +265,28 @@ export function printQuestion(shell: Shell, q: Question, prefix: LinePrefix): vo
       INDENT,
     );
   });
+  if (q.code === undefined) return;
+  shell.printLine(muted("tests the app runs on your code:"), INDENT);
+  for (const test of q.code.tests) shell.printLine(muted(`  ${test}`), INDENT);
+}
+
+// The result of a code answer's tests: how many passed, and the tests it failed (or why the code did
+// not run).
+export function printTestRun(shell: Shell, q: Question, run: TestRun): void {
+  if (run.error !== undefined) {
+    shell.printLine(muted(`your code did not run: ${run.error}`), INDENT);
+    return;
+  }
+  const passed = run.passed.filter(Boolean).length;
+  shell.printLine(muted(`${passed} of ${run.passed.length} tests pass`), INDENT);
+  (q.code?.tests ?? []).forEach((test, i) => {
+    if (run.passed[i] !== true) shell.printLine(muted(`  ✗ ${test}`), INDENT);
+  });
+}
+
+export function replyText(reply: Reply): string {
+  if (reply.kind === "tellMe") return "just tell me";
+  return reply.kind === "code" ? reply.code : reply.text;
 }
 
 // How far the loop has moved: turns, then whether the last turn has its reply and its verdict.
@@ -231,10 +295,15 @@ function progressOf(state: TrackState): number {
   return state.turns * 4 + (last?.reply ? 2 : 0) + (last?.verdict ? 1 : 0);
 }
 
+// The lesson question waiting for the learner's reply, if one is.
+function openOf(state: TrackState): Exchange | undefined {
+  if (state.posture === "answer" || state.owed || state.phase === "done") return undefined;
+  return state.exchanges.findLast((e) => e.phase !== "review");
+}
+
 // The concept of the open question, if one is open.
 function currentOf(state: TrackState): string | undefined {
-  if (state.owed || state.phase === "done") return undefined;
-  return state.exchanges.findLast((e) => e.phase !== "review")?.question.concept;
+  return openOf(state)?.question.concept;
 }
 
 function phaseText(state: TrackState): string {
@@ -255,10 +324,9 @@ function phaseText(state: TrackState): string {
 function placeholderOf(state: TrackState): string {
   if (state.posture === "answer") return "ask a question…";
   if (state.phase === "done") return "the course is complete · tab, then q to quit";
-  const open = state.owed
-    ? undefined
-    : state.exchanges.findLast((e) => e.phase !== "review")?.question;
+  const open = openOf(state)?.question;
   if (!open) return "wait for the next question…";
+  if (open.kind === "code") return 'write your code above, ctrl-s to submit · "just tell me"';
   if (open.kind === "mcq") {
     const last = OPTION_LETTERS[(open.options?.length ?? 1) - 1];
     return `type A–${last}, or say what you think · "just tell me"`;

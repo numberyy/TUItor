@@ -307,10 +307,20 @@ describe("memory: cards, re-tests, review and the final test (spec 12 §6.5)", (
       label: "rule out half",
     });
     expect(
-      refusal(call("reviewCard", { track: "track:bs", card: 1, text: "maybe" }, "renderer")),
+      refusal(
+        call(
+          "reviewCard",
+          { track: "track:bs", card: 1, reply: { kind: "text", text: "maybe" } },
+          "renderer",
+        ),
+      ),
     ).toContain("pick one of the options");
     const missed = okValue(
-      call("reviewCard", { track: "track:bs", card: 1, text: "B" }, "renderer"),
+      call(
+        "reviewCard",
+        { track: "track:bs", card: 1, reply: { kind: "text", text: "B" } },
+        "renderer",
+      ),
     ) as { verdict: string; changes: unknown[]; dueMs: number };
     expect(missed.verdict).toBe("wrong");
     expect(missed.changes).toEqual([
@@ -323,7 +333,13 @@ describe("memory: cards, re-tests, review and the final test (spec 12 §6.5)", (
     expect(s).toMatchObject({ owed: true, turns: 6 });
     expect(s.exchanges.at(-1)).toMatchObject({ phase: "review", retestOf: 1, verdict: "wrong" });
     expect(
-      refusal(call("reviewCard", { track: "track:bs", card: 6, text: "A" }, "renderer")),
+      refusal(
+        call(
+          "reviewCard",
+          { track: "track:bs", card: 6, reply: { kind: "text", text: "A" } },
+          "renderer",
+        ),
+      ),
     ).toContain("not a card");
   });
 
@@ -380,6 +396,29 @@ describe("memory: cards, re-tests, review and the final test (spec 12 §6.5)", (
     expect(refusal(call("tutorTurn", { turn: n, question: free("bounds") }))).toContain("complete");
   });
 
+  test("an app-graded last question of the final test ends the course in the answer, with no tutor turn", () => {
+    const { call, state } = placed(2);
+    let n = 5;
+    for (const p of [...PLAN, ...PLAN]) {
+      okValue(call("tutorTurn", { turn: n++, question: mcq(p.id, 2) }));
+      okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    }
+    expect(state().final).toEqual({ asked: 4, length: 5, left: [] });
+    okValue(
+      call("tutorTurn", {
+        turn: n++,
+        question: code("bounds", { targetLevel: 2, form: "connect" }),
+      }),
+    );
+    expect(okValue(call("answer", { kind: "code", code: RIGHT }, "renderer"))).toMatchObject({
+      verdict: "correct",
+      state: { phase: "done", owed: false },
+    });
+    expect(refusal(call("tutorTurn", { turn: n, grade: { verdict: "correct" } }))).toContain(
+      "complete",
+    );
+  });
+
   test("home and the model screen read the same levels as the lesson", () => {
     const { call, state } = placed();
     okValue(call("tutorTurn", { turn: 5, question: mcq("halving", 2) }));
@@ -410,5 +449,108 @@ describe("memory: cards, re-tests, review and the final test (spec 12 §6.5)", (
         due: 6,
       },
     ]);
+  });
+});
+
+// A code question: write sum(xs). Its model answer passes both tests; its starter passes none.
+function code(concept: string, extra: Record<string, unknown> = {}) {
+  return {
+    concept,
+    targetLevel: 2,
+    form: "apply" as const,
+    kind: "code" as const,
+    text: "Write sum(xs): the sum of the numbers in xs.",
+    code: {
+      language: "js" as const,
+      starter: "function sum(xs) {\n  // your code\n}",
+      tests: ["sum([1, 2, 3]) === 6", "sum([]) === 0"],
+    },
+    modelAnswer: "function sum(xs) { return xs.reduce((a, b) => a + b, 0); }",
+    ...extra,
+  };
+}
+
+const RIGHT = "function sum(xs) { return xs.reduce((a, b) => a + b, 0); }";
+// Fails on the empty list: reduce with no start value throws.
+const HALF = "function sum(xs) { return xs.reduce((a, b) => a + b); }";
+
+describe("code questions and code cards: the app runs the tests, no model", () => {
+  test("a code question is checked when the tutor asks it: the model answer must pass, the starter fail", () => {
+    const { call } = setup();
+    const wrongAnswer = code("halving", { modelAnswer: HALF });
+    expect(refusal(call("tutorTurn", { turn: 1, plan: PLAN, question: wrongAnswer }))).toContain(
+      "it fails: sum([]) === 0",
+    );
+    const solved = code("halving", { code: { ...code("halving").code, starter: RIGHT } });
+    expect(refusal(call("tutorTurn", { turn: 1, plan: PLAN, question: solved }))).toContain(
+      "already passes",
+    );
+    okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: code("halving") }));
+  });
+
+  test("the learner's code is graded by its tests; a typed message is not run as code", () => {
+    const { call, state } = setup();
+    okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: code("halving") }));
+    // A message on a placement code question goes to the tutor ungraded.
+    const message = okValue(call("answer", { kind: "text", text: "what is xs?" }, "renderer"));
+    expect(message).toMatchObject({ recorded: true });
+    expect(message).not.toHaveProperty("verdict");
+    expect(state().owed).toBe(true);
+    okValue(call("tutorTurn", { turn: 2, question: code("halving") }));
+    const graded = okValue(call("answer", { kind: "code", code: HALF }, "renderer"));
+    expect(graded).toMatchObject({ recorded: true, verdict: "partial" });
+    const last = state().exchanges.at(-1);
+    expect(last?.reply).toEqual({
+      kind: "code",
+      code: HALF,
+      run: { passed: [true, false] },
+    });
+    // The tutor may not grade code.
+    expect(
+      refusal(
+        call("tutorTurn", { turn: 3, grade: { verdict: "correct" }, question: free("bounds") }),
+      ),
+    ).toContain("the app already graded the last reply (partial)");
+    // Code for a question that is not a code question is refused.
+    okValue(call("tutorTurn", { turn: 3, question: free("bounds") }));
+    expect(refusal(call("answer", { kind: "code", code: RIGHT }, "renderer"))).toContain(
+      "not a code question",
+    );
+  });
+
+  test("a code card comes back in review: it takes code, runs the tests, and a miss lowers the level", () => {
+    const { call, state } = setup();
+    okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: mcq("halving", 2) }));
+    okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    for (const [n, p] of PLAN.slice(1).entries()) {
+      okValue(call("tutorTurn", { turn: n + 2, question: mcq(p.id, 2) }));
+      okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    }
+    okValue(call("tutorTurn", { turn: 5, question: code("halving") }));
+    expect(okValue(call("answer", { kind: "code", code: RIGHT }, "renderer"))).toMatchObject({
+      verdict: "correct",
+    });
+    expect(state().concepts[0]).toMatchObject({ id: "halving", level: 2 });
+    const later = 30 * DAY;
+    const due = okValue(call("dueCards", {}, "renderer", later)) as DueCard[];
+    const card = due.find((c) => c.question.kind === "code");
+    expect(card).toMatchObject({
+      card: 5,
+      question: { code: { tests: ["sum([1, 2, 3]) === 6", "sum([]) === 0"] } },
+    });
+    const answer = (reply: unknown) =>
+      call("reviewCard", { track: "track:bs", card: 5, reply }, "renderer", later);
+    expect(refusal(answer({ kind: "text", text: "A" }))).toContain("answered with code");
+    const missed = okValue(answer({ kind: "code", code: "function sum(xs) { return 1; }" }));
+    expect(missed).toMatchObject({
+      verdict: "wrong",
+      run: { passed: [false, false] },
+      changes: [{ concept: "halving", from: "2", to: "1" }],
+    });
+    // A right review answer reschedules the card but never raises the level.
+    expect(okValue(answer({ kind: "code", code: RIGHT }))).toMatchObject({
+      verdict: "correct",
+      changes: [],
+    });
   });
 });

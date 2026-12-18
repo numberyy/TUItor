@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
+  type AnswerParams,
   type ArtifactRef,
   type ConceptLevel,
   type DueCard,
@@ -17,6 +18,7 @@ import {
   Plan,
   type PlanEntry,
   type Provenance,
+  type Question,
   Question as QuestionSchema,
   type Refusal,
   type Reply,
@@ -54,6 +56,8 @@ import {
   explainAllowed,
   finalOf,
   gradeChoice,
+  gradeCode,
+  gradeReply,
   lessonRows,
   levelChanges,
   levelsOf,
@@ -61,6 +65,7 @@ import {
   overallOf,
   phaseOf,
   placementLength,
+  type RunTests,
   refuseTurn,
   retestCard,
   type TurnRow,
@@ -2124,17 +2129,19 @@ export class Registrar {
 
   // Record the model's turn after the teaching rules pass: the plan (first turn), the grade of the
   // last reply (and its card), and the new question — one transaction. A turn whose grade completes
-  // the course has no question. Returns what it changed on the skill map.
+  // the course has no question. A code question's tests run through `runTests`. Returns what it
+  // changed on the skill map.
   recordTutorTurn(
     session: string,
     turn: TutorTurnParams,
+    runTests: RunTests,
   ): Result<{ turn: number; changes: LevelChange[] }> {
     const track = this.trackOfSession(session);
     if (track === null) return refuse("tutorTurn", `session ${session} has no Track`);
     const rows = this.turnRows(track);
     const plan = this.turnPlan(track);
     const target = this.targetLevel(track);
-    const reason = refuseTurn(plan, rows, target, turn);
+    const reason = refuseTurn(plan, rows, target, turn, runTests);
     if (reason !== undefined)
       return refuse("tutorTurn", reason, [
         { method: "tutorTurn", description: "send a corrected turn" },
@@ -2179,14 +2186,15 @@ export class Registrar {
     return ok({ turn: turn.turn, changes: levelChanges(before, this.levelsNow(track)) });
   }
 
-  // Record the learner's reply to the open lesson question. A reply to a multiple-choice question that
-  // names an option is graded here, by the daemon; "just tell me" on a test question (final test or
-  // re-test) is a wrong answer. A graded reply settles its card, and may bring the app's own re-test
-  // of another card (retestCard). When the tutor already owes a turn, nothing is recorded: the call
-  // only wakes the tutor again (`recorded: false`), which is also how a failed turn retries.
+  // Record the learner's reply to the open lesson question, graded by the daemon when it can be
+  // (gradeReply): an option of a multiple-choice question, code (its tests run through `runTests`), and
+  // "just tell me" on a test question. A graded reply settles its card, and may bring the app's own
+  // re-test of another card (retestCard). When the tutor already owes a turn, nothing is recorded: the
+  // call only wakes the tutor again (`recorded: false`), which is also how a failed turn retries.
   recordReply(
     session: string,
-    reply: Reply,
+    answer: AnswerParams,
+    runTests: RunTests,
   ): Result<
     | { recorded: false }
     | { recorded: true; verdict?: Verdict; changes: LevelChange[]; retest?: number }
@@ -2199,13 +2207,17 @@ export class Registrar {
     const plan = this.turnPlan(track);
     const target = this.targetLevel(track);
     const before = levelsOf(plan, rows, target);
-    const tested = last.phase === "final" || last.retestOf !== undefined;
-    const verdict =
-      reply.kind === "text" && last.question.kind === "mcq"
-        ? gradeChoice(last.question, reply.text)
-        : reply.kind === "tellMe" && tested
-          ? "wrong"
-          : undefined;
+    let reply: Reply;
+    if (answer.kind === "code") {
+      const task = last.question.code;
+      if (task === undefined) return refuse("answer", "the open question is not a code question");
+      reply = { ...answer, run: runTests(answer.code, task) };
+    } else {
+      reply = answer;
+    }
+    const graded = gradeReply(last, reply);
+    if ("refuse" in graded) return refuse("answer", graded.refuse);
+    const verdict = graded.verdict;
     const now = this.clock();
     let retest: number | undefined;
     this.db.transaction(() => {
@@ -2234,6 +2246,24 @@ export class Registrar {
       changes,
       ...(retest ? { retest } : {}),
     });
+  }
+
+  // The lesson question waiting for the learner's reply, if one is.
+  openQuestion(session: string): Question | undefined {
+    const track = this.trackOfSession(session);
+    if (track === null) return undefined;
+    const rows = this.turnRows(track);
+    return turnOwed(rows) ? undefined : lessonRows(rows).at(-1)?.question;
+  }
+
+  // The question of turn `n` of a Track (a card's question), if the turn exists.
+  turnQuestion(track: string, n: number): Question | undefined {
+    const row = this.db
+      .query<{ question: string }, [string, number]>(
+        "SELECT question FROM turns WHERE track_id = ? AND n = ?",
+      )
+      .get(track, n);
+    return row ? QuestionSchema.parse(JSON.parse(row.question)) : undefined;
   }
 
   // The cards due now across every Track, for `tuitor review`: oldest due first, no two in a row on
@@ -2277,21 +2307,33 @@ export class Registrar {
     }));
   }
 
-  // The learner's answer to a review card: graded (by the daemon for a multiple-choice card, by the
-  // learner for a free one), recorded as a review row of the card's Track, and the card rescheduled.
-  reviewCard(session: string, p: ReviewCardParams): Result<ReviewCardResult> {
+  // The learner's answer to a review card: graded (by the daemon for a multiple-choice card and, by
+  // running its tests through `runTests`, a code card; by the learner for a free one), recorded as a
+  // review row of the card's Track, and the card rescheduled.
+  reviewCard(session: string, p: ReviewCardParams, runTests: RunTests): Result<ReviewCardResult> {
     const rows = this.turnRows(p.track);
     const card = rows.find((r) => r.n === p.card);
     if (card?.dueMs === undefined)
       return refuse("reviewCard", `turn ${p.card} of ${p.track} is not a card`);
+    const kind = card.question.kind;
+    if (kind !== "free" && p.self !== undefined)
+      return refuse("reviewCard", "the app grades this card, not the learner");
+    if ((kind === "code") !== (p.reply.kind === "code"))
+      return refuse(
+        "reviewCard",
+        kind === "code" ? "a code card is answered with code" : "only a code card takes code",
+      );
+    let reply: Reply;
     let verdict: Verdict | undefined;
-    if (card.question.kind === "mcq") {
-      if (p.self !== undefined)
-        return refuse(
-          "reviewCard",
-          "a multiple-choice card is graded by the app, not by the learner",
-        );
-      verdict = gradeChoice(card.question, p.text);
+    if (p.reply.kind === "code") {
+      const task = card.question.code;
+      if (task === undefined) return refuse("reviewCard", "this code card has no tests");
+      const run = runTests(p.reply.code, task);
+      reply = { ...p.reply, run };
+      verdict = gradeCode(run);
+    } else if (kind === "mcq") {
+      reply = p.reply;
+      verdict = gradeChoice(card.question, p.reply.text);
       if (verdict === undefined)
         return refuse(
           "reviewCard",
@@ -2300,6 +2342,7 @@ export class Registrar {
     } else {
       if (p.self === undefined)
         return refuse("reviewCard", "a free card needs the learner's own grade (self)");
+      reply = p.reply;
       verdict = p.self;
     }
     const plan = this.turnPlan(p.track);
@@ -2312,11 +2355,16 @@ export class Registrar {
         .query(
           "UPDATE turns SET reply = ?, replied_ms = ?, verdict = ? WHERE track_id = ? AND n = ?",
         )
-        .run(JSON.stringify({ kind: "text", text: p.text }), now, verdict, p.track, n);
+        .run(JSON.stringify(reply), now, verdict, p.track, n);
       this.settleCard(p.track, this.turnRows(p.track), n, now);
     })();
     const dueMs = this.turnRows(p.track).find((r) => r.n === p.card)?.dueMs ?? now;
-    return ok({ verdict, changes: levelChanges(before, this.levelsNow(p.track)), dueMs });
+    return ok({
+      verdict,
+      changes: levelChanges(before, this.levelsNow(p.track)),
+      dueMs,
+      ...(reply.kind === "code" ? { run: reply.run } : {}),
+    });
   }
 }
 

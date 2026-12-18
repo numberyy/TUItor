@@ -71,9 +71,13 @@ tuitor --help
   widgets, then tier-2 declarative scenes, generating fresh tier-3 components only when nothing
   reusable fits. The harness executes them; degradation always lands somewhere useful
   (T3 → T2 → T1 → markdown).
+- **Code questions are graded by their tests.** For JavaScript or TypeScript the tutor can ask you
+  to write or fix a small program in an editor; the app runs the question's tests on your code in
+  its sandbox and grades it, with no model call.
 - **Review is offline and zero-token.** A lesson question you answered on your own comes back as a
-  card on a spaced schedule: the app grades a multiple-choice card, and you grade a free card against
-  its model answer. A review miss lowers that Concept's level, so the next lesson goes back to it.
+  card on a spaced schedule: the app grades a multiple-choice card and runs a code card's tests, and
+  you grade a free card against its model answer. A review miss lowers that Concept's level, so the
+  next lesson goes back to it.
 
 ## Trust & privacy
 

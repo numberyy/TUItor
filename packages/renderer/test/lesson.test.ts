@@ -87,7 +87,7 @@ async function lesson(client = new ScriptedClient()) {
     await setup.renderOnce();
     return setup.captureCharFrame();
   };
-  return { driver, client, frame };
+  return { driver, client, frame, shell, input: setup.mockInput };
 }
 
 test("a fresh Track shows only the thinking line: no map, no question", async () => {
@@ -164,6 +164,17 @@ test("the composer sends answers; 'just tell me' is a tellMe; 'show progress' pr
   expect(f).toContain("progress · placement 1/4 · target 4");
 });
 
+test("a new question takes focus back to the composer from the neutral state", async () => {
+  const { driver, shell } = await lesson();
+  driver.apply({ type: "track", state: state([Q1]), changes: [] });
+  shell.input?.blur();
+  const answered: Exchange = { ...Q1, reply: { kind: "tellMe" } };
+  driver.apply({ type: "track", state: state([answered]), changes: [] });
+  shell.input?.blur();
+  driver.apply({ type: "track", state: state([answered, Q2]), changes: [] });
+  expect(shell.input?.focused).toBe(true);
+});
+
 test("a reply the daemon does not record says so and shows the tutor is asked to go on", async () => {
   const client = new ScriptedClient([{ method: "answer", reply: { ok: { recorded: false } } }]);
   const { driver, frame } = await lesson(client);
@@ -192,4 +203,76 @@ test("an ask sitting echoes the question, and the tutor's text answer ends the t
   f = await frame();
   expect(f).toContain("tutor › O(log n): each step halves the range.");
   expect(f).not.toContain("tutor is thinking");
+});
+
+const STARTER = "function sum(xs) {\n  // your code\n}";
+const CODE_Q: Exchange = {
+  turn: 1,
+  phase: "teach",
+  question: {
+    concept: "halving",
+    targetLevel: 2,
+    form: "apply",
+    kind: "code",
+    text: "Write sum(xs).",
+    code: { language: "js", starter: STARTER, tests: ["sum([1, 2]) === 3", "sum([]) === 0"] },
+    modelAnswer: "function sum(xs) { return xs.reduce((a, b) => a + b, 0); }",
+  },
+};
+
+test("a code question opens its editor: ctrl-r runs the code, ctrl-s sends it, the reply shows the tests", async () => {
+  const client = new ScriptedClient([
+    {
+      method: "runCode",
+      reply: {
+        ok: {
+          version: 1,
+          ok: true,
+          output: "printed 3",
+          truncated: false,
+          provenance: { sessionId: "a1", tainted: false },
+        },
+      },
+    },
+    { method: "answer", reply: { ok: { recorded: true } } },
+  ]);
+  const { driver, frame, input } = await lesson(client);
+  driver.apply({ type: "track", state: state([CODE_Q], { phase: "teach" }), changes: [] });
+  let f = await frame();
+  expect(f).toContain("tutor › Write sum(xs).");
+  expect(f).toContain("tests the app runs on your code:");
+  expect(f).toContain("sum([]) === 0");
+  expect(f).toContain("JavaScript · ctrl-s submit · ctrl-r run");
+  expect(f).toContain("function sum(xs) {");
+  // The editor has focus, and the lesson's Tab target is its textarea.
+  expect(driver.active()).toBe(driver.lesson.codeEditor);
+  expect(driver.lesson.codeEditor?.focused).toBe(true);
+  // End goes to the end of the line, not of the whole code, and stays there; Home likewise.
+  input.pressKey("END");
+  input.pressKey("END");
+  expect(driver.lesson.codeEditor?.logicalCursor).toMatchObject({ row: 0, col: 18 });
+  input.pressArrow("down");
+  input.pressKey("HOME");
+  input.pressKey("HOME");
+  expect(driver.lesson.codeEditor?.logicalCursor).toMatchObject({ row: 1, col: 0 });
+  input.pressKey("r", { ctrl: true });
+  await settle();
+  expect(client.last("runCode")?.params).toEqual({ source: STARTER, language: "js" });
+  f = await frame();
+  expect(f).toContain("> printed 3");
+  input.pressKey("s", { ctrl: true });
+  await settle();
+  expect(client.last("answer")?.params).toEqual({ kind: "code", code: STARTER });
+  const answered: Exchange = {
+    ...CODE_Q,
+    reply: { kind: "code", code: STARTER, run: { passed: [true, false] } },
+    verdict: "partial",
+  };
+  driver.apply({ type: "track", state: state([answered], { phase: "teach" }), changes: [] });
+  f = await frame();
+  expect(f).toContain("~ partly right");
+  expect(f).toContain("1 of 2 tests pass");
+  expect(f).toContain("✗ sum([]) === 0");
+  expect(f).not.toContain("ctrl-s submit");
+  expect(driver.lesson.codeEditor).toBeUndefined();
 });

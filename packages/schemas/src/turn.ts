@@ -17,7 +17,7 @@ export const QuestionForm = z.enum([
 ]);
 export type QuestionForm = z.infer<typeof QuestionForm>;
 
-export const QuestionKind = z.enum(["free", "mcq"]);
+export const QuestionKind = z.enum(["free", "mcq", "code"]);
 export type QuestionKind = z.infer<typeof QuestionKind>;
 
 // A short Concept id inside one Track's plan ("halving"); the daemon keeps Concept ids unique across
@@ -25,6 +25,25 @@ export type QuestionKind = z.infer<typeof QuestionKind>;
 export const ConceptKey = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "lowercase letters, digits and dashes, at most 40");
+
+// The program of a code question: the code the learner starts from, and the tests the app runs on
+// their answer, in a sandbox and with no model. A test is one expression that is true for a right
+// answer.
+export const CodeTask = z.object({
+  language: z
+    .enum(["js", "ts"])
+    .describe("JavaScript or TypeScript; it runs in a sandbox: no imports, no DOM, no Node APIs"),
+  starter: z
+    .string()
+    .max(2000)
+    .describe("the code the learner edits: a stub to complete, or a version with a bug to fix"),
+  tests: z
+    .array(z.string().min(1).max(200))
+    .min(1)
+    .max(6)
+    .describe("1 to 6 expressions, each true for a right answer, e.g. sum([1, 2]) === 3"),
+});
+export type CodeTask = z.infer<typeof CodeTask>;
 
 export const Question = z.object({
   concept: ConceptKey.describe("the id of the Concept this question checks"),
@@ -36,7 +55,7 @@ export const Question = z.object({
     .describe("the level a correct answer is evidence for"),
   form: QuestionForm,
   kind: QuestionKind.describe(
-    "free: the learner types an answer; mcq: the learner picks an option",
+    "free: the learner types an answer; mcq: the learner picks an option; code: the learner writes code that the app tests",
   ),
   text: z.string().min(1).describe("the one question, plain text, no LaTeX"),
   options: z.array(z.string().min(1)).optional().describe("mcq only: 3 to 5 options"),
@@ -46,7 +65,11 @@ export const Question = z.object({
     .min(0)
     .optional()
     .describe("mcq only: the index of the right option"),
-  modelAnswer: z.string().min(1).describe("a short correct answer, kept for review"),
+  code: CodeTask.optional().describe("code only: the starter code and the tests"),
+  modelAnswer: z
+    .string()
+    .min(1)
+    .describe("a short correct answer, kept for review; for code, the whole right program"),
 });
 export type Question = z.infer<typeof Question>;
 
@@ -84,11 +107,24 @@ export type TutorTurn = z.infer<typeof TutorTurn>;
 export const TutorTurnParams = TutorTurn.extend({ turn: z.number().int().min(1) });
 export type TutorTurnParams = z.infer<typeof TutorTurnParams>;
 
-// One learner action in the loop: typed text (an answer, or a message to the tutor), or "just tell
-// me" on the open question.
+// The app's run of code against a code question's tests: whether each test passed, in order, and the
+// error when the code itself did not run.
+export const TestRun = z.object({
+  passed: z.array(z.boolean()),
+  error: z.string().optional(),
+});
+export type TestRun = z.infer<typeof TestRun>;
+
+// The learner's code, sent from the code editor (never from the composer, so a typed message is never
+// run as code).
+const CodeAnswer = z.object({ kind: z.literal("code"), code: z.string().min(1).max(4000) });
+
+// One learner action in the loop: typed text (an answer, or a message to the tutor), "just tell me" on
+// the open question, or code for a code question.
 export const AnswerParams = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), text: z.string().min(1) }),
   z.object({ kind: z.literal("tellMe") }),
+  CodeAnswer,
 ]);
 export type AnswerParams = z.infer<typeof AnswerParams>;
 
@@ -98,7 +134,7 @@ export const LoopPhase = z.enum(["start", "placement", "teach", "final", "done"]
 export type LoopPhase = z.infer<typeof LoopPhase>;
 
 // The phase a turn row was asked in. `review` rows come from `tuitor review`: they are not part of the
-// lesson, but their verdicts count for the levels like every other Check.
+// lesson, and like a re-test their verdicts can only lower a level.
 export const RowPhase = z.enum(["placement", "teach", "final", "review"]);
 export type RowPhase = z.infer<typeof RowPhase>;
 
@@ -111,9 +147,11 @@ export const ConceptLevel = z.object({
 });
 export type ConceptLevel = z.infer<typeof ConceptLevel>;
 
+// A recorded reply. Code is kept with the app's run of its tests.
 export const Reply = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), text: z.string() }),
   z.object({ kind: z.literal("tellMe") }),
+  CodeAnswer.extend({ run: TestRun }),
 ]);
 export type Reply = z.infer<typeof Reply>;
 
@@ -205,19 +243,25 @@ export const DueCard = z.object({
 });
 export type DueCard = z.infer<typeof DueCard>;
 
-// The learner's answer to a review card: the typed text, and for a free question their own grade
-// after they saw the model answer (the daemon grades a multiple-choice answer itself).
+// The learner's answer to a review card: typed text, or code for a code card; for a free card also
+// their own grade after they saw the model answer (the daemon grades a multiple-choice answer and runs
+// the tests of a code card itself).
 export const ReviewCardParams = z.object({
   track: z.string(),
   card: z.number().int().min(1),
-  text: z.string(),
+  reply: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("text"), text: z.string() }),
+    CodeAnswer,
+  ]),
   self: Verdict.optional(),
 });
 export type ReviewCardParams = z.infer<typeof ReviewCardParams>;
 
+// `run` is the test run of a code card's answer.
 export const ReviewCardResult = z.object({
   verdict: Verdict,
   changes: z.array(LevelChange),
   dueMs: z.number().int(),
+  run: TestRun.optional(),
 });
 export type ReviewCardResult = z.infer<typeof ReviewCardResult>;
