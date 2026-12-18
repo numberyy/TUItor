@@ -9,8 +9,6 @@ import {
   codexAuthStatus,
   codexLogout,
   codexModelRuntime,
-  importFromCodexHome,
-  mapCodexHomeCredential,
   runCodexLogin,
   verifyCodexCredential,
 } from "../src/index";
@@ -23,21 +21,6 @@ import {
 
 let dir: string;
 
-// A synthetic ~/.codex/auth.json shaped exactly like the real Codex CLI's (auth_mode, null
-// OPENAI_API_KEY, tokens{ id_token, access_token, refresh_token, account_id }, last_refresh). The
-// token strings are obvious fakes — no real secret ever appears in a test.
-const FAKE_CODEX_HOME = {
-  auth_mode: "chatgpt",
-  OPENAI_API_KEY: null,
-  tokens: {
-    id_token: "fake.id.token",
-    access_token: "fake-access-token",
-    refresh_token: "fake-refresh-token",
-    account_id: "acct_fake_123",
-  },
-  last_refresh: "2026-06-13T00:00:00Z",
-};
-
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "tuitor-codex-auth-"));
 });
@@ -45,12 +28,6 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
-
-function writeFakeCodexHome(): string {
-  const path = join(dir, "fake-codex-auth.json");
-  writeFileSync(path, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
-  return path;
-}
 
 // pi's runtime over the temp auth.json with a fake Codex provider: `login` is the injected flow, and
 // every refresh is counted (and fails when `refreshFails` is set). It serves no models.
@@ -93,70 +70,6 @@ function storeCredential(credential: OAuthCredential): void {
   });
 }
 
-describe("mapCodexHomeCredential — Codex CLI tokens map to pi's OAuth shape", () => {
-  test("the tokens.* fields land on pi's credential fields; expires is 0 (refresh on first use)", () => {
-    const cred = mapCodexHomeCredential(FAKE_CODEX_HOME);
-    expect(cred).toEqual({
-      type: "oauth",
-      access: "fake-access-token",
-      refresh: "fake-refresh-token",
-      accountId: "acct_fake_123",
-      expires: 0,
-    });
-  });
-
-  test("a missing tokens object fails loud, never writes a partial credential", () => {
-    expect(() => mapCodexHomeCredential({ auth_mode: "chatgpt" })).toThrow(/no `tokens` object/);
-  });
-
-  test("a missing refresh_token fails loud, naming the field", () => {
-    expect(() =>
-      mapCodexHomeCredential({ tokens: { access_token: "a", account_id: "x" } }),
-    ).toThrow(/tokens\.refresh_token/);
-  });
-});
-
-describe("importFromCodexHome — writes pi's stored credential shape", () => {
-  test("imports the synthetic fixture and the persisted auth.json holds pi's credential", async () => {
-    const source = writeFakeCodexHome();
-    const { accountId } = await importFromCodexHome(dir, source);
-    expect(accountId).toBe("acct_fake_123");
-
-    // The credential is on disk at the stable path, in pi's exact stored shape.
-    const onDisk = JSON.parse(readFileSync(codexAuthPath(dir), "utf-8"));
-    expect(onDisk[CODEX_PROVIDER]).toEqual({
-      type: "oauth",
-      access: "fake-access-token",
-      refresh: "fake-refresh-token",
-      accountId: "acct_fake_123",
-      expires: 0,
-    });
-
-    // pi's status read sees it (pi will refresh on first call).
-    expect(codexAuthStatus(dir).configured).toBe(true);
-  });
-
-  test("an import keeps the other providers already stored in auth.json", async () => {
-    writeFileSync(codexAuthPath(dir), JSON.stringify({ other: { type: "api_key", key: "k" } }));
-    await importFromCodexHome(dir, writeFakeCodexHome());
-    const onDisk = JSON.parse(readFileSync(codexAuthPath(dir), "utf-8"));
-    expect(onDisk.other).toEqual({ type: "api_key", key: "k" });
-    expect(onDisk[CODEX_PROVIDER].refresh).toBe("fake-refresh-token");
-  });
-
-  test("the persisted auth.json is written mode 0600 (local-first secret hygiene)", async () => {
-    await importFromCodexHome(dir, writeFakeCodexHome());
-    const mode = statSync(codexAuthPath(dir)).mode & 0o777;
-    expect(mode).toBe(0o600);
-  });
-
-  test("a missing source file fails loud, never silently writes nothing", async () => {
-    await expect(importFromCodexHome(dir, join(dir, "does-not-exist.json"))).rejects.toThrow(
-      /no file at/,
-    );
-  });
-});
-
 describe("runCodexLogin — device-flow persistence with an injected fake flow", () => {
   test("persists the credential the injected flow returns and surfaces the device code", async () => {
     // The fake device flow returns a credential immediately (no browser, no network) and lets us
@@ -196,6 +109,8 @@ describe("runCodexLogin — device-flow persistence with an injected fake flow",
     expect(onDisk[CODEX_PROVIDER].type).toBe("oauth");
     expect(onDisk[CODEX_PROVIDER].access).toBe("logged-in-access");
     expect(onDisk[CODEX_PROVIDER].refresh).toBe("logged-in-refresh");
+    // Local-first secret hygiene: the credential file is the user's alone.
+    expect(statSync(codexAuthPath(dir)).mode & 0o777).toBe(0o600);
   });
 
   test("a flow that throws (e.g. cancelled) never writes a credential", async () => {
@@ -210,10 +125,18 @@ describe("runCodexLogin — device-flow persistence with an injected fake flow",
 });
 
 describe("codexAuthStatus / codexLogout — presence reflected, tokens never exposed", () => {
-  test("status is unconfigured before login, configured (with account id) after import", async () => {
+  const stored: OAuthCredential = {
+    type: "oauth",
+    access: "fake-access-token",
+    refresh: "fake-refresh-token",
+    accountId: "acct_fake_123",
+    expires: 0,
+  };
+
+  test("status is unconfigured before login, configured (with account id) after", () => {
     expect(codexAuthStatus(dir)).toMatchObject({ provider: CODEX_PROVIDER, configured: false });
 
-    await importFromCodexHome(dir, writeFakeCodexHome());
+    storeCredential(stored);
     const status = codexAuthStatus(dir);
     expect(status.configured).toBe(true);
     expect(status.accountId).toBe("acct_fake_123");
@@ -223,7 +146,7 @@ describe("codexAuthStatus / codexLogout — presence reflected, tokens never exp
   });
 
   test("logout removes the credential; a second logout is a no-op (idempotent)", async () => {
-    await importFromCodexHome(dir, writeFakeCodexHome());
+    storeCredential(stored);
     expect(await codexLogout(dir)).toEqual({ removed: true });
     expect(codexAuthStatus(dir).configured).toBe(false);
     expect(await codexLogout(dir)).toEqual({ removed: false });

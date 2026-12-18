@@ -100,7 +100,7 @@ export async function connectRenderer(
 // sized for full-suite CPU contention (the happy path returns in well under a second — the whole
 // teach→…→schedule flow runs in ≈2s when this file runs ALONE), not a budget the happy path spends —
 // ≈120s at 25ms/try. The agent SUBPROCESS cold start starves badly when the ~19 other real-process
-// test files spawn their own daemon/agent/judge subprocesses concurrently (observed >60s on an 8-core
+// test files spawn their own daemon/agent subprocesses concurrently (observed >60s on an 8-core
 // box at load ~10 — the prior 60s ceiling clipped it); 120s clears that worst case decisively while a
 // warm round-trip still returns in well under a second, so this only widens the worst case, never the norm.
 export async function waitUntil(

@@ -86,7 +86,7 @@ async function seed(conn: Conn): Promise<void> {
     "learnTrack",
     {
       track: EMPTY,
-      topic: "ANIMATE A SPINNING BEYBLADE, T3 STYLE",
+      topic: "ANIMATE A SPINNING BEYBLADE",
       session: "sB",
       posture: "teach",
     },

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CodexAuthStatus, importFromCodexHome } from "@tuitor/agent";
+import { CODEX_PROVIDER, type CodexAuthStatus, codexAuthPath } from "@tuitor/agent";
 import { buildDoctorReport, type DoctorStatus, runDoctor } from "../src/doctor";
 
 // `tuitor doctor` tests. buildDoctorReport is a PURE function of (env, status) — no process globals,
@@ -59,11 +59,10 @@ describe("buildDoctorReport — TERMINAL section", () => {
     );
   });
 
-  test("the honest degradation note is always present", () => {
+  test("the screen-mode note is always present", () => {
     const r = buildDoctorReport({}, { provider: "anthropic", codex: UNCONFIGURED });
     expect(r).toContain("alt-screen is the default");
     expect(r).toContain("TUITOR_SCREEN_MODE=split-footer");
-    expect(r).toContain("braille charts need");
   });
 
   test("split-footer screen mode is reflected from env", () => {
@@ -117,17 +116,17 @@ describe("runDoctor — thin command, never throws, token-free", () => {
   let lines: string[];
   const out = (s: string) => lines.push(s);
 
-  const FAKE_CODEX_HOME = {
-    auth_mode: "chatgpt",
-    OPENAI_API_KEY: null,
-    tokens: {
-      id_token: "fake.id.token",
-      access_token: "fake-access-token",
-      refresh_token: "fake-refresh-token",
-      account_id: "acct_fake_doc",
-    },
-    last_refresh: "2026-06-13T00:00:00Z",
-  };
+  // A stored Codex credential in pi's shape, as `tuitor login` leaves it.
+  function plantCodexCredential(): void {
+    const credential = {
+      type: "oauth",
+      access: "fake-access-token",
+      refresh: "fake-refresh-token",
+      accountId: "acct_fake_doc",
+      expires: 0,
+    };
+    writeFileSync(codexAuthPath(dir), JSON.stringify({ [CODEX_PROVIDER]: credential }));
+  }
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "tuitor-doctor-"));
@@ -162,9 +161,7 @@ describe("runDoctor — thin command, never throws, token-free", () => {
   });
 
   test("a logged-in Codex learner with a valid token reports resolves + accountId + good to go, never the token", async () => {
-    const source = join(dir, "fake-codex-auth.json");
-    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
-    await importFromCodexHome(dir, source);
+    plantCodexCredential();
     probed.length = 0;
     await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk, probeOk);
     const text = lines.join("");
@@ -182,9 +179,7 @@ describe("runDoctor — thin command, never throws, token-free", () => {
   });
 
   test("a Codex credential present but with a dead OAuth token is NOT 'good to go' — it names the re-auth fix", async () => {
-    const source = join(dir, "fake-codex-auth.json");
-    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
-    await importFromCodexHome(dir, source);
+    plantCodexCredential();
     await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyDead, probeOk);
     const text = lines.join("");
     expect(text).toContain("provider: openai-codex (resolves)");
@@ -211,9 +206,7 @@ describe("runDoctor — thin command, never throws, token-free", () => {
   test("a model the account may not use is NOT 'good to go' — it names the model and the fix", async () => {
     // The live failure this check exists for: gpt-5.5 was in pi's catalog, the ChatGPT account refused
     // it, and doctor still said "good to go".
-    const source = join(dir, "fake-codex-auth.json");
-    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
-    await importFromCodexHome(dir, source);
+    plantCodexCredential();
     await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk, probeRefused);
     const text = lines.join("");
     expect(text).toContain("model check: FAILED");
@@ -225,9 +218,7 @@ describe("runDoctor — thin command, never throws, token-free", () => {
   });
 
   test("a refused override model says to unset the override", async () => {
-    const source = join(dir, "fake-codex-auth.json");
-    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
-    await importFromCodexHome(dir, source);
+    plantCodexCredential();
     await runDoctor(
       { TUITOR_DATA_DIR: dir, TUITOR_AGENT_MODEL: "gpt-5.5" },
       out,

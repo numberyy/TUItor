@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { WakeReason } from "@tuitor/schemas";
 import { z } from "zod";
 import { connectAgent, disconnectAgent, runWakeLoop } from "./client";
 import { readProviderConfig } from "./config";
@@ -44,9 +43,8 @@ export function readConfig(env: Record<string, string | undefined>): AgentConfig
 const ScriptSchema = z.array(
   z.object({
     match: z.object({
-      reason: WakeReason.optional(),
       session: z.string().optional(),
-      summaryIncludes: z.array(z.string()).optional(),
+      textIncludes: z.array(z.string()).optional(),
     }),
     moves: z.array(
       z.object({

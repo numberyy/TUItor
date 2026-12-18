@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { CanvasOp } from "@tuitor/schemas";
+import type { LiveOp } from "@tuitor/schemas";
 import type { AgentHandle, AgentSpawnConfig } from "../src/index";
 import { Dispatch, openDb, Registrar } from "../src/index";
 import { req } from "./helpers";
@@ -9,7 +9,7 @@ import { req } from "./helpers";
 // respawned on an unexpected crash under a capped backoff. The real supervisor Bun.spawns the agent
 // entry by PATH (never imports @tuitor/agent). These tests inject a STUB spawn — a controllable,
 // token-free handle — so no real process or terminal is touched and the lifecycle is asserted
-// directly (the pi agent is not part of byte-stable replay, like the judge/mcp children).
+// directly (the pi agent is not part of byte-stable replay).
 
 type StubAgent = AgentHandle & {
   config: AgentSpawnConfig;
@@ -39,9 +39,8 @@ function stubSpawn() {
 
 function openSession(db: ReturnType<typeof openDb>, session: string) {
   const reg = new Registrar(db, () => 1);
-  const hasTrack = db.query<{ id: string }, []>("SELECT id FROM tracks WHERE id = 't'").get();
-  if (!hasTrack) reg.openTrack("t", "Rust", session, false);
-  reg.openSession(session, "t", false);
+  if (!reg.trackExists("t")) reg.openTrack("t", "Rust");
+  reg.openSession(session, "t");
 }
 
 function startAgent(
@@ -58,7 +57,7 @@ describe("startAgent — spawn + config", () => {
   test("startAgent spawns the agent with the session, socket, data dir, and default pi adapter", () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/tuitord.sock",
       dataDir: "/data/tuitor",
       spawn: sp.spawn,
@@ -79,7 +78,7 @@ describe("startAgent — spawn + config", () => {
   test("a scripted adapter is carried through (zero-token test driver)", () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -92,7 +91,7 @@ describe("startAgent — spawn + config", () => {
   test("startAgent is idempotent: a second call for a live session does not double-spawn", () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -109,7 +108,7 @@ describe("startAgent — spawn + config", () => {
   test("the agent child is reaped when its session closes", async () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -126,7 +125,7 @@ describe("startAgent — spawn + config", () => {
   test("after a close, a fresh startAgent spawns a NEW child (the registry was cleared)", async () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -145,7 +144,7 @@ describe("startAgent — spawn + config", () => {
   test("stopAllAgents reaps every live child (daemon shutdown)", async () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -190,7 +189,7 @@ describe("startAgent — crash-loop give-up (F-GIVEUP)", () => {
   test("on give-up the session is dropped from the registry so a fresh startAgent respawns", () => {
     const sp = giveUpSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -207,24 +206,23 @@ describe("startAgent — crash-loop give-up (F-GIVEUP)", () => {
     expect(sp.spawned).toHaveLength(2);
   });
 
-  // v0.5 LEGIBLE-AGENT-STATE (PART B): on give-up the daemon also pushes a `notice` CanvasOp STRAIGHT
-  // to the session's live canvas sink, so the frame shows an actionable error instead of an eternal
-  // "thinking…" when the agent crash-loops for a non-config cause. It is transient delivery — pushed
-  // straight to the sink, never stored in the Canvas, never journaled — so a re-attach replays no stale
-  // error. Mutation-check: drop the canvasSinks push in onGiveUp and the subscriber receives no notice.
-  test("on give-up a transient notice CanvasOp is pushed to the session's live canvas sink (PART B)", () => {
+  // On give-up the daemon also pushes a `notice` op straight to the session's live sink, so the screen
+  // shows an actionable error instead of an eternal "thinking…" when the agent crash-loops. It is
+  // never journaled. Mutation-check: drop the liveSinks push in onGiveUp and the subscriber receives
+  // no notice.
+  test("on give-up a notice op is pushed to the session's live sink", () => {
     const sp = giveUpSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
     });
     openSession(db, "s");
-    const ops: CanvasOp[] = [];
-    d.subscribeCanvas("s", (op) => ops.push(op)); // a live renderer attached to the session's canvas
+    const ops: LiveOp[] = [];
+    d.subscribeLive("s", (op) => ops.push(op));
     startAgent(d, "s", 10, "c0");
-    expect(ops).toHaveLength(0); // nothing mounted yet — no snapshot, no ops
+    expect(ops).toHaveLength(0);
     sp.spawned[0]?.giveUp(); // the supervisor crash-loops and gives up
     // Exactly one transient notice reached the live sink — an error pointing the learner at doctor.
     expect(ops).toHaveLength(1);
@@ -234,32 +232,10 @@ describe("startAgent — crash-loop give-up (F-GIVEUP)", () => {
     expect(op.text).toContain("tuitor doctor");
   });
 
-  // The notice is NOT Canvas state: it is never stored in the mounts, so a renderer that subscribes
-  // AFTER the give-up sees an empty late-attach snapshot (no stale error replayed). Mutation-check:
-  // store the notice in this.canvas (instead of pushing straight to the sink) and a late subscriber
-  // would replay it here → RED.
-  test("the give-up notice is transient — a later subscriber replays no stale error (PART B)", () => {
-    const sp = giveUpSpawn();
-    const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
-      socketPath: "/run/s.sock",
-      dataDir: "/data",
-      spawn: sp.spawn,
-    });
-    openSession(db, "s");
-    startAgent(d, "s", 10, "c0");
-    sp.spawned[0]?.giveUp(); // gives up with NO canvas subscriber attached — the notice is dropped
-    // A renderer attaches AFTER the give-up: its late-attach snapshot must be empty (the notice never
-    // entered Canvas state, so it is gone — not replayed as a stale error).
-    const late: CanvasOp[] = [];
-    d.subscribeCanvas("s", (op) => late.push(op));
-    expect(late).toHaveLength(0);
-  });
-
   test("a give-up callback that arrives after a respawn does not evict the live successor", () => {
     const sp = giveUpSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -280,7 +256,7 @@ describe("startAgent — refusals", () => {
   test("a session never opened in the Registrar is refused, never a spawn (F-STARTAGENT)", () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -294,7 +270,7 @@ describe("startAgent — refusals", () => {
   test("a session-less startAgent is a structured Refusal, never a spawn", () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -318,7 +294,7 @@ describe("startAgent — refusals", () => {
   test("a malformed adapter Refuses at the params seam", () => {
     const sp = stubSpawn();
     const db = openDb(":memory:");
-    const d = new Dispatch(db, undefined, {
+    const d = new Dispatch(db, {
       socketPath: "/run/s.sock",
       dataDir: "/data",
       spawn: sp.spawn,
@@ -331,8 +307,8 @@ describe("startAgent — refusals", () => {
 });
 
 // agentText (daemon side): the agent forwards tutor text that is not a turn (an `ask` answer, a failed
-// turn); the daemon pushes it STRAIGHT to the session's live canvas sink as a transient `text` CanvasOp.
-// It is NOT Canvas state and NOT journaled — a transient side channel, exactly like the give-up notice.
+// turn); the daemon pushes it straight to the session's live sink as a `text` op. It is NOT journaled —
+// a transient side channel, exactly like the give-up notice.
 function textReq(
   session: string | undefined,
   text: string,
@@ -344,12 +320,12 @@ function textReq(
 }
 
 describe("agentText — transient tutor-text push", () => {
-  test("agentText pushes a transient `text` CanvasOp straight to the session's live canvas sink", () => {
+  test("agentText pushes a `text` op straight to the session's live sink", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
-    const ops: CanvasOp[] = [];
-    d.subscribeCanvas("s", (op) => ops.push(op)); // a live renderer attached to the session's canvas
+    const ops: LiveOp[] = [];
+    d.subscribeLive("s", (op) => ops.push(op));
     const res = d.handle(textReq("s", "I should revisit ownership", 10, "c0"));
     expect(res.result.outcome).toBe("ok");
     expect(ops).toHaveLength(1);
@@ -364,30 +340,18 @@ describe("agentText — transient tutor-text push", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
-    d.subscribeCanvas("s", () => {});
+    d.subscribeLive("s", () => {});
     d.handle(textReq("s", "the model's private reasoning", 10, "c0"));
     const rows = d.journal.all();
     expect(rows.some((r) => r.request.method === "agentText")).toBe(false);
     expect(JSON.stringify(rows)).not.toContain("private reasoning");
   });
 
-  // agentText is NOT Canvas state: a renderer that subscribes AFTER it was pushed sees an empty late-attach
-  // snapshot. Mutation-check: store it in this.canvas and a late subscriber replays it → RED.
-  test("agentText is transient — a later subscriber replays none", () => {
+  test("agentText with no live subscriber is dropped, never an error", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
-    d.handle(textReq("s", "reasoning with NO subscriber attached", 10, "c0")); // dropped — no sink
-    const late: CanvasOp[] = [];
-    d.subscribeCanvas("s", (op) => late.push(op));
-    expect(late).toHaveLength(0);
-  });
-
-  test("agentText with no canvas subscriber is dropped, never an error", () => {
-    const db = openDb(":memory:");
-    const d = new Dispatch(db);
-    openSession(db, "s");
-    // No subscribeCanvas: the push has nowhere to go and is silently dropped (correct, like every push).
+    // No subscribeLive: the push has nowhere to go and is dropped (correct, like every push).
     const res = d.handle(textReq("s", "unheard reasoning", 10, "c0"));
     expect(res.result.outcome).toBe("ok");
   });
@@ -396,8 +360,8 @@ describe("agentText — transient tutor-text push", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
-    const ops: CanvasOp[] = [];
-    d.subscribeCanvas("s", (op) => ops.push(op));
+    const ops: LiveOp[] = [];
+    d.subscribeLive("s", (op) => ops.push(op));
     const res = d.handle(textReq("s", "renderer trying to trace", 10, "c0", "renderer"));
     expect(res.result.outcome).toBe("refusal");
     expect(ops).toHaveLength(0); // nothing pushed — the refusal blocked it

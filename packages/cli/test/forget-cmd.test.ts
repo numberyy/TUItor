@@ -27,47 +27,34 @@ afterEach(async () => {
 
 const TRACK = "track:rust-ownership";
 
+// One course: a plan of four concepts and one tutor turn, in one sitting.
 async function seed(conn: Conn): Promise<void> {
   const S = "forget-sess";
   let n = 0;
-  const send = (method: string, params: Record<string, unknown>) =>
-    call(conn, {
+  const send = async (caller: "renderer" | "agent", method: string, params: object) => {
+    const res = await call(conn, {
       protocolVersion: PROTOCOL_VERSION,
       callId: `seed-${n++}`,
-      caller: "renderer",
+      caller,
       method,
       params,
-      context: { nowMs: 1000, session: S },
+      context: { nowMs: 1000 + n, session: S },
     });
-  await send("openTrack", { id: TRACK, topic: "Rust ownership", session: S });
-  await send("openSession", { id: S, track: TRACK });
-  await send("upsertConcept", {
-    id: "c1",
-    label: "borrow checker",
-    track: TRACK,
-    prereqs: [],
-    session: S,
-  });
-  await send("openActivity", { id: "a1", session: S, kind: "quiz" });
-  await send("propose", {
-    proposal: {
-      id: "i1",
-      graderType: "self_asserted",
-      prompt: "What is a move?",
-      body: { format: "flashcard", back: "ownership transfers" },
-      hints: [
-        { level: 1, text: "h1" },
-        { level: 2, text: "h2" },
-        { level: 3, text: "h3" },
-      ],
-      artifactRef: { artifact: "prefab", name: "flashcard", props: {} },
-      conceptLinks: ["c1"],
-      activityId: "a1",
+    expect(res.result.outcome).toBe("ok");
+  };
+  await send("renderer", "learnTrack", { track: TRACK, topic: "Rust ownership", session: S });
+  await send("agent", "tutorTurn", {
+    turn: 1,
+    plan: ["move", "borrow", "clone", "drop"].map((id) => ({ id, label: id })),
+    question: {
+      concept: "move",
+      targetLevel: 1,
+      form: "recall",
+      kind: "free",
+      text: "What is a move?",
+      modelAnswer: "ownership transfers",
     },
-    session: S,
   });
-  await send("ratify", { item: "i1", verdict: "kept" });
-  await send("schedule", { item: "i1" });
 }
 
 // Capture stdout while running an action, restoring the original writer afterward.
@@ -86,25 +73,20 @@ async function capture(action: () => Promise<void>): Promise<string> {
   return printed.join("");
 }
 
-// Does the Track still exist? Asked via subjectOverview (no daemon import of internals).
+// Does the Track still exist? Asked via the home screen's list (no daemon import of internals).
 async function trackExists(track: string): Promise<boolean> {
   const conn = await connectOrSpawn(env);
   const res = await call(conn, {
     protocolVersion: PROTOCOL_VERSION,
     callId: "exists",
     caller: "renderer",
-    method: "subjectOverview",
-    params: { nowMs: 1000 },
+    method: "tracks",
+    params: {},
     context: { nowMs: 1000 },
   });
   disconnect(conn);
-  if (res.result.outcome !== "ok") throw new Error("overview failed");
-  const ov = res.result.value as {
-    subjects: { tracks: { id: string }[] }[];
-    ungrouped: { id: string }[];
-  };
-  const all = [...ov.subjects.flatMap((s) => s.tracks), ...ov.ungrouped];
-  return all.some((t) => t.id === track);
+  if (res.result.outcome !== "ok") throw new Error("tracks failed");
+  return (res.result.value as { id: string }[]).some((t) => t.id === track);
 }
 
 describe("tuitor forget <track> [--yes] — the command end to end (v0.5 DATA-OWNERSHIP)", () => {
@@ -115,8 +97,7 @@ describe("tuitor forget <track> [--yes] — the command end to end (v0.5 DATA-OW
 
     const out = await capture(() => runForget(TRACK, false, env));
     expect(out).toContain("would forget");
-    expect(out).toContain("1 concepts");
-    expect(out).toContain("1 items");
+    expect(out).toContain("4 concepts, 1 turns, 1 sessions");
     expect(out).toContain("--yes");
     // The Track and everything under it survive the dry run.
     expect(await trackExists(TRACK)).toBe(true);
@@ -129,7 +110,7 @@ describe("tuitor forget <track> [--yes] — the command end to end (v0.5 DATA-OW
 
     const out = await capture(() => runForget(TRACK, true, env));
     expect(out).toContain(`forgot ${TRACK}`);
-    expect(out).toContain("1 concepts, 1 items, 1 sessions");
+    expect(out).toContain("4 concepts, 1 turns, 1 sessions");
     expect(await trackExists(TRACK)).toBe(false);
   });
 

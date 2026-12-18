@@ -73,7 +73,7 @@ afterEach(() => {
 
 async function lesson(client = new ScriptedClient()) {
   const setup = await setupRenderer(80, 30);
-  const shell = new Shell(setup.renderer, client, {
+  const shell = new Shell(setup.renderer, {
     mode: "alternate-screen",
     input: { submit: () => {} },
     ticker: NO_TICKS,
@@ -82,7 +82,7 @@ async function lesson(client = new ScriptedClient()) {
     shell.destroy();
     setup.renderer.destroy();
   });
-  const driver = new LiveDriver(shell, client, "a1");
+  const driver = new LiveDriver(shell, client);
   const frame = async () => {
     await setup.renderOnce();
     return setup.captureCharFrame();
@@ -230,7 +230,6 @@ test("a code question opens its editor: ctrl-r runs the code, ctrl-s sends it, t
           ok: true,
           output: "printed 3",
           truncated: false,
-          provenance: { sessionId: "a1", tainted: false },
         },
       },
     },

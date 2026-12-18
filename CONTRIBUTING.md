@@ -11,7 +11,7 @@ Requires [Bun](https://bun.sh) (the repo pins versions — opentui and pi are 0.
 ```sh
 bun install
 bun link            # or ./install.sh — puts `tuitor` on your PATH
-bun test            # property tests + golden char-frames + replay fixtures
+bun test            # unit tests + golden char-frames + replay fixtures
 bun run typecheck   # tsc --noEmit
 bun run lint        # biome
 ```
@@ -25,15 +25,15 @@ push. The live LLM is only exercised when you run `tuitor` yourself.
 A Bun + TypeScript monorepo (`packages/*`). A few invariants are load-bearing — a PR that bends one of
 them needs to say so:
 
-- **`tuitord` owns all state.** The renderer and the agent loop reach it only as clients over one
-  typed dispatch seam — all state crosses that seam. The daemon never sits in the render loop (render-
-  dependent work like admitting a generated component runs renderer-side and submits its verdict back
-  through dispatch); the agent never sits in it either.
-- **Pedagogy lives in protocol, not prompts.** Rules we refuse to lose (reveal-requires-attempt, hint
-  escalation, ratify-before-schedule, gate steps) are Registrar preconditions that return structured
-  refusals — never thrown exceptions, never a system-prompt instruction.
-- **Schema-first.** Every tool, event, scene node, and manifest is a versioned Zod schema; evolve them
-  additively (new variants, never repurposed fields); an unknown variant is a refusal.
+- **`tuitord` owns all state.** The screen and the tutor process reach it only as clients over one
+  typed dispatch seam — all state crosses that seam. Neither the daemon nor the tutor sits in the
+  render loop.
+- **Pedagogy lives in protocol, not prompts.** Rules we refuse to lose (a placement question may not
+  explain, levels are computed from answers and never claimed, a re-test miss lowers a level and a
+  right one never raises it) are Registrar preconditions that return structured refusals — never
+  thrown exceptions, never a system-prompt instruction.
+- **Schema-first.** Every Dispatch call, tutor turn and live push is a versioned Zod schema; an
+  unknown variant is a refusal.
 - **No ambient clock or randomness in daemon logic** — it's injected through dispatch, so recorded
   sessions replay byte-identically.
 - **Local-first.** Learner data leaves the machine only as the LLM API call. A feature that wants any
@@ -41,10 +41,11 @@ them needs to say so:
 
 ## Per-PR checklist
 
-1. Schemas changed? Versioned, additive, changelog line.
+1. Schemas changed? Versioned, with a changelog line.
 2. New behavior? A test (property / golden-frame / replay fixture) covers it.
-3. Touches the agent's context assembly? The frozen-prefix stays byte-identical.
-4. Touches trust/taint? An honesty note is present and the provenance-propagation test passes.
+3. Touches the tutor's prompt? It stays small and stable: the state block changes per turn, the
+   prompt does not.
+4. Runs code? Only in the sandbox, and an honesty note says what is and is not a boundary.
 5. Reads the clock or randomness? Through dispatch context, or it's rejected.
 6. Ran a real `tuitor` session for anything user-facing, and it actually works.
 
@@ -57,9 +58,10 @@ and linter — run it.
 
 ## Docs
 
-The published tree carries the roadmap (`docs/roadmap/`) and these contributor docs. The design
-corpus (planning notes, ADRs, the project vocabulary) and any learner data stay local by design and
-are gitignored — they're not part of what you'd send in a PR.
+The published tree carries these contributor docs, [`SECURITY.md`](SECURITY.md) and
+[`docs/STABILITY.md`](docs/STABILITY.md). The design corpus (planning notes, ADRs, the project
+vocabulary) and any learner data stay local by design and are gitignored — they're not part of what
+you'd send in a PR.
 
 ## Reporting bugs
 

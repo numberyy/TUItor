@@ -6,7 +6,7 @@ import { join } from "node:path";
 // overrides the whole tree — the seam the tests use to get a throwaway dir per daemon, with
 // no wall-clock or shared-state coupling between runs.
 //
-// The runtime dir (socket + pid) is its own 0700 directory so the socket's parent enforces
+// The runtime dir (socket, pid, and the log of the daemon's stderr) is its own 0700 directory so the socket's parent enforces
 // the uid boundary even on a kernel/Bun build that never exposes SO_PEERCRED (see the
 // daemon README honesty note). It defaults under the data dir so a single override relocates
 // both store and socket together.
@@ -17,6 +17,7 @@ export type DaemonPaths = {
   runtimeDir: string;
   socketPath: string;
   pidPath: string;
+  logPath: string;
 };
 
 export function resolvePaths(env: Record<string, string | undefined> = process.env): DaemonPaths {
@@ -29,5 +30,6 @@ export function resolvePaths(env: Record<string, string | undefined> = process.e
     runtimeDir,
     socketPath: join(runtimeDir, "tuitord.sock"),
     pidPath: join(runtimeDir, "tuitord.pid"),
+    logPath: join(runtimeDir, "tuitord.log"),
   };
 }

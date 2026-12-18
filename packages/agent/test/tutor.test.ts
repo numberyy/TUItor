@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { AssistantMessage, Context, ToolCall } from "@earendil-works/pi-ai";
 import { Dispatch, openDb } from "@tuitor/daemon";
 import {
-  type CanvasOp,
   DIGEST_VERSION,
   type Digest,
   type DispatchResponse,
+  type LiveOp,
   PROTOCOL_VERSION,
   TrackState,
 } from "@tuitor/schemas";
@@ -67,13 +67,7 @@ const toolCall = (args: object, name = TUTOR_TOOL_NAME): ToolCall => ({
   arguments: args as ToolCall["arguments"],
 });
 
-const digest = (summaries: string[], reason: Digest["reason"] = "learner_message"): Digest => ({
-  version: DIGEST_VERSION,
-  session: S,
-  reason,
-  summaries,
-  masteryDeltas: [],
-});
+const digest = (text: string): Digest => ({ version: DIGEST_VERSION, session: S, text });
 
 function setup(posture: "teach" | "answer", replies: AssistantMessage[]) {
   const d = new Dispatch(openDb(":memory:"));
@@ -92,8 +86,8 @@ function setup(posture: "teach" | "answer", replies: AssistantMessage[]) {
     { track: "track:bs", topic: "Binary search", session: S, posture },
     "renderer",
   );
-  const ops: CanvasOp[] = [];
-  d.subscribeCanvas(S, (op) => ops.push(op));
+  const ops: LiveOp[] = [];
+  d.subscribeLive(S, (op) => ops.push(op));
   const methods: string[] = [];
   const emit: EmitTurnMove = async (move) => {
     methods.push(move.call.method);
@@ -135,14 +129,8 @@ describe("TutorAgent — one model call per owed turn", () => {
     const t = setup("teach", [message([toolCall({ plan: PLAN, question: QUESTION })])]);
     await t.agent.start(t.emit);
     await t.agent.start(t.emit);
-    await t.agent.turn(digest(["learner: hello"]), t.emit);
+    await t.agent.turn(digest("hello"), t.emit);
     expect(t.contexts).toHaveLength(1);
-  });
-
-  test("a wake that is not a learner message changes nothing", async () => {
-    const t = setup("teach", []);
-    await t.agent.turn(digest(["quiz q1 answered correctly"], "mechanical_burst"), t.emit);
-    expect(t.methods).toEqual([]);
   });
 
   test("a refused turn is tried once more, with the daemon's reason in the prompt", async () => {
@@ -168,7 +156,7 @@ describe("TutorAgent — one model call per owed turn", () => {
     expect(told.at(-1)).toMatchObject({ type: "text" });
     expect(JSON.stringify(told.at(-1))).toContain(`expected one ${TUTOR_TOOL_NAME} call`);
     t.answer("hello?");
-    await t.agent.turn(digest(["learner: hello?"]), t.emit);
+    await t.agent.turn(digest("hello?"), t.emit);
     expect(t.state().turns).toBe(1);
   });
 
@@ -194,7 +182,7 @@ describe("TutorAgent — one model call per owed turn", () => {
     ]);
     await t.agent.start(t.emit);
     t.answer("half of the remaining range");
-    await t.agent.turn(digest(["learner: half of the remaining range"]), t.emit);
+    await t.agent.turn(digest("half of the remaining range"), t.emit);
     expect(JSON.stringify(t.contexts[1]?.messages)).toContain("half of the remaining range");
     expect(t.state().exchanges[0]?.verdict).toBe("correct");
   });
@@ -211,12 +199,13 @@ describe("TutorAgent — an ask sitting is a plain chat", () => {
     await t.agent.start(t.emit);
     expect(t.contexts).toHaveLength(0);
     t.answer("what is a monad?");
-    await t.agent.turn(digest(["learner: what is a monad?"]), t.emit);
+    await t.agent.turn(digest("what is a monad?"), t.emit);
     t.answer("example?");
-    await t.agent.turn(digest(["learner: example?"]), t.emit);
+    await t.agent.turn(digest("example?"), t.emit);
     expect(t.contexts[1]?.systemPrompt).toBe(ASK_SYSTEM_PROMPT);
     expect(t.contexts[1]?.tools).toBeUndefined();
     expect(t.contexts[1]?.messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(t.contexts[1]?.messages[2]?.content).toBe("example?");
     expect(t.ops.filter((op) => op.type === "text").map((op) => JSON.stringify(op))).toEqual([
       JSON.stringify({ type: "text", text: "A monad is a pattern for chaining steps." }),
       JSON.stringify({ type: "text", text: "For example, Promise.then." }),

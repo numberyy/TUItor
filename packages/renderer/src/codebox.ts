@@ -1,14 +1,16 @@
 import {
   BoxRenderable,
+  dim,
+  fg,
   type KeyEvent,
   type RenderContext,
+  type StyledText,
   TextareaRenderable,
+  type TextChunk,
   TextRenderable,
 } from "@opentui/core";
 import type { CodeTask, RunResult } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
-import { outputBlock } from "./prefabs/output";
-import { runGuarded } from "./prefabs/run-guarded";
 import { theme } from "./theme";
 
 // The editor of a code question (spec 12 §6.6), on the stage under the transcript: the starter code in
@@ -71,15 +73,22 @@ export class CodeBox extends BoxRenderable {
   private key(k: KeyEvent): void {
     if (!k.ctrl || (k.name !== "s" && k.name !== "r")) return;
     k.preventDefault();
-    const action = k.name === "s" ? () => this.submit(this.editor.plainText) : () => this.run();
-    void runGuarded(
-      () => this.busy,
-      (b) => {
-        this.busy = b;
-      },
-      this.status,
-      action,
-    );
+    void this.guarded(k.name === "s" ? () => this.submit(this.editor.plainText) : () => this.run());
+  }
+
+  // One action at a time; a failed one shows on the status line, never silently.
+  private async guarded(action: () => Promise<void>): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await action();
+    } catch (e) {
+      this.status.content = {
+        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
+      } as StyledText;
+    } finally {
+      this.busy = false;
+    }
   }
 
   private async run(): Promise<void> {
@@ -97,4 +106,24 @@ export class CodeBox extends BoxRenderable {
     this.output = outputBlock(this.ctx, res.value as RunResult);
     this.add(this.output);
   }
+}
+
+// What a run printed, its value or its error.
+function outputBlock(ctx: RenderContext, result: RunResult): TextRenderable {
+  const chunks: TextChunk[] = [];
+  if (result.output.length > 0) {
+    for (const line of result.output.split("\n")) {
+      chunks.push(fg(theme.muted)("> "), fg(theme.text)(line), fg(theme.text)("\n"));
+    }
+  }
+  if (result.truncated) {
+    chunks.push(fg(theme.wrong)("… output truncated (cap reached)"), fg(theme.text)("\n"));
+  }
+  if (result.error !== undefined) {
+    chunks.push(fg(theme.wrong)(`error: ${result.error}`), fg(theme.text)("\n"));
+  } else if (result.value !== undefined) {
+    chunks.push(fg(theme.accent)("=> "), fg(theme.text)(result.value), fg(theme.text)("\n"));
+  }
+  if (chunks.length === 0) chunks.push(dim("(no output)"));
+  return new TextRenderable(ctx, { wrapMode: "none", content: { chunks } as StyledText });
 }

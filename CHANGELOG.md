@@ -1,20 +1,43 @@
 # Changelog
 
 All notable changes to TUItor are recorded here. The format is loosely
-[Keep a Changelog](https://keepachangelog.com/); versions are phases, not dates
-(see `docs/roadmap/`). This file is born with v0.2 — the first version to expose a
-public protocol surface worth tracking.
+[Keep a Changelog](https://keepachangelog.com/). This file is born with v0.2 — the
+first version to expose a public protocol surface worth tracking.
 
-Public surfaces follow a [stability & deprecation policy](docs/STABILITY.md):
-once a surface is **stable**, evolution is additive (new tools/fields/variants are
-appended, never repurposed) and removal requires a published deprecation cycle. The
-learner-model **MCP surface is versioned** (`MCP surface vN`); every change to it lands
-under a `### MCP surface vN` heading below.
+## [0.5.0] — The Socratic rework
 
-## [1.0.0-dev] — The contract (in progress)
+The tutor no longer teaches by authoring widgets. It teaches the Socratic way: one question at a
+time on a skill map of levels 0 to 5, with the teaching rules in the daemon. The version goes back
+to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
+([`docs/STABILITY.md`](docs/STABILITY.md)).
 
 ### Changed
 
+- **One model call per learner action.** The tutor process wakes on an answer, a message or "just
+  tell me", reads the course state from the daemon, makes one model call through pi's ModelRuntime
+  and sends one `tutorTurn`: the grade of the last answer, a short explanation only when the rules
+  allow one, and one new question. No idle wakes, no pi agent session.
+- **Levels are computed, never claimed.** A course is a placement test, teaching, re-tests and a
+  final test. The daemon computes each concept's level from the answers: a level needs two right
+  answers at that level, one of them given with no help; a re-test or review miss lowers it, a right
+  one never raises it. `--mastery` aims for level 5 instead of 4.
+- **Answers become cards.** A question answered with no help is a card on an FSRS schedule (a miss
+  comes back soon, a right answer days later). The app re-tests cards in the lesson and
+  `tuitor review` runs the due cards offline with zero tokens; the review screen stays up after the
+  last card until you leave it.
+- **Code questions are graded by their tests.** The tutor's question carries a starter and tests;
+  the daemon refuses it unless the model answer passes every test and the starter fails one. Your
+  code runs in the QuickJS sandbox and is graded with no model call.
+- **The live screen is one lesson.** The daemon pushes the course state (`subscribe_live`, a `track`
+  op) after each turn and answer; the screen paints the skill map, the history and the open question
+  from it, so a resume or a daemon restart paints the same lesson.
+- **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 2.
+- **A database from before this version is archived on start.** `tuitord` renames it to
+  `tuitor-2026-07.db` beside the new one and starts fresh; if that file already exists it stops and
+  says so, and never overwrites it.
+- **The MCP server is two read tools:** `get_due_reviews` and `get_learner_profile`, on the new
+  skill map (each subskill's level, and the provisional level a placement answer gave until a
+  second check confirms it).
 - **pi 0.79.1 → 1.10.0, and new default models.** The tutor loop runs on
   `@earendil-works/pi-coding-agent` / `pi-ai` 1.10.0 (pinned; `bun.lock` updated). The default
   Codex model is now `gpt-6.2-sol` (a ChatGPT account refuses the old `gpt-5.5`), and the default
@@ -24,6 +47,31 @@ under a `### MCP surface vN` heading below.
   "good to go". pi now reads its config only from the data dir and in-memory settings (never
   `~/.pi/agent`), and its idle cache warming is off, so every model call is one the tutor loop
   made. The stored `auth.json` format is unchanged.
+
+### Fixed
+
+- **A daemon that does not start says why.** The CLI used to spawn `tuitord` with its output
+  thrown away, so every start failure read "tuitord did not become ready". The daemon's stderr now
+  goes to `run/tuitord.log` in the data dir, and the CLI shows it when the daemon does not start.
+
+### Removed
+
+- The canvas tier: prefabs, scenes and gate steps, generated components, the component library and
+  blessing, animations, graphics, extensions (`tuitor install`, `tuitor extensions`), and the trust
+  and taint system (`tuitor trust`, Restricted sessions).
+- The older learning model: Items and Signals, the Syllabus, Subjects, Episodes, the Conductor, exit
+  tickets, warm and cold resume (resume now opens the course again from its record), the Anthropic
+  judge and the deprecation machinery.
+- `tuitor learn <file>` (teaching from a local file), `tuitor stats`, `tuitor export`,
+  `tuitor login --from-codex`, and the MCP write tools (`record_outcome`, `create_review_item`,
+  `create_lesson_handoff`).
+- The persona eval harness (`bun run eval`) and `docs/roadmap/` (both measured or planned the
+  widget tutor; git history keeps them).
+
+## [1.0.0-dev] — The contract (never released; replaced by 0.5.0)
+
+### Changed
+
 - **The learner-model MCP surface graduates to stable.** `get_due_reviews`,
   `get_learner_profile`, `record_outcome`, and `create_review_item` are no longer marked
   experimental — they are **MCP surface v1**, frozen under the additive-evolution
@@ -154,7 +202,7 @@ under a `### MCP surface vN` heading below.
 - Introduced `get_due_reviews`, `get_learner_profile`, `record_outcome` (v0.2) and
   `create_review_item` (v0.4); graduated experimental → stable at v1.0.
 
-## [0.5.0-dev] — It ships (in progress)
+## [0.5.0-dev] — It ships
 
 ### Added
 

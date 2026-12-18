@@ -1,491 +1,240 @@
-import { expect, test } from "bun:test";
-import { join } from "node:path";
-import { BoxRenderable, type CliRenderer, TextRenderable } from "@opentui/core";
-import { ManualClock } from "@opentui/core/testing";
-import { type JournalEntry, playback } from "@tuitor/daemon";
-import { PASTE_HEURISTIC_CHARS } from "@tuitor/schemas";
-import { drivePlayback } from "../src/playback";
-import { markdownPrefab } from "../src/prefabs/markdown";
-import { quizPrefab } from "../src/prefabs/quiz";
-import { statusBarPrefab } from "../src/prefabs/statusbar";
-import { Shell, type ShellTicker } from "../src/shell";
-import { ScriptedClient, settle, setupRenderer } from "./helpers";
+import { afterEach, expect, test } from "bun:test";
+import { BoxRenderable, TextRenderable } from "@opentui/core";
+import { muted as plain } from "../src/lesson";
+import { Shell, type ShellOptions, type ShellTicker } from "../src/shell";
+import { setupRenderer } from "./helpers";
 
-// Shell tests: the transcript floor + pinned footer in both screen modes, placement
-// routing, and the playback driver feeding the shell with zero daemon.
+// Shell tests: the screen modes, the status bar, the panel on top, the bounded stage for the code
+// editor, the bottom-up transcript, the thinking line and the notice line. Layout assertions read
+// row indexes out of captureCharFrame (geometry is the point here). Two renderOnce passes before a
+// stage capture: the stage opens at its clamp on the mount frame and fits to the activity's measured
+// height on the next layout pass (the onSizeChange wire in mountFocus).
 
-test("split-footer is the default screen mode", async () => {
-  const { renderer } = await setupRenderer(40, 12);
-  try {
-    new Shell(renderer, new ScriptedClient());
-    expect(renderer.screenMode).toBe("split-footer");
-  } finally {
-    renderer.destroy();
-  }
+const disposers: (() => void)[] = [];
+afterEach(() => {
+  for (const d of disposers.splice(0)) d();
 });
 
-test("the alternate-screen fallback is one config flag away", async () => {
-  const { renderer } = await setupRenderer(40, 12);
-  try {
-    new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    expect(renderer.screenMode).toBe("alternate-screen");
-  } finally {
-    renderer.destroy();
+async function shellOf(width: number, height: number, options: ShellOptions = {}) {
+  const setup = await setupRenderer(width, height);
+  const shell = new Shell(setup.renderer, { mode: "alternate-screen", ...options });
+  disposers.push(() => {
+    shell.destroy();
+    setup.renderer.destroy();
+  });
+  const frame = async (passes = 1) => {
+    for (let i = 0; i < passes; i++) await setup.renderOnce();
+    return setup.captureCharFrame();
+  };
+  return { ...setup, shell, frame };
+}
+
+const withInput: ShellOptions = { input: { submit: () => {} } };
+
+function lines(renderer: ConstructorParameters<typeof BoxRenderable>[0], rows: string[]) {
+  const box = new BoxRenderable(renderer, { flexDirection: "column", width: "100%" });
+  for (const row of rows) {
+    box.add(new TextRenderable(renderer, { content: row, width: "100%", flexShrink: 0 }));
   }
-});
+  return box;
+}
 
-test("flow Artifacts land in the transcript, pinned in the footer", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(60, 14);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), {
-      mode: "alternate-screen",
-      footerHeight: 1,
-    });
-    shell.mount(markdownPrefab, { text: "Hello from the transcript." }, "flow");
-    shell.mount(
-      statusBarPrefab,
-      { mastery: [{ concept: "move", mastery: 0.9 }], reviewDebt: 3 },
-      "pinned",
-    );
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(frame).toContain("Hello from the transcript.");
-    expect(frame).toContain("due 3");
-  } finally {
-    renderer.destroy();
-  }
-});
-
-test("a second pinned Artifact replaces the first (one status bar at a time)", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(60, 14);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    shell.mount(statusBarPrefab, { mastery: [], reviewDebt: 1 }, "pinned");
-    shell.mount(statusBarPrefab, { mastery: [], reviewDebt: 9 }, "pinned");
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(frame).toContain("due 9");
-    expect(frame).not.toContain("due 1");
-  } finally {
-    renderer.destroy();
-  }
-});
-
-test("overlay is render-deferred — mounting one refuses plainly (focus now takes over, v0.3)", async () => {
-  const { renderer } = await setupRenderer(40, 12);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    expect(() => shell.mount(markdownPrefab, { text: "x" }, "overlay")).toThrow("render-deferred");
-    // `focus` is the v0.3 full-terminal takeover (shell-focus.test.ts) — it no longer throws.
-    expect(() => shell.mount(markdownPrefab, { text: "x" }, "focus")).not.toThrow();
-  } finally {
-    renderer.destroy();
-  }
-});
-
-test("an unknown placement fails the schema parse before it renders", async () => {
-  const { renderer } = await setupRenderer(40, 12);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    // @ts-expect-error: deliberately malformed placement at the seam
-    expect(() => shell.mount(markdownPrefab, { text: "x" }, "sideways")).toThrow();
-  } finally {
-    renderer.destroy();
-  }
-});
-
-// --- the pinned PANEL on top (the skill map's place) -----------------------------------------
-
-function panelBox(renderer: CliRenderer, rows: string[]): BoxRenderable {
+function panelBox(renderer: ConstructorParameters<typeof BoxRenderable>[0], rows: string[]) {
   const box = new BoxRenderable(renderer, { border: true, title: "map", flexDirection: "column" });
   for (const row of rows) box.add(new TextRenderable(renderer, { content: row }));
   return box;
 }
 
+// The row index of the first frame line containing `needle`, or -1.
+function rowOf(frame: string, needle: string): number {
+  return frame.split("\n").findIndex((l) => l.includes(needle));
+}
+
+test("split-footer is the default screen mode; alternate-screen is one flag away", async () => {
+  const a = await setupRenderer(40, 12);
+  const b = await setupRenderer(40, 12);
+  disposers.push(
+    () => a.renderer.destroy(),
+    () => b.renderer.destroy(),
+  );
+  new Shell(a.renderer);
+  new Shell(b.renderer, { mode: "alternate-screen" });
+  expect(a.renderer.screenMode).toBe("split-footer");
+  expect(b.renderer.screenMode).toBe("alternate-screen");
+});
+
+test("setStatusBar replaces the footer's content", async () => {
+  const { renderer, shell, frame } = await shellOf(50, 10);
+  shell.setStatusBar(lines(renderer, ["OLD-BAR"]));
+  shell.setStatusBar(lines(renderer, ["NEW-BAR"]));
+  const f = await frame();
+  expect(f).toContain("NEW-BAR");
+  expect(f).not.toContain("OLD-BAR");
+});
+
 test("setPanel shows its content on top, above the transcript", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 20);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    shell.mount(markdownPrefab, { text: "lesson body" }, "flow");
-    shell.setPanel(panelBox(renderer, ["ROW-ONE", "ROW-TWO"]), 4);
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(frame.indexOf("ROW-ONE")).toBeLessThan(frame.indexOf("lesson body"));
-    expect(frame).toContain("ROW-TWO");
-  } finally {
-    renderer.destroy();
-  }
+  const { renderer, shell, frame } = await shellOf(70, 20);
+  shell.printLine(plain("lesson body"));
+  shell.setPanel(panelBox(renderer, ["ROW-ONE", "ROW-TWO"]), 4);
+  const f = await frame();
+  expect(f.indexOf("ROW-ONE")).toBeLessThan(f.indexOf("lesson body"));
+  expect(f).toContain("ROW-TWO");
 });
 
 test("a later setPanel replaces the content in place; setPanel(undefined) collapses it", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 20);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    shell.setPanel(panelBox(renderer, ["OLD-ROW"]), 3);
-    await renderOnce();
-    shell.setPanel(panelBox(renderer, ["NEW-ROW"]), 3);
-    await renderOnce();
-    let frame = captureCharFrame();
-    expect(frame).not.toContain("OLD-ROW");
-    expect(frame.match(/NEW-ROW/g)?.length).toBe(1);
-    shell.setPanel(undefined);
-    await renderOnce();
-    frame = captureCharFrame();
-    expect(frame).not.toContain("NEW-ROW");
-  } finally {
-    renderer.destroy();
-  }
+  const { renderer, shell, frame } = await shellOf(70, 20);
+  shell.setPanel(panelBox(renderer, ["OLD-ROW"]), 3);
+  await frame();
+  shell.setPanel(panelBox(renderer, ["NEW-ROW"]), 3);
+  const f = await frame();
+  expect(f).not.toContain("OLD-ROW");
+  expect(f.match(/NEW-ROW/g)?.length).toBe(1);
+  shell.setPanel(undefined);
+  expect(await frame()).not.toContain("NEW-ROW");
 });
 
-// --- Phase 3b: the active activity is bounded (clamped, scrolls within) ----------------------
+// --- the stage: the code editor's bounded region above the input ----------------------------
 
-test("a tall focus activity is bounded to the stage — it does not fill the whole screen", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(60, 24);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), {
-      mode: "alternate-screen",
-      input: { submit: () => {} },
-    });
-    // A very tall activity (60 paragraphs) mounted on the stage.
-    const tall = Array.from({ length: 60 }, (_, i) => `line-${i}`).join("\n\n");
-    shell.mount(markdownPrefab, { text: tall }, "focus");
-    await renderOnce();
-    const frame = captureCharFrame();
-    // The stage is clamped to ≈13 of the 24 rows and scrolls within, so the TOP of the activity shows…
-    expect(frame).toContain("line-0");
-    // …but the far end is scrolled off (a full-height takeover would have shown far more) AND the
-    // always-visible input survives below the bounded stage — the Phase 3a/3b guarantee.
-    expect(frame).not.toContain("line-59");
-    expect(frame).toContain("type your answer");
-  } finally {
-    renderer.destroy();
-  }
+test("a stage activity shows without hiding the transcript or the input", async () => {
+  const { renderer, shell, frame } = await shellOf(50, 16, withInput);
+  shell.printLine(plain("TRANSCRIPT-LINE"));
+  shell.mountFocus(lines(renderer, ["STAGE-ACTIVITY"]));
+  const f = await frame(2);
+  expect(f).toContain("STAGE-ACTIVITY");
+  expect(f).toContain("TRANSCRIPT-LINE");
+  expect(f).toContain("type your answer");
 });
 
-// --- Phase 3d: completed activities collapse to a one-line summary ---------------------------
-
-test("collapseActivity replaces a finished flow widget with a one-line summary", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 18);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    // A finished exercise (a quiz — unique-id widget) followed by the next step.
-    const first = shell.mount(
-      quizPrefab,
-      {
-        item: "q1",
-        activity: "a1",
-        prompt: "WIDGET-PROMPT-BODY",
-        context: "lesson",
-        hints: [],
-        mode: { format: "mcq", options: ["alpha", "bravo"], answerIndex: 0 },
-      },
-      "flow",
-    );
-    shell.mount(markdownPrefab, { text: "NEXT-STEP-BODY" }, "flow");
-    await renderOnce();
-    expect(captureCharFrame()).toContain("WIDGET-PROMPT-BODY");
-
-    // The prior step finishes — collapse it to a one-line summary in place.
-    const collapsed = shell.collapseActivity(first.id, "Anchor idea — done");
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(collapsed).toBe(true);
-    expect(frame).not.toContain("WIDGET-PROMPT-BODY"); // the full widget is gone…
-    expect(frame).toContain("Anchor idea — done"); // …replaced by the compact summary line
-    expect(frame).toContain("NEXT-STEP-BODY"); // the later step is untouched
-  } finally {
-    renderer.destroy();
-  }
+test("unmount clears the stage; a second mount replaces the first (a takeover, not a stack)", async () => {
+  const { renderer, shell, frame } = await shellOf(50, 16);
+  shell.mountFocus(lines(renderer, ["FIRST-SIM"]));
+  expect(await frame(2)).toContain("FIRST-SIM");
+  const second = shell.mountFocus(lines(renderer, ["SECOND-SIM"]));
+  let f = await frame(2);
+  expect(f).toContain("SECOND-SIM");
+  expect(f).not.toContain("FIRST-SIM");
+  shell.unmount("not-the-stage-activity");
+  expect(await frame()).toContain("SECOND-SIM");
+  shell.unmount(second.id);
+  f = await frame();
+  expect(f).not.toContain("SECOND-SIM");
 });
 
-test("collapseActivity is a no-op for an unknown handle (already gone)", async () => {
-  const { renderer } = await setupRenderer(70, 18);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    expect(shell.collapseActivity("never-mounted", "x")).toBe(false);
-  } finally {
-    renderer.destroy();
-  }
+test("a tall activity is bounded to the stage — it does not fill the whole screen", async () => {
+  const { renderer, shell, frame } = await shellOf(60, 24, withInput);
+  shell.mountFocus(
+    lines(
+      renderer,
+      Array.from({ length: 60 }, (_, i) => `line-${i}`),
+    ),
+  );
+  const f = await frame(2);
+  // The stage is clamped to ≈13 of the 24 rows and scrolls within: the top shows, the far end is
+  // scrolled off, and the always-visible input survives below the bounded stage.
+  expect(f).toContain("line-0");
+  expect(f).not.toContain("line-59");
+  expect(f).toContain("type your answer");
 });
 
-// --- the [n] next-part message-bar hint (felt-stuck forward affordance) ---------------------
-
-// setNextPartHint(true) surfaces "[n] next part →" beside the learner-message input ONLY when the active
-// activity is complete (the live driver fires the prefab's onComplete edge); setNextPartHint(false) removes
-// it. Lazily built/destroyed so a session with no complete activity stays byte-identical to the pre-hint
-// layout. Substring assertions + one renderOnce per capture (the established harness posture).
-test("setNextPartHint shows '[n] next part' beside the input, and clears it again", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 14);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), {
-      mode: "alternate-screen",
-      input: { submit: () => {} },
-    });
-    await renderOnce();
-    // Before completion: the input is there, the next-part hint is NOT.
-    let frame = captureCharFrame();
-    expect(frame).toContain("type your answer");
-    expect(frame).not.toContain("[n] next part");
-    // The active activity completes → the hint appears beside the input.
-    shell.setNextPartHint(true);
-    await renderOnce();
-    frame = captureCharFrame();
-    expect(frame).toContain("[n] next part");
-    expect(frame).toContain("type your answer"); // the input bar is still there
-    // A new activity / a learner message clears it.
-    shell.setNextPartHint(false);
-    await renderOnce();
-    frame = captureCharFrame();
-    expect(frame).not.toContain("[n] next part");
-    expect(frame).toContain("type your answer");
-  } finally {
-    renderer.destroy();
-  }
+test("the stage fits its activity's height, and re-fits as it grows", async () => {
+  const { renderer, shell, frame } = await shellOf(60, 24, withInput);
+  const activity = lines(renderer, ["STEP-1"]);
+  shell.mountFocus(activity);
+  let f = await frame(2);
+  // A 1-row activity gets a 1-row stage, not the clamp with a dead void under it.
+  expect(rowOf(f, "type your answer")).toBe(rowOf(f, "STEP-1") + 1);
+  activity.add(new TextRenderable(renderer, { content: "STEP-2", flexShrink: 0 }));
+  activity.add(new TextRenderable(renderer, { content: "STEP-3", flexShrink: 0 }));
+  f = await frame(2);
+  expect(rowOf(f, "STEP-3")).toBe(rowOf(f, "STEP-1") + 2);
+  expect(rowOf(f, "type your answer")).toBe(rowOf(f, "STEP-3") + 1);
 });
 
-// A Shell with NO input (playback/test) has no message bar to annotate — setNextPartHint is a no-op,
-// never a throw and never a stray hint row.
-test("setNextPartHint is a no-op on a Shell with no input (no message bar to annotate)", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 14);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    expect(() => shell.setNextPartHint(true)).not.toThrow();
-    await renderOnce();
-    expect(captureCharFrame()).not.toContain("[n] next part");
-  } finally {
-    renderer.destroy();
-  }
+// --- the transcript reads bottom-up like a chat ------------------------------------------------
+
+test("the lesson column is one connected block at the bottom (golden frame)", async () => {
+  const { renderer, shell, frame } = await shellOf(80, 24, withInput);
+  shell.setPanel(panelBox(renderer, ["Anchor idea", "Worked example", "Retrieval"]), 5);
+  shell.printLine(plain("NARRATION: write the function below."));
+  shell.echoLearnerMessage("a learner line");
+  shell.mountFocus(lines(renderer, ["ACTIVE-CARD-TOP", "card middle row", "ACTIVE-CARD-BOTTOM"]));
+  const f = await frame(2);
+  // Narration → learner line → card → input are ADJACENT rows: no void inside the reading block.
+  const narration = rowOf(f, "NARRATION");
+  const you = rowOf(f, "a learner line");
+  const cardTop = rowOf(f, "ACTIVE-CARD-TOP");
+  const cardBottom = rowOf(f, "ACTIVE-CARD-BOTTOM");
+  expect(narration).toBeGreaterThan(-1);
+  expect(you).toBe(narration + 1);
+  expect(cardTop).toBe(you + 1);
+  expect(cardBottom).toBe(cardTop + 2);
+  expect(rowOf(f, "type your answer")).toBe(cardBottom + 1);
+  // The free space collects in ONE place — between the 5-row panel and the narration.
+  const rows = f.split("\n");
+  for (let row = 5; row < narration; row++) expect(rows[row]?.trim() ?? "").toBe("");
+  expect(f).toMatchSnapshot();
 });
 
-// A learner message (the conversational path) drops the hint — the just-finished activity's affordance must
-// not linger onto the new turn.
-test("submitting a learner message clears the next-part hint", async () => {
-  const setup = await setupRenderer(70, 14);
-  const shell = new Shell(setup.renderer, new ScriptedClient(), {
-    mode: "alternate-screen",
-    input: { submit: () => {} },
-    ticker: fakeTicker().ticker,
-  });
-  try {
-    shell.setNextPartHint(true);
-    await setup.renderOnce();
-    expect(setup.captureCharFrame()).toContain("[n] next part");
-    // The learner types to the tutor instead — submitting drops the hint (the conversational path stays).
-    shell.input?.focus();
-    setup.mockInput.typeText("next please");
-    setup.mockInput.pressEnter();
-    await settle();
-    await setup.renderOnce();
-    expect(setup.captureCharFrame()).not.toContain("[n] next part");
-  } finally {
-    shell.destroy();
-    setup.renderer.destroy();
-  }
+test("an overflowing transcript follows the newest line (sticky bottom)", async () => {
+  const { shell, frame } = await shellOf(60, 12, withInput);
+  for (let i = 0; i < 30; i++) shell.printLine(plain(`chat-line-${i}`));
+  const f = await frame(2);
+  expect(f).toContain("chat-line-29");
+  expect(f).not.toContain("chat-line-0\n");
+  expect(rowOf(f, "type your answer")).toBe(rowOf(f, "chat-line-29") + 1);
 });
 
-// --- PART A: the thinking line counts elapsed seconds (legible wait) -----------------------
+// --- the thinking line counts elapsed seconds (legible wait) -----------------------------------
 
-// A controllable ticker: capture the ~1s refresh callback so the test fires it by hand (deterministic,
-// no real sleep), and record start/stop so the leak assertion can prove the interval was cleared.
-function fakeTicker(): {
-  ticker: ShellTicker;
-  tick: () => void;
-  starts: number;
-  stops: number;
-  running: () => boolean;
-} {
-  const state = { fn: undefined as (() => void) | undefined, starts: 0, stops: 0 };
-  const handle = {};
-  return {
-    ticker: {
-      start(fn) {
-        state.fn = fn;
-        state.starts += 1;
-        return handle;
-      },
-      stop() {
-        state.fn = undefined;
-        state.stops += 1;
-      },
+// A controllable ticker: capture the ~1s refresh callback so the test fires it by hand (no real
+// sleep), and record stops so the leak assertions can prove the interval was cleared.
+function fakeTicker() {
+  const state = { fn: undefined as (() => void) | undefined, stops: 0 };
+  const ticker: ShellTicker = {
+    start(fn) {
+      state.fn = fn;
+      return {};
     },
-    tick: () => state.fn?.(),
-    get starts() {
-      return state.starts;
+    stop() {
+      state.fn = undefined;
+      state.stops += 1;
     },
-    get stops() {
-      return state.stops;
-    },
-    running: () => state.fn !== undefined,
   };
+  return { ticker, tick: () => state.fn?.(), state, running: () => state.fn !== undefined };
 }
 
-// setThinking(true) shows "⋯ tutor is thinking… (Ns)" counting up from an INJECTED clock, so an
-// impatient learner sees the ~120-150s first turn is progressing, not hung. The clock + ticker are
-// injected so the test drives elapsed time and the refresh deterministically (no real sleep).
-// setThinking(false) clears the line AND the ~1s ticker — no leaked interval.
 test("the thinking line shows elapsed seconds from an injected clock, ticking up on refresh", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(64, 14);
   let now = 1_000_000;
   const t = fakeTicker();
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), {
-      mode: "alternate-screen",
-      clock: () => now,
-      ticker: t.ticker,
-    });
-    shell.setThinking(true);
-    await renderOnce();
-    expect(captureCharFrame()).toContain("(0s)"); // freshly set: zero elapsed
-    expect(t.running()).toBe(true); // the ~1s ticker is scheduled
-
-    now += 5_000; // five seconds pass on the injected clock
-    t.tick(); // the ~1s ticker fires and re-stamps the line from the clock
-    await renderOnce();
-    expect(captureCharFrame()).toContain("(5s)"); // counted up to the injected 5 seconds
-
-    shell.setThinking(false);
-    await renderOnce();
-    expect(captureCharFrame()).not.toContain("thinking"); // the line is gone…
-    expect(t.running()).toBe(false); // …and the ticker was cleared (no leaked interval)
-    expect(t.stops).toBe(1);
-  } finally {
-    renderer.destroy();
-  }
+  const { shell, frame } = await shellOf(64, 14, { clock: () => now, ticker: t.ticker });
+  shell.setThinking(true);
+  expect(await frame()).toContain("(0s)");
+  expect(t.running()).toBe(true);
+  now += 5_000;
+  t.tick();
+  expect(await frame()).toContain("(5s)");
+  shell.setThinking(false);
+  expect(await frame()).not.toContain("thinking");
+  expect(t.running()).toBe(false);
+  expect(t.state.stops).toBe(1);
 });
 
-// PART A leak guard: Shell.destroy() clears the thinking ticker even when setThinking(false) was never
-// called (the host tears the session down mid-think). No interval outlives the renderer.
 test("Shell.destroy() clears the thinking ticker (no leaked interval on teardown)", async () => {
-  const { renderer, renderOnce } = await setupRenderer(64, 14);
   const t = fakeTicker();
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), {
-      mode: "alternate-screen",
-      ticker: t.ticker,
-    });
-    shell.setThinking(true); // ticker running
-    await renderOnce();
-    expect(t.running()).toBe(true);
-    shell.destroy(); // teardown WITHOUT setThinking(false) — the ticker must still stop
-    expect(t.running()).toBe(false); // the interval was cleared on teardown
-    expect(t.stops).toBe(1);
-  } finally {
-    renderer.destroy();
-  }
+  const { shell, frame } = await shellOf(64, 14, { ticker: t.ticker });
+  shell.setThinking(true);
+  await frame();
+  shell.destroy();
+  expect(t.running()).toBe(false);
+  expect(t.state.stops).toBe(1);
 });
 
-// --- PART B: a notice line clears the thinking line and shows the system message ------------
-
-test("showNotice clears the thinking line and shows an error system line", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 14);
-  try {
-    // Inject a fake ticker so setThinking(true) starts no REAL interval (this test can't dispose the
-    // block-scoped shell in finally; a leaked interval would later fire against a destroyed renderer).
-    const shell = new Shell(renderer, new ScriptedClient(), {
-      mode: "alternate-screen",
-      ticker: fakeTicker().ticker,
-    });
-    shell.setThinking(true);
-    await renderOnce();
-    expect(captureCharFrame()).toContain("thinking");
-    shell.showNotice("The tutor stopped unexpectedly — run tuitor doctor.", "error");
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(frame).not.toContain("thinking"); // the eternal-thinking line is gone…
-    expect(frame).toContain("tutor stopped unexpectedly"); // …replaced by the actionable notice
-  } finally {
-    renderer.destroy();
-  }
-});
-
-// --- paste-taint is wired into the shell's real input path (Finding 4) --------------------
-
-test("a large bracketed paste through the shell taints the session via Dispatch", async () => {
-  const { renderer, mockInput } = await setupRenderer(40, 12);
-  try {
-    const client = new ScriptedClient();
-    new Shell(renderer, client, { mode: "alternate-screen", onPaste: async () => true });
-    await mockInput.pasteBracketedText("p".repeat(PASTE_HEURISTIC_CHARS + 5));
-    await settle();
-    expect(client.count("restrictSession")).toBe(1);
-    const cause = client.last("restrictSession")?.params.cause as { origin: string };
-    expect(cause.origin).toBe("paste");
-  } finally {
-    renderer.destroy();
-  }
-});
-
-test("a declined paste through the shell makes no Dispatch call (untainted stays byte-clean)", async () => {
-  const { renderer, mockInput } = await setupRenderer(40, 12);
-  try {
-    const client = new ScriptedClient();
-    new Shell(renderer, client, { mode: "alternate-screen", onPaste: async () => false });
-    await mockInput.pasteBracketedText("q".repeat(PASTE_HEURISTIC_CHARS + 5));
-    await settle();
-    expect(client.count("restrictSession")).toBe(0);
-  } finally {
-    renderer.destroy();
-  }
-});
-
-test("a small paste through the shell never prompts (sub-threshold)", async () => {
-  const { renderer, mockInput } = await setupRenderer(40, 12);
-  try {
-    const client = new ScriptedClient();
-    let asked = false;
-    new Shell(renderer, client, {
-      mode: "alternate-screen",
-      onPaste: async () => {
-        asked = true;
-        return true;
-      },
-    });
-    await mockInput.pasteBracketedText("small");
-    await settle();
-    expect(asked).toBe(false);
-    expect(client.count("restrictSession")).toBe(0);
-  } finally {
-    renderer.destroy();
-  }
-});
-
-// --- playback feeds the shell (UI iterated with zero daemon, zero tokens) -----------------
-
-const FIXTURE = join(import.meta.dir, "fixtures", "play-sess.json");
-
-test("the playback driver mounts a quiz Prefab from the recorded propose call", async () => {
-  const recorded = (await Bun.file(FIXTURE).json()) as JournalEntry[];
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 18);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    const clock = new ManualClock();
-    // A minimal host interpretation: a recorded `propose` of an MCQ Item becomes a mounted
-    // quiz Prefab in the transcript. This is exactly the UI-iteration loop step 5 calls for.
-    const handle = drivePlayback(playback(recorded, 1), clock, (entry) => {
-      if (entry.request.method !== "propose") return;
-      const proposal = (entry.request.params as { proposal: Record<string, unknown> }).proposal;
-      const body = proposal.body as { format: string; options: string[]; answerIndex: number };
-      if (body.format !== "mcq") return;
-      shell.mount(
-        quizPrefab,
-        {
-          item: proposal.id as string,
-          activity: proposal.activityId as string,
-          prompt: proposal.prompt as string,
-          context: "lesson",
-          hints: proposal.hints as never,
-          mode: { format: "mcq", options: body.options, answerIndex: body.answerIndex },
-        },
-        "flow",
-      );
-    });
-    clock.advance(1_000_000);
-    await handle.done;
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(frame).toContain("pass it to a function by value");
-    expect(frame).toContain("It is moved");
-  } finally {
-    renderer.destroy();
-  }
+test("showNotice clears the thinking line and shows the notice", async () => {
+  const { shell, frame } = await shellOf(72, 14, { ticker: fakeTicker().ticker });
+  shell.setThinking(true);
+  expect(await frame()).toContain("thinking");
+  shell.showNotice("The tutor stopped unexpectedly — run tuitor doctor.", "error");
+  const f = await frame();
+  expect(f).not.toContain("thinking");
+  expect(f).toContain("tutor stopped unexpectedly");
 });

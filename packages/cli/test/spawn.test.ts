@@ -1,8 +1,9 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { probeLive, readPid, resolvePaths } from "@tuitor/daemon";
+import { OLD_GENERATION_FILE, probeLive, readPid, resolvePaths } from "@tuitor/daemon";
 import { PROTOCOL_VERSION } from "@tuitor/schemas";
 import { call, connectOrSpawn, disconnect } from "../src/client";
 import { daemonsForDataDir, reapDaemonsForDataDir } from "./daemon-reap";
@@ -34,12 +35,12 @@ describe("connect-or-spawn", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "p",
       caller: "renderer",
-      method: "mayReveal",
-      params: { item: "nope" },
+      method: "tracks",
+      params: {},
       context: { nowMs: 0 },
     });
-    // mayReveal on a missing item is a (structured) Refusal — proof the full path is live.
-    expect(res.result.outcome).toBe("refusal");
+    // The home screen's list answers — proof the full path is live.
+    expect(res.result.outcome).toBe("ok");
     disconnect(conn);
   });
 
@@ -53,6 +54,21 @@ describe("connect-or-spawn", () => {
     disconnect(a);
     disconnect(b);
   });
+
+  test("a daemon that does not start says why, and the spawning CLI shows it", async () => {
+    // An older-generation database (it has an items table) beside an archive that already exists:
+    // the daemon refuses to overwrite the archive and exits.
+    const old = new Database(join(dir, "tuitor.db"));
+    old.exec("CREATE TABLE items (id TEXT PRIMARY KEY)");
+    old.close();
+    writeFileSync(join(dir, OLD_GENERATION_FILE), "");
+    // A longer log from an earlier daemon must not show through the new one.
+    mkdirSync(join(dir, "run"), { recursive: true, mode: 0o700 });
+    writeFileSync(resolvePaths(env).logPath, "OLD LOG ".repeat(100));
+    await expect(connectOrSpawn(env)).rejects.toThrow(
+      /^tuitord did not start: .*already exists: move one of them away, then start tuitord again$/,
+    );
+  }, 15_000);
 
   test("N CLIs racing connect-or-spawn end with exactly one daemon bound and zero orphans (ORCH-1)", async () => {
     const { socketPath, pidPath } = resolvePaths(env);
@@ -82,8 +98,8 @@ describe("connect-or-spawn", () => {
         protocolVersion: PROTOCOL_VERSION,
         callId: `r${i}`,
         caller: "renderer",
-        method: "mayReveal",
-        params: { item: "x" },
+        method: "tracks",
+        params: {},
         context: { nowMs: 0 },
       });
       expect(r.callId).toBe(`r${i}`);
@@ -107,16 +123,16 @@ describe("connect-or-spawn", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "ra",
       caller: "renderer",
-      method: "mayReveal",
-      params: { item: "x" },
+      method: "tracks",
+      params: {},
       context: { nowMs: 0 },
     });
     const rb = await call(b, {
       protocolVersion: PROTOCOL_VERSION,
       callId: "rb",
       caller: "renderer",
-      method: "mayReveal",
-      params: { item: "y" },
+      method: "tracks",
+      params: {},
       context: { nowMs: 0 },
     });
     expect(ra.callId).toBe("ra");
@@ -140,8 +156,8 @@ describe("lifecycle", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "inflight",
       caller: "renderer",
-      method: "mayReveal",
-      params: { item: "z" },
+      method: "tracks",
+      params: {},
       context: { nowMs: 0 },
     });
     process.kill(pid, "SIGTERM");

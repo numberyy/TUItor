@@ -207,22 +207,6 @@ export function bindEmit(conn: AgentConn): EmitTurnMove {
   return (move, nowMs) => emitTurnMove(conn, move, nowMs);
 }
 
-// Apply one turn's moves in order, returning the Dispatch responses so a caller (the fixture
-// recorders, the loud-failure suite) can assert what the daemon answered. A thin wrapper over
-// the shared emit for callers that already have the whole move list in hand (the scripted
-// fixture path); the live wake loop drives the port's `turn` instead, which emits as it goes.
-export async function applyMoves(
-  conn: AgentConn,
-  moves: AgentMove[],
-  nowMs: number,
-): Promise<DispatchResponse[]> {
-  const responses: DispatchResponse[] = [];
-  for (const move of moves) {
-    responses.push(await emitTurnMove(conn, move, nowMs));
-  }
-  return responses;
-}
-
 // The one shared wake loop (ADR-0002, ADR-0017): run the port's `start` once, then receive Digests
 // and drive the port's turn, until `stop` is signalled (the agent process idles between wakes —
 // tuitord supervises its lifetime). `clock()` advances ONCE per wake (the scripted adapter stamps

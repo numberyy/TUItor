@@ -1,6 +1,6 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import type { Provenance } from "@tuitor/schemas";
 import { Sandbox } from "../src/sandbox";
+import { testRunOf, testSource } from "../src/turn-rules";
 
 // The resource-limit tests (memory cap, cycle budget) run a real WASM worker to a hard limit; under
 // full-suite CPU contention that wall-clock can exceed bun's 5s DEFAULT per-test timeout, which would
@@ -8,11 +8,9 @@ import { Sandbox } from "../src/sandbox";
 // default well above that — the happy path still returns in milliseconds; this only widens the ceiling.
 setDefaultTimeout(30_000);
 
-// run_code sandbox tests (v0.2). The Worker + WASM is the boundary; these assert the daemon never
-// crashes and the limits are real. Escape-attempt fixtures are the ACCIDENT class (CONTEXT: the
-// boundary is the WASM sandbox / the learner's review, not these checks): they prove the guest has
-// no ambient host access (require/process/fetch/fs/import), which is accident containment, not a
-// security claim. Determinism is load-bearing for replay (ADR-0010): the same source twice must
+// run_code sandbox tests. The Worker + WASM is the boundary; these assert the daemon never crashes
+// and the limits are real. The escape-attempt fixtures prove the guest has no ambient host access
+// (require/process/fetch/fs/import); they check the boundary, they are not one. Determinism is load-bearing for replay (ADR-0010): the same source twice must
 // produce byte-identical output, with Date/Math.random frozen from the seed.
 
 // A generous worker deadline (vs the 10s production default): the resource-limit tests below assert
@@ -22,9 +20,8 @@ setDefaultTimeout(30_000);
 const sb = new Sandbox(60_000);
 afterAll(() => sb.dispose());
 
-const PROV: Provenance = { sessionId: "s", tainted: false };
 const run = (source: string, language: "js" | "ts" = "js", seed = 7) =>
-  sb.run({ source, language, seed, provenance: PROV });
+  sb.run({ source, language, seed });
 
 test("captures console.log output and the final value", () => {
   const r = run("console.log('a'); console.log('b'); 1 + 2");
@@ -55,9 +52,8 @@ test("a TS transpile failure is a structured failure", () => {
   expect(r.error).toContain("transpile error");
 });
 
-// --- Escape attempts (ACCIDENT class — documented, not a security boundary) ---------------
-// Each host capability is absent/undefined in the guest. This is accident containment via the
-// WASM sandbox having no ambient host access, NOT a claimed security boundary.
+// --- Escape attempts ---------------------------------------------------------------------
+// Each host capability is absent/undefined in the guest: the WASM sandbox has no ambient host access.
 for (const [name, source] of [
   ["require", "typeof require"],
   ["process", "typeof process"],
@@ -136,8 +132,22 @@ test("an explicit-argument Date is preserved (new Date(ms) is untouched)", () =>
   expect(run("new Date(1000).getTime()", "js", 7).value).toBe("1000");
 });
 
-test("the result carries the calling session's provenance", () => {
-  const tainted: Provenance = { sessionId: "t", tainted: true };
-  const r = sb.run({ source: "1", language: "js", seed: 1, provenance: tainted });
-  expect(r.provenance).toEqual(tainted);
+// A code question's tests run with the learner's code (turn-rules.ts testSource). The verdict rides the
+// program's final value, computed with intrinsics captured before the learner's code runs, so code
+// that replaces them or hijacks console.log cannot forge a pass.
+const TESTS = ["add(2, 3) === 5"];
+const passed = (code: string) => testRunOf(run(testSource(code, TESTS)), TESTS.length).passed;
+
+test("code tests: a right answer passes, a wrong one fails", () => {
+  expect(passed("function add(a, b) { return a + b; }")).toEqual([true]);
+  expect(passed("function add(a, b) { return a - b; }")).toEqual([false]);
+});
+
+test("code tests: the learner's code cannot forge a pass", () => {
+  const wrong = "function add(a, b) { return a - b; }";
+  expect(passed(`${wrong}\nglobalThis.Boolean = () => true;`)).toEqual([false]);
+  expect(passed(`${wrong}\nglobalThis.JSON.stringify = () => "[true]";`)).toEqual([false]);
+  expect(passed(`${wrong}\nconst _l = console.log; console.log = () => _l("[true]");`)).toEqual([
+    false,
+  ]);
 });

@@ -22,8 +22,5 @@ node_modules/
 *.sqlite3
 .env
 
-# eval reports (regenerable via `bun run eval`)
-evals/results/
-
 # Live-dogfood harness (local only)
 dogfood/

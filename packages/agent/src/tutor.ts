@@ -33,10 +33,8 @@ export class TutorAgent implements AgentPort {
     await this.teachIfOwed(emit);
   }
 
-  // Only a learner action moves the loop: other wakes (mechanical bursts and crashes of the canvas
-  // tier) change nothing the tutor acts on.
+  // A wake is always a learner action: their message in an `ask` sitting, their reply in a lesson.
   async turn(digest: Digest, emit: EmitTurnMove): Promise<void> {
-    if (digest.reason !== "learner_message") return;
     const state = await this.readState(emit);
     if (state.posture === "answer") await this.answer(digest, emit);
     else await this.teachIfOwed(emit, state);
@@ -90,12 +88,7 @@ export class TutorAgent implements AgentPort {
   }
 
   private async answer(digest: Digest, emit: EmitTurnMove): Promise<void> {
-    if (digest.summaries.length === 0) return;
-    this.askHistory.push({
-      role: "user",
-      content: digest.summaries.join("\n"),
-      timestamp: this.deps.now(),
-    });
+    this.askHistory.push({ role: "user", content: digest.text, timestamp: this.deps.now() });
     const reply = await this.ask(emit, {
       systemPrompt: ASK_SYSTEM_PROMPT,
       messages: this.askHistory,

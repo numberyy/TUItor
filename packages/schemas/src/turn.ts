@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { Provenance } from "./common";
 
 // The Socratic turn loop's wire shapes (spec 12 §6). One model call per learner action: the agent
 // reads TrackState, the model answers with exactly one TutorTurn, the daemon checks it against the
@@ -195,6 +194,17 @@ export const SkillMap = z.object({
 });
 export type SkillMap = z.infer<typeof SkillMap>;
 
+// One course on the home screen, newest first: how far its levels are toward the target (undefined
+// before the tutor sets the plan), whether the course is done, and how many of its cards are due.
+export const TrackSummary = z.object({
+  id: z.string(),
+  topic: z.string(),
+  overall: z.number().min(0).max(1).optional(),
+  complete: z.boolean(),
+  due: z.number().int().min(0),
+});
+export type TrackSummary = z.infer<typeof TrackSummary>;
+
 // A Concept the learner missed most, for the summary when the course is done.
 export const WeakArea = z.object({
   id: ConceptKey,
@@ -232,14 +242,13 @@ export const TrackState = z.object({
 });
 export type TrackState = z.infer<typeof TrackState>;
 
-// A card due for review: what the review screen shows, and the provenance of its text (ADR-0020).
+// A card due for review: what the review screen shows.
 export const DueCard = z.object({
   track: z.string(),
   topic: z.string(),
   card: z.number().int().min(1),
   label: z.string(),
   question: Question,
-  provenance: Provenance,
 });
 export type DueCard = z.infer<typeof DueCard>;
 
@@ -265,3 +274,22 @@ export const ReviewCardResult = z.object({
   run: TestRun.optional(),
 });
 export type ReviewCardResult = z.infer<typeof ReviewCardResult>;
+
+// A card's FSRS state (ts-fsrs Card, FSRS-6). Dates are ISO strings; the daemon injects the clock,
+// never this schema.
+export const FsrsState = z.object({
+  due: z.string(),
+  stability: z.number(),
+  difficulty: z.number(),
+  scheduledDays: z.number(),
+  learningSteps: z.number().int().nonnegative(),
+  reps: z.number().int().nonnegative(),
+  lapses: z.number().int().nonnegative(),
+  state: z.enum(["new", "learning", "review", "relearning"]),
+  lastReview: z.string().optional(),
+});
+export type FsrsState = z.infer<typeof FsrsState>;
+
+// The FSRS grade a verdict maps to (ts-fsrs Rating).
+export const FsrsGrade = z.enum(["again", "hard", "good", "easy"]);
+export type FsrsGrade = z.infer<typeof FsrsGrade>;

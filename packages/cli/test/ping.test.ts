@@ -116,8 +116,8 @@ describe("client handshake refusal", () => {
         protocolVersion: PROTOCOL_VERSION,
         callId: "after-death",
         caller: "renderer",
-        method: "mayReveal",
-        params: { item: "x" },
+        method: "tracks",
+        params: {},
         context: { nowMs: 0 },
       }),
     ).rejects.toThrow(/connection lost/);

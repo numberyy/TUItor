@@ -1,9 +1,15 @@
-import { type Dirent, existsSync, readdirSync, statSync } from "node:fs";
+import {
+  type Dirent,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { type DaemonPaths, probeLive, resolvePaths } from "@tuitor/daemon";
 import {
-  type CanvasOp,
-  CanvasUpdate,
   type DispatchRequest,
   type DispatchResponse,
   DispatchResponse as DispatchResponseSchema,
@@ -11,8 +17,10 @@ import {
   FrameWriter,
   HandshakeReply,
   type Hello,
+  type LiveOp,
+  LivePush,
   PROTOCOL_VERSION,
-  type SubscribeCanvas,
+  type SubscribeLive,
 } from "@tuitor/schemas";
 import { connect, type Socket, spawn } from "bun";
 
@@ -39,15 +47,14 @@ type ClientState = {
   // in the CLI, but a queue keeps the framing honest if a caller ever pipelines. Rejected (not
   // just resolved) so a daemon death surfaces as a thrown error rather than an eternal await.
   waiters: Settle[];
-  // A live learn/resume session also subscribes to the Canvas push topic (subscribe_canvas): the
-  // daemon streams a `canvas_update` frame per authoritative mount/patch/unmount/advanceStep on
-  // this same connection. They are demultiplexed from Dispatch responses by their `kind`
-  // discriminator (a response carries none), exactly as the agent client demuxes Digest pushes,
-  // so a push can arrive mid-call without corrupting the request/response pairing. Pushed ops not
-  // yet pulled queue here in arrival order; the live driver's CanvasSource drains them via the
-  // waiter, blocking when the queue is empty.
-  canvasOps: CanvasOp[];
-  canvasWaiter?: Settle<CanvasOp | undefined>;
+  // A live learn/resume session also subscribes to the live-screen push topic (subscribe_live): the
+  // daemon streams a `live` frame on this same connection each time something the screen shows
+  // changes. They are demultiplexed from Dispatch responses by their `kind` discriminator (a response
+  // carries none), exactly as the agent client demuxes Digest pushes, so a push can arrive mid-call
+  // without corrupting the request/response pairing. Pushed ops not yet pulled queue here in arrival
+  // order; the live driver's LiveSource drains them via the waiter, blocking when the queue is empty.
+  liveOps: LiveOp[];
+  liveWaiter?: Settle<LiveOp | undefined>;
   // Set once the socket closes or errors, so a call after the connection is gone fails fast.
   lost?: Error;
 };
@@ -130,7 +137,7 @@ async function openSocket(socketPath: string): Promise<Socket<ClientState>> {
           frames: new FrameBuffer(),
           writer: new FrameWriter<ClientState>(),
           waiters: [],
-          canvasOps: [],
+          liveOps: [],
         };
       },
       data(socket, chunk) {
@@ -163,34 +170,34 @@ async function openSocket(socketPath: string): Promise<Socket<ClientState>> {
 
 // Reject every outstanding waiter and mark the connection lost, so a daemon death (or a
 // corrupt frame) surfaces as a thrown error the CLI can report — never an infinite hang.
-// Idempotent: the first cause wins. The canvas waiter is rejected too so the live driver's
+// Idempotent: the first cause wins. The live waiter is rejected too so the live driver's
 // run loop ends loudly (driveLive rejects its `done`) rather than hanging on a dead socket.
 function failConnection(socket: Socket<ClientState>, err: Error): void {
   const st = socket.data;
   if (st.lost) return;
   st.lost = err;
   for (const w of st.waiters.splice(0)) w.reject(err);
-  if (st.canvasWaiter) {
-    const w = st.canvasWaiter;
-    st.canvasWaiter = undefined;
+  if (st.liveWaiter) {
+    const w = st.liveWaiter;
+    st.liveWaiter = undefined;
     w.reject(err);
   }
 }
 
-// Demultiplex one inbound frame: a `canvas_update` push feeds the live driver's CanvasSource,
-// everything else (a Dispatch response, the handshake reply) settles the next request waiter.
-// The `kind` discriminator keeps the two streams apart — a canvas push carries one, a response
-// none — so a push landing mid-call never gets mistaken for that call's reply.
+// Demultiplex one inbound frame: a `live` push feeds the live driver's LiveSource, everything
+// else (a Dispatch response, the handshake reply) settles the next request waiter. The `kind`
+// discriminator keeps the two streams apart — a push carries one, a response none — so a push
+// landing mid-call never gets mistaken for that call's reply.
 function routeFrame(socket: Socket<ClientState>, value: unknown): void {
-  const push = CanvasUpdate.safeParse(value);
+  const push = LivePush.safeParse(value);
   if (push.success) {
     const st = socket.data;
-    if (st.canvasWaiter) {
-      const w = st.canvasWaiter;
-      st.canvasWaiter = undefined;
+    if (st.liveWaiter) {
+      const w = st.liveWaiter;
+      st.liveWaiter = undefined;
       w.resolve(push.data.op);
     } else {
-      st.canvasOps.push(push.data.op);
+      st.liveOps.push(push.data.op);
     }
     return;
   }
@@ -203,25 +210,25 @@ function nextFrame(socket: Socket<ClientState>): Promise<unknown> {
   return new Promise((resolve, reject) => socket.data.waiters.push({ resolve, reject }));
 }
 
-// Register this connection as the session's Canvas subscriber: the daemon replays the current
-// mounts (late attach) then streams deltas as `canvas_update` frames. Fire-and-forget — the
-// frames arrive on the same connection and route through routeFrame into the op queue/waiter.
-export function subscribeCanvas(conn: Conn, session: string): void {
-  const frame: SubscribeCanvas = { kind: "subscribe_canvas", session };
+// Register this connection as the session's live-screen subscriber: the daemon then streams `live`
+// frames. Fire-and-forget — the frames arrive on the same connection and route through routeFrame
+// into the op queue/waiter.
+export function subscribeLive(conn: Conn, session: string): void {
+  const frame: SubscribeLive = { kind: "subscribe_live", session };
   conn.socket.data.writer.write(conn.socket, frame);
 }
 
-// Pull the next pushed CanvasOp — a queued one if present, otherwise the next to arrive. Rejects
-// if the connection is already lost (the live driver surfaces it, never hangs). This is the
-// CanvasSource.next() the live driver consumes; the loop ends when the connection closes (reject)
-// — the renderer's own stop() is what cleanly ends a live session, not an end-of-stream sentinel.
-export function nextCanvasOp(conn: Conn): Promise<CanvasOp | undefined> {
+// Pull the next pushed LiveOp — a queued one if present, otherwise the next to arrive. Rejects if
+// the connection is already lost (the live driver surfaces it, never hangs). This is the
+// LiveSource.next() the live driver consumes; the loop ends when the connection closes (reject) —
+// the renderer's own stop() is what cleanly ends a live session, not an end-of-stream sentinel.
+export function nextLiveOp(conn: Conn): Promise<LiveOp | undefined> {
   const st = conn.socket.data;
-  const ready = st.canvasOps.shift();
+  const ready = st.liveOps.shift();
   if (ready !== undefined) return Promise.resolve(ready);
   if (st.lost) return Promise.reject(st.lost);
   return new Promise((resolve, reject) => {
-    st.canvasWaiter = { resolve, reject };
+    st.liveWaiter = { resolve, reject };
   });
 }
 
@@ -252,31 +259,39 @@ export function disconnect(conn: Conn): void {
 }
 
 // Spawn tuitord detached and wait until it is serving. The child outlives this CLI (the
-// daemon is shared across clients), so it is spawned detached with its own stdio. Readiness
+// daemon is shared across clients), so it is spawned detached; its stderr goes to the log in the
+// runtime dir, so a daemon that does not start says why there and this error shows it. Readiness
 // is the pid file appearing AND the socket answering a connect — polled, never slept on a
 // fixed timer, so a fast machine returns fast and a slow one still waits.
 async function spawnDaemon(
   paths: DaemonPaths,
   env: Record<string, string | undefined>,
 ): Promise<void> {
+  mkdirSync(paths.runtimeDir, { recursive: true, mode: 0o700 });
+  // The child writes its stderr from offset 0 without truncating, so a new spawn starts a new log.
+  rmSync(paths.logPath, { force: true });
   spawn({
     cmd: ["bun", new URL("../../daemon/src/main.ts", import.meta.url).pathname],
     env: env as Record<string, string>,
-    stdio: ["ignore", "ignore", "ignore"],
+    stdio: ["ignore", "ignore", Bun.file(paths.logPath)],
     // Detach: the daemon is a shared service, not a child of this CLI invocation.
     detached: true,
   }).unref();
 
-  await waitFor(async () => existsSync(paths.pidPath) && (await probeLive(paths.socketPath)));
+  if (await waitFor(async () => existsSync(paths.pidPath) && (await probeLive(paths.socketPath)))) {
+    return;
+  }
+  const log = existsSync(paths.logPath) ? readFileSync(paths.logPath, "utf8").trim() : "";
+  throw new Error(log || "tuitord did not become ready");
 }
 
-// Poll a condition on a fixed small interval up to a bound. No wall-clock assertions ride on
-// this — it gates a spawn, and the daemon comes up in well under the bound on any machine
-// that can run the test at all.
-async function waitFor(cond: () => Promise<boolean>, tries = 200, stepMs = 25): Promise<void> {
+// Poll a condition on a fixed small interval up to a bound; false when the bound runs out. No
+// wall-clock assertions ride on this — it gates a spawn, and the daemon comes up in well under the
+// bound on any machine that can run the test at all.
+async function waitFor(cond: () => Promise<boolean>, tries = 200, stepMs = 25): Promise<boolean> {
   for (let i = 0; i < tries; i++) {
-    if (await cond()) return;
+    if (await cond()) return true;
     await Bun.sleep(stepMs);
   }
-  throw new Error("tuitord did not become ready");
+  return false;
 }

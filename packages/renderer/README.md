@@ -1,51 +1,23 @@
 # @tuitor/renderer
 
-The renderer client: the part of TUItor that draws on the **Canvas** and turns keystrokes
-into **Dispatch** calls. It is a client of `tuitord`, never a holder of state — every
-pedagogical move (an answer submitted, a hint requested, a reveal, a ratify verdict) is asked
-of **Dispatch**; the renderer grades nothing and decides no pedagogy.
+The screens. The renderer is a client of `tuitord`, never a holder of state: an answer is sent
+through **Dispatch**, and what to show comes back as the course state.
 
-What's here:
+- **Shell (shell.ts)** — the screen frame: the panel on top, the transcript that reads bottom-up
+  like a chat, a bounded stage for the code editor, the composer, the thinking line and the status
+  bar. Split-footer screen mode, with alternate-screen one flag away.
+- **Lesson (lesson.ts)** — paints a `TrackState`: the history, the open question (multiple-choice
+  options as lettered lines), the verdicts, the level changes and the progress map; sends the
+  learner's answer, "just tell me" and code.
+- **CodeBox (codebox.ts)** — the code question's editor (ctrl-s sends).
+- **LiveDriver (livedriver.ts)** — applies the daemon's live pushes (`track`, `text`, `usage`,
+  `notice`) to the Lesson and the status bar.
+- **CardReview (cardreview.ts)** — `tuitor review`: one due card at a time, offline.
+- **Home (dashboard.ts) and the skill map (conceptmap.ts)** — full-terminal selection screens that
+  run before a Session opens.
+- **recording.ts** — tees a live session's terminal output into an asciinema `.cast` under the data
+  dir's `recordings/`.
+- **client.ts** — the `DispatchClient` seam the screens send through.
 
-- **Shell** (`shell.ts`) — the transcript-shaped floor with a pinned footer, over opentui's
-  split-footer screen mode, with a cheap alternate-screen fallback one config flag away
-  (the upstream API is weeks old). `flow` **Artifacts** land in the transcript; `pinned`
-  ones in the footer; `overlay`/`focus` are render-deferred to v0.3 and refuse plainly.
-- **Prefabs** (`prefabs/`) — the v0.1 widget set, each a hand-written **Prefab** at the top
-  rung of the trust ladder, shipping a manifest v1 object but loaded as a plain import
-  (ADR-0021): markdown, quiz (multiple-choice + short answer), flashcard, ratify card, status
-  bar (mastery + review debt), exit-ticket card, and the hint affordance shared by quiz and
-  flashcard (it asks the Registrar `nextHintLevel`; the dedicated hint-stack widget is v0.2).
-- **Scene interpreter** (`scene.ts`) — the renderer-side adapter behind the **Canvas** for the
-  declarative node catalog (annotated `code`, `text`, `table`/`comparison-table`, `chart`,
-  `heatmap`, `timeline`, `tree`, and the diagram family). Every node is hand-laid plain styled
-  text so a frame is a pure function of the data (no async layout to flap on golden frames);
-  JSON-Patch updates apply incrementally (never a full re-send); a node that can't render degrades
-  mechanically to the static text outline (the T2 rung — always lands somewhere useful). It renders
-  with our own region model rather than opentui 0.4.1's `CodeRenderable`, whose tree-sitter highlight
-  is async (nondeterministic for golden frames) and expresses token *syntax* colors, not our
-  attention regions.
-- **Chart graphics** (`graphics.ts`) — on a graphics-capable terminal (kitty/WezTerm/iTerm2) a
-  `chart` renders as a real plotted raster image via opentui's native supersampled pixel blit
-  (`drawSuperSampleBuffer`) — high-resolution block glyphs, **not** the raw kitty/sixel graphics
-  protocol (which @opentui/core 0.4.1 cannot host: no image-transmission API, exclusive framebuffer
-  ownership). Every other terminal (and the headless test renderer, whose capabilities default to
-  null) falls back to the byte-identical braille chart. Pixel rendering on real graphics hardware is
-  not yet verified — the raster path is covered by headless test runs only.
-- **DispatchClient** (`client.ts`) — the seam onto Dispatch. A **Refusal** comes back as a
-  structured value the Prefab renders, never an exception. `LocalDispatchClient` wraps an
-  in-process Dispatch; the socket client lands in step 10.
-- **Playback driver** (`playback.ts`) — feeds a recorded session (the **Journal**'s playback
-  replay) into the shell under an injected clock, so the UI is iterated with zero daemon and
-  zero tokens. Honors the speed multiplier; deterministic by construction.
-- **Paste guard** (`pasteGuard.ts`) — the accident-prevention UX (ADR-0027): a single large
-  input chunk trips the heuristic, the learner is asked "treat as untrusted? [y/N]", and only a
-  "yes" restricts the session — through **Dispatch** (`restrictSession`), never a local flag. Declining
-  makes no Dispatch call (the Trusted path stays clean). The confirm step is injected so the flow
-  is unit-tested with no terminal; the threshold and predicate live in `@tuitor/schemas`. A
-  heuristic, not a boundary — the real boundary is the learner's review of what they pasted.
-
-Tests are golden char-frame snapshots (opentui's `createTestRenderer` / `captureCharFrame`)
-plus synthetic-keypress interaction tests and the fixture-driven playback suite — no real
-terminal, no PTY, no network. The recorded fixture under `test/fixtures/` is regenerated by
-`scripts/gen-playback-fixture.ts`.
+Tests are golden char-frame snapshots (opentui's `createTestRenderer` / `captureCharFrame`) plus
+synthetic-keypress interaction tests — no real terminal, no PTY, no network.

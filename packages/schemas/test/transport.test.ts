@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
-  CanvasOp,
-  CanvasUpdate,
   HandshakeReply,
   Hello,
+  LiveOp,
+  LivePush,
   PROTOCOL_VERSION,
   Subscribe,
-  SubscribeCanvas,
+  SubscribeLive,
   Welcome,
 } from "@tuitor/schemas";
 
@@ -89,161 +89,59 @@ describe("Subscribe — the wake-up opt-in frame", () => {
   });
 });
 
-describe("SubscribeCanvas — the canvas-push opt-in frame", () => {
-  test("a subscribe_canvas naming its session parses", () => {
-    expect(SubscribeCanvas.parse({ kind: "subscribe_canvas", session: "s1" })).toEqual({
-      kind: "subscribe_canvas",
+describe("SubscribeLive — the live-screen opt-in frame", () => {
+  test("a subscribe_live naming its session parses", () => {
+    expect(SubscribeLive.parse({ kind: "subscribe_live", session: "s1" })).toEqual({
+      kind: "subscribe_live",
       session: "s1",
     });
   });
 
-  test("a subscribe_canvas without a session is refused", () => {
-    expect(SubscribeCanvas.safeParse({ kind: "subscribe_canvas" }).success).toBe(false);
+  test("a subscribe_live without a session is refused", () => {
+    expect(SubscribeLive.safeParse({ kind: "subscribe_live" }).success).toBe(false);
   });
 
-  test("the Digest subscribe frame is not a canvas subscribe (closed kind)", () => {
-    expect(SubscribeCanvas.safeParse({ kind: "subscribe", session: "s1" }).success).toBe(false);
-  });
-});
-
-describe("CanvasOp — one Canvas mutation, discriminated on type", () => {
-  test("a mount op carries the re-mountable artifact and placement", () => {
-    const op = {
-      type: "mount" as const,
-      handle: "h1",
-      artifact: { kind: "prefab" as const, name: "markdown", props: { text: "hi" } },
-      placement: "flow" as const,
-    };
-    expect(CanvasOp.parse(op)).toEqual(op);
-  });
-
-  // F-STEP: the mount op carries an optional `step` so a late-attach/warm-resume snapshot re-mounts a
-  // walked Scene at its authoritative fold, not its base. Additive — the field stays optional, so the
-  // bare mount op above still parses unchanged.
-  test("a mount op may carry the Scene's folded step (F-STEP)", () => {
-    const op = {
-      type: "mount" as const,
-      handle: "sc",
-      artifact: {
-        kind: "scene" as const,
-        scene: { version: 1 as const, root: { type: "text" as const, id: "t", spans: [] } },
-      },
-      placement: "flow" as const,
-      step: 2,
-    };
-    const parsed = CanvasOp.parse(op);
-    expect(parsed.type === "mount" && parsed.step).toBe(2);
-    // The base-state floor (-1) is allowed; below it is refused, same as the step op.
-    expect(CanvasOp.safeParse({ ...op, step: -1 }).success).toBe(true);
-    expect(CanvasOp.safeParse({ ...op, step: -2 }).success).toBe(false);
-  });
-
-  test("a patch op carries the scene JSON-Patch", () => {
-    const op = {
-      type: "patch" as const,
-      handle: "h1",
-      patch: [{ op: "replace" as const, path: "/root/id", value: "x" }],
-    };
-    expect(CanvasOp.parse(op)).toEqual(op);
-  });
-
-  test("an unmount op names only its handle", () => {
-    expect(CanvasOp.parse({ type: "unmount", handle: "h1" })).toEqual({
-      type: "unmount",
-      handle: "h1",
-    });
-  });
-
-  test("a step op carries the folded step (-1 = base state)", () => {
-    expect(CanvasOp.parse({ type: "step", handle: "h1", step: -1 })).toEqual({
-      type: "step",
-      handle: "h1",
-      step: -1,
-    });
-    const stepOp = CanvasOp.parse({ type: "step", handle: "h1", step: 3 });
-    expect(stepOp.type === "step" && stepOp.step).toBe(3);
-  });
-
-  test("a step below the base-state floor is refused", () => {
-    expect(CanvasOp.safeParse({ type: "step", handle: "h1", step: -2 }).success).toBe(false);
-  });
-
-  test("a mount op with a malformed artifact is refused", () => {
-    expect(
-      CanvasOp.safeParse({
-        type: "mount",
-        handle: "h1",
-        artifact: { kind: "bogus" },
-        placement: "flow",
-      }).success,
-    ).toBe(false);
-  });
-
-  test("a mount op with an unknown placement is refused", () => {
-    expect(
-      CanvasOp.safeParse({
-        type: "mount",
-        handle: "h1",
-        artifact: { kind: "prefab", name: "markdown", props: {} },
-        placement: "sideways",
-      }).success,
-    ).toBe(false);
-  });
-
-  test("a patch op missing its handle is refused", () => {
-    expect(CanvasOp.safeParse({ type: "patch", patch: [] }).success).toBe(false);
-  });
-
-  test("an unknown op type is refused (closed union)", () => {
-    expect(CanvasOp.safeParse({ type: "resize", handle: "h1" }).success).toBe(false);
+  test("the Digest subscribe frame is not a live subscribe (closed kind)", () => {
+    expect(SubscribeLive.safeParse({ kind: "subscribe", session: "s1" }).success).toBe(false);
   });
 });
 
-describe("CanvasOp — transient ops", () => {
-  test("a tutor text op round-trips", () => {
-    expect(CanvasOp.parse({ type: "text", text: "Binary search doesn't scan…" })).toEqual({
+describe("LiveOp — one push to the live screen, discriminated on type", () => {
+  test("a tutor text op and a notice round-trip", () => {
+    expect(LiveOp.parse({ type: "text", text: "Binary search…" })).toEqual({
       type: "text",
-      text: "Binary search doesn't scan…",
+      text: "Binary search…",
     });
+    const notice: LiveOp = { type: "notice", level: "error", text: "run tuitor doctor" };
+    expect(LiveOp.parse(notice)).toEqual(notice);
   });
 
-  test("a live usage op round-trips with and without a priced cost", () => {
-    expect(CanvasOp.parse({ type: "usage", totalTokens: 2100 })).toEqual({
+  test("a usage op round-trips with and without a priced cost", () => {
+    expect(LiveOp.parse({ type: "usage", totalTokens: 2100 })).toEqual({
       type: "usage",
       totalTokens: 2100,
     });
-    expect(CanvasOp.parse({ type: "usage", totalTokens: 3400, costUsd: 0.05 })).toEqual({
+    expect(LiveOp.parse({ type: "usage", totalTokens: 3400, costUsd: 0.05 })).toEqual({
       type: "usage",
       totalTokens: 3400,
       costUsd: 0.05,
     });
   });
 
-  // The transient ops are additive; the closed union still rejects an unknown type.
-  test("an unknown type beside the transient ops is still refused", () => {
-    expect(CanvasOp.safeParse({ type: "spinner", text: "…" }).success).toBe(false);
+  test("an unknown op type is refused (closed union)", () => {
+    expect(LiveOp.safeParse({ type: "mount", handle: "h1" }).success).toBe(false);
   });
 });
 
-describe("CanvasUpdate — one Canvas mutation pushed to a subscriber", () => {
-  test("a canvas_update wraps a CanvasOp and demultiplexes by kind", () => {
-    const frame = {
-      kind: "canvas_update" as const,
-      op: { type: "unmount" as const, handle: "h1" },
-    };
-    expect(CanvasUpdate.parse(frame)).toEqual(frame);
+describe("LivePush — one live op pushed to a subscriber", () => {
+  test("a live frame wraps a LiveOp and demultiplexes by kind", () => {
+    const frame: LivePush = { kind: "live", op: { type: "text", text: "hi" } };
+    expect(LivePush.parse(frame)).toEqual(frame);
   });
 
-  test("a canvas_update with a malformed op is refused", () => {
-    expect(
-      CanvasUpdate.safeParse({ kind: "canvas_update", op: { type: "resize", handle: "h1" } })
-        .success,
-    ).toBe(false);
-  });
-
-  test("the Digest push frame is not a canvas update (closed kind)", () => {
-    expect(
-      CanvasUpdate.safeParse({ kind: "digest", op: { type: "unmount", handle: "h1" } }).success,
-    ).toBe(false);
+  test("the Digest push frame is not a live push (closed kind)", () => {
+    expect(LivePush.safeParse({ kind: "digest", op: { type: "text", text: "hi" } }).success).toBe(
+      false,
+    );
   });
 });

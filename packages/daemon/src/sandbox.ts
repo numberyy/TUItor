@@ -1,7 +1,7 @@
-import type { Provenance, RunResult } from "@tuitor/schemas";
+import type { RunResult } from "@tuitor/schemas";
 import { RUNCODE_VERSION } from "@tuitor/schemas";
 
-// The run_code sandbox driver (v0.2; ADR-0020 placement). Brokers code execution for Dispatch:
+// The run_code sandbox driver. Brokers code execution for Dispatch:
 // the daemon stays one synchronous seam, so this driver blocks synchronously on a long-lived
 // Worker (the real WASM boundary in sandbox-worker.ts) via a SharedArrayBuffer + Atomics.wait.
 // TS is transpiled to JS here (Bun.Transpiler) BEFORE it ever enters the guest — the sandbox
@@ -53,15 +53,9 @@ export class Sandbox {
 
   // Run `source` in the guest and return a structured RunResult. `language` selects the TS
   // transpile path; `seed` (from DispatchContext) seeds the guest's deterministic Date/random so
-  // the same source replays byte-identically. `provenance` stamps the run as a text-bearing record
-  // (ADR-0020). Never throws.
-  run(args: {
-    source: string;
-    language: "js" | "ts";
-    seed: number;
-    provenance: Provenance;
-  }): RunResult {
-    const { language, seed, provenance } = args;
+  // the same source replays byte-identically. Never throws.
+  run(args: { source: string; language: "js" | "ts"; seed: number }): RunResult {
+    const { language, seed } = args;
     let js: string;
     if (language === "ts") {
       try {
@@ -69,7 +63,7 @@ export class Sandbox {
       } catch (e) {
         // A transpile failure is a guest-content fault, not a daemon error: it lands as a failed
         // RunResult so the ladder stays on text.
-        return this.fail(`transpile error: ${(e as Error).message}`, provenance);
+        return this.fail(`transpile error: ${(e as Error).message}`);
       }
     } else {
       js = args.source;
@@ -87,7 +81,7 @@ export class Sandbox {
       // The worker is in an unknown state (it may have crashed mid-run); drop it so the next run
       // spawns a fresh one rather than racing a possibly-dead worker.
       this.dropWorker();
-      return this.fail("worker did not respond (possible crash); run did not complete", provenance);
+      return this.fail("worker did not respond (possible crash); run did not complete");
     }
     const len = Atomics.load(header, 1);
     const bytes = new Uint8Array(sab, HEADER_BYTES, len);
@@ -99,18 +93,16 @@ export class Sandbox {
       value: outcome.value,
       error: outcome.error,
       truncated: outcome.truncated,
-      provenance,
     };
   }
 
-  private fail(error: string, provenance: Provenance): RunResult {
+  private fail(error: string): RunResult {
     return {
       version: RUNCODE_VERSION,
       ok: false,
       output: "",
       error,
       truncated: false,
-      provenance,
     };
   }
 

@@ -1,4 +1,4 @@
-import type { Digest, WakeReason } from "@tuitor/schemas";
+import type { Digest } from "@tuitor/schemas";
 import type { AgentMove, AgentPort, EmitTurnMove } from "./port";
 
 // The deterministic scripted adapter (ADR-0002, ADR-0017): the second AgentPort from day one,
@@ -13,12 +13,10 @@ import type { AgentMove, AgentPort, EmitTurnMove } from "./port";
 // exists to prevent.
 
 // A declarative matcher over a Digest — readable fixture data, not a closure. A field left out
-// is a wildcard. `summaryIncludes` requires every listed substring to appear across the
-// Digest's summary lines (the order-independent, human-readable assertion a flow cares about).
+// is a wildcard. `textIncludes` requires every listed substring to appear in the learner's words.
 export type DigestPattern = {
-  reason?: WakeReason;
   session?: string;
-  summaryIncludes?: string[];
+  textIncludes?: string[];
 };
 
 // One scripted step: when the next Digest matches `match`, emit `moves` in order.
@@ -40,17 +38,12 @@ export class ScriptError extends Error {
 }
 
 function matches(pattern: DigestPattern, digest: Digest): boolean {
-  if (pattern.reason !== undefined && pattern.reason !== digest.reason) return false;
   if (pattern.session !== undefined && pattern.session !== digest.session) return false;
-  if (pattern.summaryIncludes) {
-    const hay = digest.summaries.join("\n");
-    if (!pattern.summaryIncludes.every((needle) => hay.includes(needle))) return false;
-  }
-  return true;
+  return (pattern.textIncludes ?? []).every((needle) => digest.text.includes(needle));
 }
 
 function describe(digest: Digest): string {
-  return `reason=${digest.reason} session=${digest.session} summaries=${JSON.stringify(digest.summaries)}`;
+  return `session=${digest.session} text=${JSON.stringify(digest.text)}`;
 }
 
 export class ScriptedAgent implements AgentPort {

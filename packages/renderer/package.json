@@ -1,6 +1,6 @@
 {
   "name": "@tuitor/renderer",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,8 +8,6 @@
   },
   "dependencies": {
     "@opentui/core": "0.4.1",
-    "@tuitor/daemon": "workspace:*",
-    "@tuitor/schemas": "workspace:*",
-    "zod": "4.4.3"
+    "@tuitor/schemas": "workspace:*"
   }
 }

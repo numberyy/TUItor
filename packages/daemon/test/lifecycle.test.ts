@@ -56,8 +56,8 @@ describe("clean shutdown", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "w",
       caller: "agent",
-      method: "openTrack",
-      params: { id: "trk-1", topic: "Rust", session: S },
+      method: "learnTrack",
+      params: { track: "trk-1", topic: "Rust", session: S },
       context: { nowMs: 1000, session: S },
     });
     await reply;

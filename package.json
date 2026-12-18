@@ -1,7 +1,7 @@
 {
   "name": "tuitor",
   "private": true,
-  "version": "1.0.0-dev",
+  "version": "0.5.0",
   "description": "An agent-driven terminal learning environment: an AI tutor teaches by authoring live TUI; local-first FSRS learner memory.",
   "license": "MIT",
   "author": "Nikhil Bery",
@@ -14,8 +14,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
-    "test": "bun test",
-    "eval": "bun run evals/run.ts"
+    "test": "bun test"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.0",

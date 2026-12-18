@@ -15,8 +15,8 @@ import { percentBar, theme } from "./theme";
 
 // `tuitor model [topic]` (spec 12 §6.4): a course's skill map — each Concept's level 0–5 (the same
 // rows as the lesson's progress map), the cards due on it, and the misconceptions its answers showed.
-// Enter continues the course; q quits. A full-terminal screen, not a Canvas mount: it runs before any
-// Session opens, like the home dashboard.
+// Enter continues the course; q quits. A full-terminal screen: it runs before any Session opens, like
+// the home screen.
 
 export class ConceptMapRenderable extends BoxRenderable {
   constructor(

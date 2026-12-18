@@ -2,12 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CODEX_PROVIDER, codexModelRuntime } from "@tuitor/agent";
+import { CODEX_PROVIDER, codexAuthPath, codexModelRuntime } from "@tuitor/agent";
 import {
   type AuthIO,
   formatWhoami,
   runLogin,
-  runLoginFromCodex,
   runLogout,
   runWhoami,
   tutorConfiguredOrReport,
@@ -16,7 +15,7 @@ import {
 // The CLI Codex-auth command tests: the persistence + output logic, driven with pi's runtime whose
 // Codex provider is swapped for a fake that returns a credential immediately, and a captured IO sink. TUITOR_DATA_DIR points
 // the daemon path resolver at a throwaway dir, so the stored auth.json never escapes the test. No
-// browser, no network, no real ~/.codex.
+// browser, no network.
 
 let dir: string;
 let env: Record<string, string | undefined>;
@@ -36,22 +35,16 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const FAKE_CODEX_HOME = {
-  auth_mode: "chatgpt",
-  OPENAI_API_KEY: null,
-  tokens: {
-    id_token: "fake.id.token",
-    access_token: "fake-access-token",
-    refresh_token: "fake-refresh-token",
-    account_id: "acct_fake_789",
-  },
-  last_refresh: "2026-06-13T00:00:00Z",
-};
-
-function writeFakeCodexHome(): string {
-  const path = join(dir, "fake-codex-auth.json");
-  writeFileSync(path, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
-  return path;
+// A stored Codex credential in pi's shape, as `tuitor login` leaves it.
+function plantCodexCredential(): void {
+  const credential = {
+    type: "oauth",
+    access: "fake-access-token",
+    refresh: "fake-refresh-token",
+    accountId: "acct_fake_789",
+    expires: 0,
+  };
+  writeFileSync(codexAuthPath(dir), JSON.stringify({ [CODEX_PROVIDER]: credential }));
 }
 
 describe("tuitor login — device-code flow with injected fake login", () => {
@@ -105,30 +98,12 @@ describe("tuitor login — device-code flow with injected fake login", () => {
   });
 });
 
-describe("tuitor login --from-codex — import path", () => {
-  test("imports the synthetic fixture and prints a non-secret confirmation", async () => {
-    await runLoginFromCodex(env, io, writeFakeCodexHome());
-    const text = out.join("");
-    expect(text).toContain("Imported Codex credential");
-    expect(text).toContain("acct_fake_789");
-    expect(text).not.toContain("fake-access-token");
-    expect(text).not.toContain("fake-refresh-token");
-    const onDisk = JSON.parse(readFileSync(join(dir, "auth.json"), "utf-8"));
-    expect(onDisk["openai-codex"].refresh).toBe("fake-refresh-token");
-  });
-
-  test("a missing source file fails loud", async () => {
-    await expect(runLoginFromCodex(env, io, join(dir, "nope.json"))).rejects.toThrow(/no file at/);
-  });
-});
-
 describe("tuitor whoami / logout — presence reflected, tokens never printed", () => {
-  test("whoami is 'not logged in' before, 'logged in' after import", async () => {
+  test("whoami is 'not logged in' before, 'logged in' after login", () => {
     runWhoami(env, io);
     expect(out.join("")).toContain("not logged in");
 
-    out.length = 0;
-    await runLoginFromCodex(env, io, writeFakeCodexHome());
+    plantCodexCredential();
     out.length = 0;
     runWhoami(env, io);
     const text = out.join("");
@@ -138,8 +113,7 @@ describe("tuitor whoami / logout — presence reflected, tokens never printed", 
   });
 
   test("logout removes the credential and is idempotent", async () => {
-    await runLoginFromCodex(env, io, writeFakeCodexHome());
-    out.length = 0;
+    plantCodexCredential();
     await runLogout(env, io);
     expect(out.join("")).toContain("Logged out of Codex");
     out.length = 0;
@@ -160,10 +134,8 @@ describe("tutorConfiguredOrReport — live-session pre-flight (no silent hang)",
     expect(out.join("")).toBe("");
   });
 
-  test("a logged-in Codex learner resolves (the data dir auto-detect fires) — returns true", async () => {
-    await runLoginFromCodex(env, io, writeFakeCodexHome());
-    out.length = 0;
-    err.length = 0;
+  test("a logged-in Codex learner resolves (the data dir auto-detect fires) — returns true", () => {
+    plantCodexCredential();
     const ok = tutorConfiguredOrReport(env, io);
     expect(ok).toBe(true);
     expect(err.join("")).toBe("");

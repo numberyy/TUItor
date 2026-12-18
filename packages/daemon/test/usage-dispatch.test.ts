@@ -3,9 +3,8 @@ import type { SessionUsage } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
 import { req } from "./helpers";
 
-// The cost meter (v0.2; prerequisites "cost meter"): reportUsage folds each turn's measured usage
-// into the session cumulative and is journaled; sessionUsage reads the cumulative for the status
-// bar. Both are daemon-instance state, special-cased at Dispatch like emitEvent.
+// The cost meter: reportUsage folds each turn's measured usage into the session cumulative and is
+// journaled; sessionUsage reads the cumulative for the status bar. Both are daemon-instance state.
 
 function usageOf(d: Dispatch, session: string, nowMs: number, callId: string): SessionUsage {
   const res = d.handle(req("sessionUsage", {}, nowMs, callId, session, "renderer"));
@@ -88,8 +87,7 @@ describe("reportUsage / sessionUsage — the cost meter", () => {
 
   test("usage is cleared at session close (no leak across id reuse)", () => {
     const d = new Dispatch(openDb(":memory:"));
-    d.handle(req("openTrack", { id: "t", topic: "x", session: "s" }, 1, "o1", "s", "renderer"));
-    d.handle(req("openSession", { id: "s", track: "t" }, 2, "o2", "s", "renderer"));
+    d.handle(req("learnTrack", { track: "t", topic: "x", session: "s" }, 2, "o1", "s", "renderer"));
     d.handle(req("reportUsage", { inputTokens: 100, outputTokens: 100 }, 3, "u1", "s", "agent"));
     expect(usageOf(d, "s", 4, "u2").totalTokens).toBe(200);
     d.handle(req("closeSession", { session: "s" }, 5, "c1", "s", "renderer"));

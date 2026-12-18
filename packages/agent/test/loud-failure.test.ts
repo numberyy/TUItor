@@ -6,7 +6,6 @@ import { type DaemonRunHandle, resolvePaths, runDaemon } from "@tuitor/daemon";
 import {
   type AgentConn,
   type AgentPort,
-  applyMoves,
   connectAgent,
   disconnectAgent,
   emitMove,
@@ -16,7 +15,7 @@ import {
   ScriptError,
   ScriptedAgent,
 } from "../src/index";
-import { CONCEPT, SESSION, TRACK } from "./helpers";
+import { SESSION, TRACK } from "./helpers";
 import { connectRenderer, type RendererClient, waitUntil } from "./integration-helpers";
 
 // The scripted adapter's loud-failure contract, exercised through the *real wake path*: a real
@@ -47,7 +46,7 @@ afterEach(async () => {
   renderer = undefined;
 });
 
-// Stand up renderer + agent and drive one learner message, returning the pushed Digest and the
+// Stand up renderer + agent and send one learner message, returning the pushed Digest and the
 // scripted agent so a test can feed the Digest in and assert the adapter's reaction.
 async function wakeOnce(script: Script): Promise<{
   r: RendererClient;
@@ -60,26 +59,20 @@ async function wakeOnce(script: Script): Promise<{
   renderer = r;
   let t = 1000;
   const ck = () => (t += 1000);
-  await r.call("openTrack", { id: TRACK, topic: "Rust", session: SESSION }, ck());
-  await r.call("openSession", { id: SESSION, track: TRACK }, ck());
-  await r.call("upsertConcept", { id: CONCEPT, label: "B", track: TRACK, prereqs: [] }, ck());
+  await r.call("learnTrack", { track: TRACK, topic: "Rust" }, ck());
 
   const conn = await connectAgent(socketPath, SESSION);
   agent = conn;
   const sa = new ScriptedAgent(script);
-  await r.call(
-    "emitEvent",
-    { event: { kind: "learner_message", atMs: ck(), text: "teach me X" } },
-    ck(),
-  );
+  await r.call("answer", { kind: "text", text: "teach me X" }, ck());
   const digest = await nextDigest(conn);
   return { r, conn, sa, digest };
 }
 
 describe("scripted adapter loud failure over the real wake path", () => {
   test("a Digest matching no script step throws ScriptError, never a silent skip", async () => {
-    // The pushed wake is a learner_message; the only step expects a mechanical_burst.
-    const { sa, digest } = await wakeOnce([{ match: { reason: "mechanical_burst" }, moves: [] }]);
+    // The pushed wake says "teach me X"; the only step expects other words.
+    const { sa, digest } = await wakeOnce([{ match: { textIncludes: ["borrow"] }, moves: [] }]);
     expect(() => sa.receive(digest)).toThrow(ScriptError);
     // The cursor did not advance — nothing was silently consumed.
     expect(sa.remaining()).toBe(1);
@@ -92,33 +85,27 @@ describe("scripted adapter loud failure over the real wake path", () => {
   });
 
   test("emitMove injects the connection session into every move's params, even one the move omits", async () => {
-    // openActivity's Dispatch route requires `session` (dispatch.ts), but a move authored by an
-    // adapter (e.g. callTool from the pi path) never names it — params carry only {id, kind}.
-    // The single injection mechanism in emitMove must fill the session in from the connection;
-    // if it didn't, the route's session: z.string() parse would fail and this would not be "ok".
+    // closeSession's Dispatch route requires `session` in its params, but a move authored by an
+    // adapter never names it. The single injection mechanism in emitMove must fill the session in
+    // from the connection; if it didn't, the route's params parse would fail and this would not be ok.
     const { conn } = await wakeOnce([]);
-    const res = await emitMove(
-      conn,
-      { method: "openActivity", params: { id: "act-x", kind: "quiz" } },
-      1,
-    );
+    const res = await emitMove(conn, { method: "closeSession", params: {} }, 1);
     expect(res.result.outcome).toBe("ok");
   });
 
   test("a matched step drives its moves over the socket and the daemon answers", async () => {
     const script: Script = [
       {
-        match: { reason: "learner_message" },
-        moves: [{ kind: "dispatch", call: { method: "mayReveal", params: { item: "nope" } } }],
+        match: { textIncludes: ["teach me"] },
+        moves: [{ kind: "dispatch", call: { method: "tutorTurn", params: { turn: 9 } } }],
       },
     ];
     const { conn, sa, digest } = await wakeOnce(script);
-    const moves = sa.receive(digest);
-    const responses = await applyMoves(conn, moves, 1);
-    // mayReveal on a missing item is a structured Refusal — proof the move round-tripped the
-    // real Dispatch front door as the agent caller.
-    expect(responses).toHaveLength(1);
-    expect(responses[0]?.result.outcome).toBe("refusal");
+    const [move] = sa.receive(digest);
+    if (!move) throw new Error("the step has one move");
+    // A malformed turn is a structured Refusal — proof the move round-tripped the real Dispatch
+    // front door as the agent caller.
+    expect((await emitMove(conn, move.call, 1)).result.outcome).toBe("refusal");
   });
 });
 
@@ -146,7 +133,7 @@ describe("agent client surfaces a daemon death instead of hanging forever", () =
     await daemon.stop();
     // Give the close event a tick to mark the connection lost.
     await waitUntil(async () => true, 1, 25);
-    await expect(emitMove(conn, { method: "mayReveal", params: { item: "x" } }, 1)).rejects.toThrow(
+    await expect(emitMove(conn, { method: "trackState", params: {} }, 1)).rejects.toThrow(
       /connection lost/,
     );
   });

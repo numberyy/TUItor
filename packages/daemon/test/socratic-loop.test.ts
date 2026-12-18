@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
-  type CanvasOp,
   type DispatchResponse,
   type DueCard,
+  type LiveOp,
   SkillMap,
   TrackState,
 } from "@tuitor/schemas";
@@ -56,10 +56,10 @@ function setup(targetLevel?: number) {
     },
     "renderer",
   );
-  const digests: string[][] = [];
-  d.subscribe(S, (digest) => digests.push(digest.summaries));
-  const ops: CanvasOp[] = [];
-  d.subscribeCanvas(S, (op) => ops.push(op));
+  const digests: string[] = [];
+  d.subscribe(S, (digest) => digests.push(digest.text));
+  const ops: LiveOp[] = [];
+  d.subscribeLive(S, (op) => ops.push(op));
   const state = () => TrackState.parse(okValue(call("trackState", {})));
   return { d, call, state, digests, ops };
 }
@@ -100,7 +100,7 @@ describe("the Socratic loop through Dispatch", () => {
     expect(ops.at(-1)).toMatchObject({ type: "track", state: { turns: 1 } });
 
     okValue(call("answer", { kind: "text", text: "the left half" }, "renderer"));
-    expect(digests.at(-1)).toEqual(["learner: the left half"]);
+    expect(digests.at(-1)).toBe("the left half");
     expect(state().owed).toBe(true);
 
     okValue(
@@ -182,40 +182,6 @@ describe("the Socratic loop through Dispatch", () => {
     });
     okValue(call("tutorTurn", { turn: 3, question: free("bounds") }));
     expect(ops.at(-1)).toMatchObject({ type: "track", changes: [] });
-  });
-
-  test("turn text from a Restricted session restricts the session that loads it (ADR-0020)", () => {
-    const { d, call } = setup();
-    okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: free("halving") }));
-    okValue(
-      call("restrictSession", { session: S, cause: { origin: "paste", detail: "big paste" } }),
-    );
-    okValue(call("answer", { kind: "text", text: "pasted text" }, "renderer"));
-    const later = "sess:2";
-    okValue(d.handle(req("openSession", { id: later, track: "track:bs" }, 9_000, "o2", later)));
-    expect(d.sessionRestricted(later)).toBe(false);
-    okValue(d.handle(req("trackState", {}, 9_001, "t2", later)));
-    expect(d.sessionRestricted(later)).toBe(true);
-  });
-
-  test("an older Syllabus of the Track is left as it was; the plan rides turn 1", () => {
-    const { call, state } = setup();
-    okValue(
-      call("upsertConcept", {
-        id: "old-c",
-        label: "old",
-        track: "track:bs",
-        prereqs: [],
-        session: S,
-      }),
-    );
-    okValue(call("proposeSyllabus", { track: "track:bs", concepts: ["old-c"], session: S }));
-    okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: free("halving") }));
-    const syllabus = okValue(call("syllabusState", { track: "track:bs" })) as {
-      entries: { concept: string }[];
-    };
-    expect(syllabus.entries.map((e) => e.concept)).toEqual(["old-c"]);
-    expect(state().concepts.map((c) => c.id)).toEqual(PLAN.map((p) => p.id));
   });
 
   test("the rules refuse with a reason the model can act on", () => {
@@ -436,18 +402,8 @@ describe("memory: cards, re-tests, review and the final test (spec 12 §6.5)", (
     // Every unprompted check is a card, a miss too: invariant holds its placement card and the miss.
     expect(map.concepts.map((c) => c.due)).toEqual([2, 2, 1, 1]);
     expect(map.concepts[1]?.misconceptions).toEqual([]);
-    const home = okValue(call("subjectOverview", { nowMs: later }, "renderer")) as {
-      ungrouped: unknown[];
-    };
-    expect(home.ungrouped).toEqual([
-      {
-        id: "track:bs",
-        topic: "Binary search",
-        concepts: 4,
-        overall: 2 / 16,
-        complete: false,
-        due: 6,
-      },
+    expect(okValue(call("tracks", {}, "renderer", later))).toEqual([
+      { id: "track:bs", topic: "Binary search", overall: 2 / 16, complete: false, due: 6 },
     ]);
   });
 });

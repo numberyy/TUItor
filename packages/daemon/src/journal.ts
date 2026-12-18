@@ -79,9 +79,7 @@ export class Journal {
       }));
   }
 
-  // Every recorded round-trip in call order, across all sessions. The cross-session flows
-  // (warm/cold resume opens a new Session mid-recording) verify against this — a single
-  // recording that spans the learn→teach→exit→resume loop, re-driven in id order.
+  // Every recorded round-trip in call order, across all sessions.
   all(): JournalEntry[] {
     return this.db
       .query<
@@ -128,7 +126,7 @@ export class Journal {
 }
 
 // A placeholder response for a thinned row, so `read` always yields a parseable envelope.
-// It is never diffed (verification skips thinned responses); playback shows the request.
+// It is never diffed (verification skips thinned responses).
 function thinnedResponse(request: DispatchRequest): DispatchResponse {
   return {
     protocolVersion: request.protocolVersion,

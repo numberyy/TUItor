@@ -8,7 +8,7 @@ import {
   SessionRecorder,
   Shell,
   type ShellMode,
-  statusBarPrefab,
+  statusBar,
   teeStream,
 } from "@tuitor/renderer";
 import { type DispatchResponse, DueCard, PROTOCOL_VERSION } from "@tuitor/schemas";
@@ -102,12 +102,12 @@ export async function startReviewSession(
   // The status bar's "due" counts down as cards are answered.
   const showDue = (tally: ReviewTally): void => {
     const due = cards.length - tally.reviewed;
-    shell.mount(statusBarPrefab, { mastery: [], reviewDebt: due, keys: KEYS }, "pinned");
+    shell.setStatusBar(statusBar(renderer, { keys: KEYS, reviewDebt: due }));
   };
   const submit = (text: string): void => {
     review.submit(text).catch((e) => shell.showNotice(`Not taken: ${String(e)}`, "error"));
   };
-  const shell = new Shell(renderer, client, { input: { submit }, clock, mode: deps.mode });
+  const shell = new Shell(renderer, { input: { submit }, clock, mode: deps.mode });
   const review = new CardReview(shell, client, cards, showDue);
   showDue(review.tally);
 

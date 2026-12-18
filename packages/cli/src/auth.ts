@@ -5,13 +5,12 @@ import {
   codexAuthPath,
   codexAuthStatus,
   codexLogout,
-  importFromCodexHome,
   runCodexLogin,
 } from "@tuitor/agent";
 import { resolvePaths } from "@tuitor/daemon";
 
-// The Codex auth command surface: `tuitor login` (device-code browser flow), `tuitor login
-// --from-codex` (import the Codex CLI's own credential), `tuitor logout`, and `tuitor whoami`. The
+// The Codex auth command surface: `tuitor login` (device-code browser flow), `tuitor logout`, and
+// `tuitor whoami`. The
 // credential persists under the daemon data dir (resolvePaths) so the tutor loop reads it; the token
 // is never printed (local-first — only presence + account id ever reach stdout). The pi model runtime
 // is injectable so a test swaps in a fake Codex provider whose login returns a credential immediately;
@@ -53,22 +52,6 @@ export async function runLogin(
   io.out(
     `\nLogged in to Codex${accountId ? ` (account ${accountId})` : ""}.\n` +
       `Credential stored at ${codexAuthPath(dataDir)}.\n` +
-      `Run with TUITOR_AGENT_PROVIDER=${CODEX_PROVIDER} to use it.\n`,
-  );
-}
-
-// Import the Codex CLI's credential (~/.codex/auth.json) into the daemon data dir. The refresh token
-// stays valid (pi uses the same public Codex client id), so the imported credential refreshes itself
-// on first use. Fails loud if the source file is absent.
-export async function runLoginFromCodex(
-  env: Record<string, string | undefined> = process.env,
-  io: AuthIO = stdio,
-  sourcePath?: string,
-): Promise<void> {
-  const { dataDir } = resolvePaths(env);
-  const { accountId } = await importFromCodexHome(dataDir, sourcePath);
-  io.out(
-    `Imported Codex credential (account ${accountId}) into ${codexAuthPath(dataDir)}.\n` +
       `Run with TUITOR_AGENT_PROVIDER=${CODEX_PROVIDER} to use it.\n`,
   );
 }

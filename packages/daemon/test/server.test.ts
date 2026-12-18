@@ -11,7 +11,7 @@ import { type DaemonRunHandle, runDaemon } from "../src/main";
 import { cleanup, type RawClient, rawConnect, socketPathOf, tempEnv } from "./server-helpers";
 
 // The socket front, exercised against a real tuitord per test (cheap — it is a process).
-// Handshake, version mismatch, a Signal round-trip through Dispatch→Registrar, concurrency,
+// Handshake, version mismatch, a lesson round-trip through Dispatch→Registrar, concurrency,
 // stale-socket recovery, and every named malformed-input edge.
 
 let env: Record<string, string | undefined>;
@@ -30,6 +30,51 @@ afterEach(async () => {
 });
 
 const HELLO = { kind: "hello", protocolVersion: PROTOCOL_VERSION };
+
+let callN = 0;
+function envelope(
+  method: string,
+  params: unknown,
+  session?: string,
+  caller: "renderer" | "agent" = "renderer",
+) {
+  callN += 1;
+  return {
+    protocolVersion: PROTOCOL_VERSION,
+    callId: `c${callN}`,
+    caller,
+    method,
+    params,
+    context: { nowMs: 1000 + callN, session },
+  };
+}
+
+// One call and its response (the connection must not be subscribed to anything that pushes).
+function call(
+  c: RawClient,
+  method: string,
+  params: unknown,
+  session?: string,
+  caller: "renderer" | "agent" = "renderer",
+): Promise<DispatchResponse> {
+  const reply = c.next();
+  c.send(envelope(method, params, session, caller));
+  return reply as Promise<DispatchResponse>;
+}
+
+// The tutor's first turn of a lesson: the plan and a placement question.
+const FIRST_TURN = {
+  turn: 1,
+  plan: ["a", "b", "c", "d"].map((id) => ({ id, label: id })),
+  question: {
+    concept: "a",
+    targetLevel: 1,
+    form: "recall",
+    kind: "free",
+    text: "q",
+    modelAnswer: "x",
+  },
+};
 
 async function handshaken(): Promise<RawClient> {
   const c = await rawConnect(socketPathOf(env));
@@ -67,8 +112,8 @@ describe("handshake", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "early",
       caller: "renderer",
-      method: "mayReveal",
-      params: { item: "x" },
+      method: "tracks",
+      params: {},
       context: { nowMs: 0 },
     });
     const reply = HandshakeReply.parse(await c.next());
@@ -90,69 +135,10 @@ describe("handshake", () => {
 });
 
 describe("Dispatch over the socket", () => {
-  test("a Signal round-trips client -> socket -> Dispatch -> Registrar -> response", async () => {
+  test("a lesson round-trips client -> socket -> Dispatch -> Registrar -> response", async () => {
     const c = await handshaken();
-    const S = "s1";
-    let n = 0;
-    const callRaw = (method: string, params: unknown, nowMs: number): Promise<DispatchResponse> => {
-      const reply = c.next();
-      c.send({
-        protocolVersion: PROTOCOL_VERSION,
-        callId: `c${n++}`,
-        caller: "agent",
-        method,
-        params,
-        context: { nowMs, session: S },
-      });
-      return reply as Promise<DispatchResponse>;
-    };
-
-    await callRaw("openTrack", { id: "t", topic: "Rust", session: S }, 1000);
-    await callRaw("openSession", { id: S, track: "t" }, 1001);
-    await callRaw(
-      "upsertConcept",
-      { id: "co", label: "Borrow", track: "t", prereqs: [], session: S },
-      1002,
-    );
-    await callRaw("openActivity", { id: "a", session: S, kind: "quiz" }, 1003);
-    await callRaw(
-      "propose",
-      {
-        proposal: {
-          id: "i",
-          graderType: "deterministic",
-          prompt: "Which?",
-          body: { format: "mcq", options: ["a", "b"], answerIndex: 0 },
-          hints: [
-            { level: 1, text: "h1" },
-            { level: 2, text: "h2" },
-            { level: 3, text: "h3" },
-          ],
-          artifactRef: { artifact: "prefab", name: "quiz", props: {} },
-          conceptLinks: ["co"],
-          activityId: "a",
-        },
-        session: S,
-      },
-      1004,
-    );
-    // The Signal: an attempt. Records through the Registrar in one transaction.
-    const res = await callRaw(
-      "record",
-      {
-        signal: {
-          kind: "attempted",
-          item: "i",
-          activity: "a",
-          response: "a",
-          outcome: { adapter: "deterministic", correct: true },
-          hintsUsed: 0,
-          context: "lesson",
-        },
-        session: S,
-      },
-      1005,
-    );
+    await call(c, "learnTrack", { track: "t", topic: "Rust", session: "s1" }, "s1");
+    const res = await call(c, "tutorTurn", FIRST_TURN, "s1", "agent");
     expect(res.result.outcome).toBe("ok");
     c.close();
   });
@@ -169,8 +155,8 @@ describe("Dispatch over the socket", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "after",
       caller: "renderer",
-      method: "mayReveal",
-      params: { item: "z" },
+      method: "tracks",
+      params: {},
       context: { nowMs: 1 },
     });
     const res2 = (await reply2) as DispatchResponse;
@@ -206,8 +192,8 @@ describe("Dispatch over the socket", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "after-bad-sub",
       caller: "renderer",
-      method: "mayReveal",
-      params: { item: "z" },
+      method: "tracks",
+      params: {},
       context: { nowMs: 1 },
     });
     const res2 = (await reply2) as DispatchResponse;
@@ -217,26 +203,19 @@ describe("Dispatch over the socket", () => {
 });
 
 describe("Digest push over the socket", () => {
-  // A subscribed connection is pushed the session's Digests on the same socket, distinguished
-  // from Dispatch responses by `kind: "digest"`. This is the agent's wake delivery (ADR-0017)
-  // exercised end to end over the real socket front.
+  // A subscribed connection is pushed the session's Digests on the same socket, distinguished from
+  // Dispatch responses by `kind: "digest"`. This is the agent's wake delivery (ADR-0017) exercised end
+  // to end over the real socket front. The sessions are `ask` sittings, so every answer only wakes.
+  const ask = (session: string) => ({ track: "t", topic: "Rust", session, posture: "answer" });
+
   test("a subscribe frame turns a connection into the session's Digest sink", async () => {
     const c = await handshaken();
+    await call(c, "learnTrack", ask("ps"), "ps");
     c.send({ kind: "subscribe", session: "ps" });
-    // A learner message produces an immediate wake. Both a push frame and the emitEvent
-    // response come back on this one connection; the push lands first (it is written from the
-    // sink inside Dispatch.handle, before the response).
-    c.send({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "e0",
-      caller: "renderer",
-      method: "emitEvent",
-      params: { event: { kind: "learner_message", atMs: 1000, text: "hello" } },
-      context: { nowMs: 1000, session: "ps" },
-    });
-    const first = (await c.next()) as { kind?: string; digest?: { reason?: string } };
-    expect(first.kind).toBe("digest");
-    expect(first.digest?.reason).toBe("learner_message");
+    // The push lands first: it is written from the sink inside Dispatch.handle, before the response.
+    c.send(envelope("answer", { kind: "text", text: "hello" }, "ps"));
+    const first = (await c.next()) as { kind?: string; digest?: { text?: string } };
+    expect(first).toMatchObject({ kind: "digest", digest: { text: "hello" } });
     const second = (await c.next()) as DispatchResponse;
     expect(second.result.outcome).toBe("ok");
     c.close();
@@ -244,16 +223,8 @@ describe("Digest push over the socket", () => {
 
   test("an unsubscribed connection is never pushed a Digest", async () => {
     const c = await handshaken();
-    // No subscribe: emit an event and assert only the response arrives, no push frame.
-    c.send({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "e0",
-      caller: "renderer",
-      method: "emitEvent",
-      params: { event: { kind: "learner_message", atMs: 1000, text: "hello" } },
-      context: { nowMs: 1000, session: "ns" },
-    });
-    const only = (await c.next()) as DispatchResponse;
+    await call(c, "learnTrack", ask("ns"), "ns");
+    const only = await call(c, "answer", { kind: "text", text: "hello" }, "ns");
     expect(only.result.outcome).toBe("ok");
     // Give any (erroneous) push a chance to arrive; assert none did.
     await Bun.sleep(20);
@@ -262,26 +233,33 @@ describe("Digest push over the socket", () => {
   });
 
   test("a disconnect drops the sink: a later wake is not delivered to the dead socket", async () => {
-    // Subscribe on one connection, then close it. A second connection subscribes and must be
-    // the one that receives a wake produced after the first is gone.
+    // Subscribe on one connection, then close it. A second connection subscribes and must be the
+    // one that receives a wake produced after the first is gone.
     const a = await handshaken();
+    await call(a, "learnTrack", ask("ds"), "ds");
     a.send({ kind: "subscribe", session: "ds" });
     a.close();
     await Bun.sleep(20);
 
     const b = await handshaken();
     b.send({ kind: "subscribe", session: "ds" });
-    b.send({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "e0",
-      caller: "renderer",
-      method: "emitEvent",
-      params: { event: { kind: "learner_message", atMs: 1000, text: "for-b" } },
-      context: { nowMs: 1000, session: "ds" },
-    });
+    b.send(envelope("answer", { kind: "text", text: "for-b" }, "ds"));
     const first = (await b.next()) as { kind?: string };
     expect(first.kind).toBe("digest");
     b.close();
+  });
+});
+
+describe("live-screen push over the socket", () => {
+  test("a subscribe_live frame is pushed the new Track state after a tutor turn", async () => {
+    const c = await handshaken();
+    await call(c, "learnTrack", { track: "t", topic: "Rust", session: "ls" }, "ls");
+    c.send({ kind: "subscribe_live", session: "ls" });
+    c.send(envelope("tutorTurn", FIRST_TURN, "ls", "agent"));
+    const first = (await c.next()) as { kind?: string; op?: { type?: string } };
+    expect(first).toMatchObject({ kind: "live", op: { type: "track" } });
+    expect(((await c.next()) as DispatchResponse).result.outcome).toBe("ok");
+    c.close();
   });
 });
 
@@ -317,22 +295,22 @@ describe("concurrency and lifecycle", () => {
     const a = await handshaken();
     const b = await handshaken();
 
-    const send = (c: RawClient, callId: string, item: string): Promise<DispatchResponse> => {
+    const send = (c: RawClient, callId: string): Promise<DispatchResponse> => {
       const reply = c.next();
       c.send({
         protocolVersion: PROTOCOL_VERSION,
         callId,
         caller: "renderer",
-        method: "mayReveal",
-        params: { item },
+        method: "tracks",
+        params: {},
         context: { nowMs: 1 },
       });
       return reply as Promise<DispatchResponse>;
     };
 
     // Interleave: fire from both before awaiting either.
-    const ra = send(a, "a-call", "item-a");
-    const rb = send(b, "b-call", "item-b");
+    const ra = send(a, "a-call");
+    const rb = send(b, "b-call");
     const [resA, resB] = await Promise.all([ra, rb]);
     expect(resA.callId).toBe("a-call");
     expect(resB.callId).toBe("b-call");
@@ -346,7 +324,7 @@ describe("concurrency and lifecycle", () => {
     victim.send(HELLO);
     await victim.next(); // welcome
     // Send a partial frame then yank the connection.
-    victim.sendRaw('{"protocolVersion":1,"callId":"half"');
+    victim.sendRaw('{"protocolVersion":2,"callId":"half"');
     victim.close();
     await Bun.sleep(20);
     // The survivor still gets answered.
@@ -355,8 +333,8 @@ describe("concurrency and lifecycle", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "still-here",
       caller: "renderer",
-      method: "mayReveal",
-      params: { item: "q" },
+      method: "tracks",
+      params: {},
       context: { nowMs: 1 },
     });
     const res = (await reply) as DispatchResponse;

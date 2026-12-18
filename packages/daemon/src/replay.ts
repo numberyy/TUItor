@@ -1,19 +1,12 @@
 import type { DispatchResponse } from "@tuitor/schemas";
 import { openDb } from "./db";
 import { Dispatch } from "./dispatch";
-import type { Journal, JournalEntry } from "./journal";
+import type { JournalEntry } from "./journal";
 
-// Replay (doc 6 §3, ADR-0010): recorded sessions are the v0.1 integration suite — there is
-// no separate hand-written Dispatch test suite, fixtures carry that load. Two modes:
-//
-//   verification — re-drive a recorded session's requests through a fresh Dispatch+Registrar
-//   over a clean in-memory DB and deep-equal each response against the recording. The
-//   injected clock rides each request's own context, so a faithful re-run is byte-stable.
-//   Any divergence is reported, not thrown.
-//
-//   playback — a timed feed of recorded envelopes (request + recorded response) at a speed
-//   multiplier, for UI iteration (step 5). No daemon logic runs; the recording is the
-//   source. Inter-call gaps come from the recorded clock, scaled by `speed`.
+// Verification replay (doc 6 §3, ADR-0010): re-drive a recorded session's requests through a fresh
+// Dispatch+Registrar over a clean in-memory DB and deep-equal each response against the recording.
+// The injected clock rides each request's own context, so a faithful re-run is byte-stable. Any
+// divergence is reported, not thrown.
 
 export type Divergence = {
   index: number;
@@ -30,8 +23,7 @@ export type VerificationResult = { ok: true } | { ok: false; divergences: Diverg
 export function verify(recorded: JournalEntry[]): VerificationResult {
   const fresh = new Dispatch(openDb(":memory:"));
   const divergences: Divergence[] = [];
-  // A recorded session may include run_code / execution-grading calls (v0.2), which spawn a sandbox
-  // worker on the fresh Dispatch. Tear it down after the re-drive so verify leaves no live worker.
+  // A recorded session may include code runs, which spawn a sandbox worker on the fresh Dispatch. Tear it down after the re-drive so verify leaves no live worker.
   try {
     return verifyInto(fresh, recorded, divergences);
   } finally {
@@ -46,39 +38,17 @@ function verifyInto(
 ): VerificationResult {
   recorded.forEach((entry, index) => {
     const actual = fresh.handle(entry.request);
-    // A restrictSession row must be re-driven so the fresh Dispatch reconstructs the restriction state
-    // — otherwise restriction-bearing responses (a runCode run's provenance, a memory-out read)
-    // diverge because the replayed session is Trusted where the recording was Restricted (ADR-0010 +
-    // ADR-0027, finding). Its EFFECT applies above via handle(); we only skip diffing its OWN
-    // response, because the synthetic memory-out effect rows carry a `cause` the re-driven explicit
-    // route does not echo — a spurious divergence, not a real one. The restriction it set is what
-    // later rows depend on.
-    if (entry.request.method === "restrictSession") return;
     // A startAgent row spawns the per-session agent CHILD, a non-replayable side effect (the pi
-    // agent is not part of byte-stable replay — same posture as the judge/mcp children, ADR-0017).
+    // agent is not part of byte-stable replay, ADR-0017).
     // Its response carries `spawned`, which depends on whether THIS Dispatch was stood up with a
     // socket path (the recording's daemon was; the fresh verify Dispatch is not), so re-driving and
-    // diffing it would be a spurious divergence. Re-drive for its (no-op) effect, never diff it. The
-    // canvas pushes it would not produce are irrelevant — pushes are delivery, never response state.
+    // diffing it would be a spurious divergence. Re-drive for its (no-op) effect, never diff it.
     if (entry.request.method === "startAgent") return;
-    // installExtension/previewExtension READ the filesystem (the extension dir's manifest + every
-    // contributed module) to build their response — an install-ceremony side effect, not a byte-stable
-    // state transition. The dir may be gone (or edited) at replay time, so re-driving and diffing the
-    // response is a spurious divergence (the response embeds disk-derived manifest+scan). Re-drive for
-    // its (idempotent) effect — the durable landing is the install-ledger + installed-rung component
-    // rows, which DO replay from the journaled request — but never diff its own response, same posture
-    // as startAgent (a non-replayable side effect, ADR-0010).
-    if (
-      entry.request.method === "installExtension" ||
-      entry.request.method === "previewExtension"
-    ) {
-      return;
-    }
     // A thinned row's recorded response was dropped by rotation and replaced with a
     // re-derivable placeholder ({outcome:"ok",value:null}); there is nothing recorded to diff
     // against, so re-drive it (to keep the request stream's effects in place for later rows) but
-    // never deep-equal it. Diffing the real re-derived value (e.g. a reveal's refusal, an
-    // itemState Item) against the placeholder would be a spurious divergence (finding).
+    // never deep-equal it. Diffing the real re-derived value against the placeholder would be a
+    // spurious divergence.
     if (entry.thinned) return;
     // Diff in JSON terms — the form the Journal stores. A live result may carry a key set to
     // `undefined` (e.g. fsrs.lastReview); JSON drops it, so the recording never has it.
@@ -88,26 +58,6 @@ function verifyInto(
     }
   });
   return divergences.length === 0 ? { ok: true } : { ok: false, divergences };
-}
-
-// Verify a recorded session straight from a Journal by id.
-export function verifySession(journal: Journal, session: string): VerificationResult {
-  return verify(journal.read(session));
-}
-
-// A playback step: the recorded envelope plus the scaled delay to wait before emitting it.
-export type PlaybackStep = { entry: JournalEntry; delayMs: number };
-
-// Turn a recorded session into a timed feed at `speed` (1 = real time, 2 = twice as fast).
-// Pure: it computes the schedule from the recorded clock; the caller (renderer, step 5)
-// owns the actual waiting. No daemon logic runs — the recording is the source of truth.
-export function playback(recorded: JournalEntry[], speed = 1): PlaybackStep[] {
-  let prev: number | undefined;
-  return recorded.map((entry) => {
-    const gap = prev === undefined ? 0 : Math.max(0, entry.recordedMs - prev);
-    prev = entry.recordedMs;
-    return { entry, delayMs: gap / speed };
-  });
 }
 
 // Canonicalize a value to its JSON shape: drops undefined-valued keys exactly as the

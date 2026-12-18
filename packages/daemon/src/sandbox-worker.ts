@@ -1,17 +1,17 @@
 import variant from "@jitl/quickjs-singlefile-mjs-release-sync";
 import { newQuickJSWASMModuleFromVariant, type QuickJSContext } from "quickjs-emscripten-core";
 
-// The QuickJS sandbox worker (v0.2; ADR-0020 placement). This file runs on a Worker thread —
+// The QuickJS sandbox worker. This file runs on a Worker thread —
 // the real WASM boundary. The daemon's sandbox driver (sandbox.ts) blocks synchronously on this
 // worker via a SharedArrayBuffer + Atomics, so Dispatch stays one synchronous seam while guest
 // code runs off the main thread behind a WASM wall.
 //
-// HONESTY (CONTEXT: PluginHost / Taint): the Worker + WASM is the isolation boundary. The
-// resource limits below (cycle budget, memory cap, output cap) are resource HYGIENE — they keep
-// a runaway guest from wedging the daemon — not an added security boundary. run_code executes
-// learner/agent-supplied source, never library-blessed code; the trust story is the WASM
-// sandbox itself, which has no ambient host access (no require/process/fetch/fs — verified by
-// the escape-attempt fixtures), plus the daemon never granting the guest any host handle.
+// HONESTY: the Worker + WASM is the isolation boundary. The resource limits below (cycle budget,
+// memory cap, output cap) are resource HYGIENE — they keep a runaway guest from wedging the
+// daemon — not an added security boundary. run_code executes learner- and tutor-supplied source;
+// the trust story is the WASM sandbox itself, which has no ambient host access (no
+// require/process/fetch/fs — verified by the escape-attempt fixtures), plus the daemon never
+// granting the guest any host handle.
 
 // Resource hygiene caps. Each is a hygiene knob, not a security boundary (see header).
 // Interrupt-handler ticks before a runaway loop is cut off. A tick is one interrupt-handler

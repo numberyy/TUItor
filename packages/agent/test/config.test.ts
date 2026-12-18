@@ -6,15 +6,14 @@ import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   CODEX_PROVIDER,
+  codexAuthPath,
   DEFAULT_CODEX_MODEL,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER,
-  importFromCodexHome,
-  judgeConfigured,
   readProviderConfig,
 } from "../src/index";
 
-// Provider/model config tests (roadmap v0.1; ADR-0011). The load-bearing behavior: a missing API
+// Provider/model config tests. The load-bearing behavior: a missing API
 // key fails loud at *startup* (when config is read), not lazily at the first provider call, and
 // the key is read from the environment and never stored. Env-only, token-free.
 
@@ -127,35 +126,15 @@ describe("readProviderConfig — Codex OAuth provider needs no API key", () => {
     expect(cfg.model).toBe("gpt-6.2-astra");
     expect(cfg.auth).toBe("oauth");
   });
-
-  test("a codex-only deployment never reports the Anthropic judge as configured", () => {
-    // judgeConfigured defaults the judge provider to TUITOR_AGENT_PROVIDER; codex has no key var, so
-    // it returns false cleanly — nothing tries to spawn the Anthropic judge (review defers to learner).
-    expect(judgeConfigured({ TUITOR_AGENT_PROVIDER: CODEX_PROVIDER })).toBe(false);
-    // Anthropic with a key still reports configured.
-    expect(judgeConfigured({ ANTHROPIC_API_KEY: "sk-test" })).toBe(true);
-  });
 });
 
 // Provider auto-detect (v0.5 first-run robustness): with no explicit TUITOR_AGENT_PROVIDER, the child
 // resolves the provider from the SHARED data dir instead of blindly defaulting to anthropic — the fix
 // for the dogfood hang (a logged-in Codex learner who never exported the provider used to crash-loop
-// the agent child). A real Codex credential is planted in a temp dir via importFromCodexHome (no
-// network, no stub), so authStatus reads a genuine `configured:true`.
+// the agent child). A Codex credential is planted in a temp dir in pi's stored shape (no network, no
+// stub), so authStatus reads a genuine `configured:true`.
 describe("readProviderConfig — provider auto-detect from the shared data dir", () => {
   let dir: string;
-
-  const FAKE_CODEX_HOME = {
-    auth_mode: "chatgpt",
-    OPENAI_API_KEY: null,
-    tokens: {
-      id_token: "fake.id.token",
-      access_token: "fake-access-token",
-      refresh_token: "fake-refresh-token",
-      account_id: "acct_fake_123",
-    },
-    last_refresh: "2026-06-13T00:00:00Z",
-  };
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "tuitor-config-autodetect-"));
@@ -165,14 +144,13 @@ describe("readProviderConfig — provider auto-detect from the shared data dir",
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function plantCodexCredential(): Promise<void> {
-    const source = join(dir, "fake-codex-auth.json");
-    writeFileSync(source, JSON.stringify(FAKE_CODEX_HOME), "utf-8");
-    await importFromCodexHome(dir, source);
+  function plantCodexCredential(): void {
+    const credential = { type: "oauth", access: "fake", refresh: "fake", expires: 0 };
+    writeFileSync(codexAuthPath(dir), JSON.stringify({ [CODEX_PROVIDER]: credential }));
   }
 
   test("a stored Codex credential auto-selects openai-codex (no explicit provider, no key)", async () => {
-    await plantCodexCredential();
+    plantCodexCredential();
     const cfg = readProviderConfig({ TUITOR_DATA_DIR: dir });
     expect(cfg.provider).toBe(CODEX_PROVIDER);
     expect(cfg.auth).toBe("oauth");
@@ -180,7 +158,7 @@ describe("readProviderConfig — provider auto-detect from the shared data dir",
   });
 
   test("an explicit provider WINS over a stored Codex credential (override)", async () => {
-    await plantCodexCredential();
+    plantCodexCredential();
     // Even with a Codex credential present, an explicit anthropic provider takes the key path (and
     // here fails loud on the missing key — the explicit choice is honored, not silently overridden).
     expect(() =>

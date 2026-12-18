@@ -1,6 +1,6 @@
 {
   "name": "@tuitor/cli",
-  "version": "1.0.0-dev",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -15,7 +15,6 @@
     "@tuitor/agent": "workspace:*",
     "@tuitor/daemon": "workspace:*",
     "@tuitor/renderer": "workspace:*",
-    "@tuitor/schemas": "workspace:*",
-    "zod": "4.4.3"
+    "@tuitor/schemas": "workspace:*"
   }
 }

@@ -177,8 +177,8 @@ test("tuitor review with an empty queue prints one clean line and never boots th
     protocolVersion: PROTOCOL_VERSION,
     callId: "seed-empty-track",
     caller: "renderer",
-    method: "openTrack",
-    params: { id: TRACK, topic: "Review", session: "empty-sess" },
+    method: "learnTrack",
+    params: { track: TRACK, topic: "Review", session: "empty-sess" },
     context: { nowMs: 1000, session: "empty-sess" },
   });
   disconnect(conn);

@@ -1,11 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import type { RunResult } from "@tuitor/schemas";
+import { PROTOCOL_VERSION, type RunResult } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
-import { req } from "./helpers";
 
 // run_code Dispatch route tests (v0.2). The route brokers the sandbox, journals like everything,
-// and never throws — a guest fault is a structured RunResult on an ok response. Provenance reflects
-// the calling session's taint (ADR-0020: run output is a text-bearing record).
+// and never throws — a guest fault is a structured RunResult on an ok response.
 
 const dispatchers: Dispatch[] = [];
 afterEach(() => {
@@ -28,7 +26,7 @@ function runCode(
   seed?: number,
 ) {
   return d.handle({
-    protocolVersion: 1,
+    protocolVersion: PROTOCOL_VERSION,
     callId: "rc",
     caller: "renderer",
     method: "runCode",
@@ -56,7 +54,7 @@ test("a guest fault is a structured RunResult, not a Dispatch error", () => {
 test("malformed params refuse", () => {
   const { d } = mk();
   const res = d.handle({
-    protocolVersion: 1,
+    protocolVersion: PROTOCOL_VERSION,
     callId: "rc",
     caller: "renderer",
     method: "runCode",
@@ -71,26 +69,6 @@ test("the run is journaled (replay-visible)", () => {
   runCode(d, "1 + 1");
   const entries = d.journal.read("s");
   expect(entries.some((e) => e.request.method === "runCode")).toBe(true);
-});
-
-test("provenance reflects a tainted session", () => {
-  const { d } = mk();
-  // The restriction bit lives on the sessions row, so the session must exist first.
-  d.handle(req("openTrack", { id: "t", topic: "JS", session: "s" }, 1, "0", "s"));
-  d.handle(req("openSession", { id: "s", track: "t" }, 2, "1", "s"));
-  // Restrict the session via the paste guard route.
-  d.handle({
-    protocolVersion: 1,
-    callId: "t",
-    caller: "renderer",
-    method: "restrictSession",
-    params: { session: "s", cause: { origin: "paste", detail: "test" } },
-    context: { nowMs: 1, session: "s" },
-  });
-  const res = runCode(d, "1");
-  const value = (res.result as { value: RunResult }).value;
-  expect(value.provenance.tainted).toBe(true);
-  expect(value.provenance.sessionId).toBe("s");
 });
 
 test("the run is deterministic under the injected seed (replay)", () => {

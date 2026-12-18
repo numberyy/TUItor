@@ -1,123 +1,122 @@
 import { describe, expect, test } from "bun:test";
-import type { Digest, Event } from "@tuitor/schemas";
-import { PROTOCOL_VERSION } from "@tuitor/schemas";
+import type { Digest } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
+import { freeQuestion, PLAN, req } from "./helpers";
 
-// The Digest-delivery seam Dispatch grew for the agent (doc 6 §4; ADR-0017): emitEvent feeds a
-// session's EventDigest and pushes any produced Digest to the subscribed sink, queuing wakes
-// while no subscriber is attached so a late- or re-attaching agent never misses one. No ambient
-// clock — every event carries its own atMs through the injected context.
+// The Digest-delivery seam Dispatch keeps for the agent (ADR-0017): a learner's answer wakes the
+// session's agent with their words, and a wake made while no agent is subscribed is queued so a
+// late- or re-attaching agent never misses one. No ambient clock: every call carries its own nowMs.
 
-function emit(d: Dispatch, session: string, event: Event, nowMs = event.atMs) {
-  return d.handle({
-    protocolVersion: PROTOCOL_VERSION,
-    callId: `e-${event.atMs}`,
-    caller: "renderer",
-    method: "emitEvent",
-    params: { event },
-    context: { nowMs, session },
-  });
+// A Dispatch with `ask` sittings open (every answer only wakes the tutor) on one Track.
+function mk(...sessions: string[]) {
+  const d = new Dispatch(openDb(":memory:"));
+  let t = 1_000;
+  const call = (method: string, params: unknown, session?: string) => {
+    t += 10;
+    return d.handle(req(method, params, t, `c${t}`, session, "renderer"));
+  };
+  for (const s of sessions) {
+    call("learnTrack", { track: "t", topic: "Rust", session: s, posture: "answer" }, s);
+  }
+  const say = (session: string, text: string) => call("answer", { kind: "text", text }, session);
+  return { d, call, say };
 }
 
-const learner = (atMs: number, text: string): Event => ({ kind: "learner_message", atMs, text });
+const texts = (got: Digest[]) => got.map((g) => g.text);
 
 describe("Dispatch Digest delivery", () => {
-  test("a subscribed sink receives the wake a learner message produces", () => {
-    const d = new Dispatch(openDb(":memory:"));
+  test("a subscribed sink receives the learner's words", () => {
+    const { d, say } = mk("s");
     const got: Digest[] = [];
     d.subscribe("s", (dg) => got.push(dg));
-    emit(d, "s", learner(1000, "hi"));
-    expect(got).toHaveLength(1);
-    expect(got[0]?.reason).toBe("learner_message");
-    expect(got[0]?.session).toBe("s");
+    say("s", "hi");
+    expect(got).toEqual([{ version: 2, session: "s", text: "hi" }]);
   });
 
   test("a wake produced with no subscriber is queued and flushed on subscribe (in order)", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    // Two learner messages before anyone subscribes — both must survive, in order.
-    emit(d, "s", learner(1000, "first"));
-    emit(d, "s", learner(2000, "second"));
+    const { d, say } = mk("s");
+    say("s", "first");
+    say("s", "second");
     const got: Digest[] = [];
     d.subscribe("s", (dg) => got.push(dg));
-    expect(got.map((g) => g.summaries[0])).toEqual(["learner: first", "learner: second"]);
+    expect(texts(got)).toEqual(["first", "second"]);
   });
 
   test("unsubscribe stops delivery; a wake then queues for the next subscriber", () => {
-    const d = new Dispatch(openDb(":memory:"));
+    const { d, say } = mk("s");
     const first: Digest[] = [];
     const unsub = d.subscribe("s", (dg) => first.push(dg));
-    emit(d, "s", learner(1000, "a"));
-    expect(first).toHaveLength(1);
+    say("s", "a");
     unsub();
-    // No subscriber now: this wake queues rather than dropping.
-    emit(d, "s", learner(2000, "b"));
-    expect(first).toHaveLength(1);
+    say("s", "b");
+    expect(texts(first)).toEqual(["a"]);
     const second: Digest[] = [];
     d.subscribe("s", (dg) => second.push(dg));
-    expect(second.map((g) => g.summaries[0])).toEqual(["learner: b"]);
+    expect(texts(second)).toEqual(["b"]);
   });
 
-  test("a re-subscribe replaces the sink (warm-resume after respawn) without leaking the old", () => {
-    const d = new Dispatch(openDb(":memory:"));
+  test("a re-subscribe replaces the sink (a respawned agent) without leaking the old", () => {
+    const { d, say } = mk("s");
     const stale: Digest[] = [];
     d.subscribe("s", (dg) => stale.push(dg));
     const fresh: Digest[] = [];
     d.subscribe("s", (dg) => fresh.push(dg));
-    emit(d, "s", learner(1000, "x"));
-    // Only the current sink is fed; the replaced one is silent.
+    say("s", "x");
     expect(stale).toHaveLength(0);
     expect(fresh).toHaveLength(1);
   });
 
   test("sessions are isolated: one session's wake never reaches another's sink", () => {
-    const d = new Dispatch(openDb(":memory:"));
+    const { d, say } = mk("sa", "sb");
     const a: Digest[] = [];
     const b: Digest[] = [];
     d.subscribe("sa", (dg) => a.push(dg));
     d.subscribe("sb", (dg) => b.push(dg));
-    emit(d, "sa", learner(1000, "for-a"));
+    say("sa", "for-a");
     expect(a).toHaveLength(1);
     expect(b).toHaveLength(0);
   });
 
-  test("mechanical events coalesce into one burst wake at the window edge", () => {
-    const d = new Dispatch(openDb(":memory:"));
+  test("a lesson reply wakes the tutor with the code or 'just tell me' when it is not text", () => {
+    const { d, call } = mk();
+    call("learnTrack", { track: "l", topic: "Search", session: "s", posture: "teach" }, "s");
     const got: Digest[] = [];
     d.subscribe("s", (dg) => got.push(dg));
-    // Two quiz answers within the 5s window, then a third a full window later closes the burst.
-    emit(d, "s", { kind: "quiz_answered", atMs: 1000, item: "i1", correct: true });
-    emit(d, "s", { kind: "quiz_answered", atMs: 2000, item: "i2", correct: false });
-    expect(got).toHaveLength(0); // still buffering
-    emit(d, "s", { kind: "quiz_answered", atMs: 7000, item: "i3", correct: true });
-    // The first two coalesced into one burst when the third landed at the window edge.
-    expect(got).toHaveLength(1);
-    expect(got[0]?.reason).toBe("mechanical_burst");
-    expect(got[0]?.summaries).toHaveLength(2);
+    d.handle(
+      req(
+        "tutorTurn",
+        { turn: 1, plan: PLAN, question: freeQuestion("halving") },
+        5_000,
+        "t1",
+        "s",
+      ),
+    );
+    call("answer", { kind: "tellMe" }, "s");
+    expect(texts(got)).toEqual(["just tell me"]);
   });
 
-  test("an emitEvent with no session in the context is a structured Refusal, not a crash", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    const res = d.handle({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "e0",
-      caller: "renderer",
-      method: "emitEvent",
-      params: { event: learner(1000, "hi") },
-      context: { nowMs: 1000 },
-    });
+  test("a refused answer wakes nothing", () => {
+    const { d, call } = mk();
+    call("learnTrack", { track: "l", topic: "Search", session: "s", posture: "teach" }, "s");
+    const got: Digest[] = [];
+    d.subscribe("s", (dg) => got.push(dg));
+    d.handle(
+      req(
+        "tutorTurn",
+        { turn: 1, plan: PLAN, question: freeQuestion("halving") },
+        5_000,
+        "t1",
+        "s",
+      ),
+    );
+    const res = call("answer", { kind: "code", code: "x" }, "s");
     expect(res.result.outcome).toBe("refusal");
+    expect(got).toHaveLength(0);
   });
 
-  test("a malformed event refuses cleanly at the seam, never crashing", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    const res = d.handle({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "e0",
-      caller: "renderer",
-      method: "emitEvent",
-      params: { event: { kind: "not_a_kind", atMs: 1 } },
-      context: { nowMs: 1, session: "s" },
-    });
-    expect(res.result.outcome).toBe("refusal");
+  test("an answer with no session, or malformed, is a structured Refusal, not a crash", () => {
+    const { call } = mk("s");
+    expect(call("answer", { kind: "text", text: "hi" }).result.outcome).toBe("refusal");
+    expect(call("answer", { kind: "not_a_kind" }, "s").result.outcome).toBe("refusal");
   });
 });

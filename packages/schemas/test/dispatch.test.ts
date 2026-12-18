@@ -1,16 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
-  COUPLED_PRETEST_ALTERNATIVE,
   DispatchContext,
   DispatchRequest,
   type DispatchRequest as DispatchRequestType,
   DispatchResponse,
-  ENCODE_BEFORE_TEST_ALTERNATIVES,
-  ENCODE_FIRST_ALTERNATIVE,
   PROTOCOL_VERSION,
   Refusal,
-  RestrictionCause,
-  restrictionNotice,
 } from "@tuitor/schemas";
 
 // Dispatch envelope depth (doc 6 §3). The envelope carries the protocol version as a literal,
@@ -22,8 +17,8 @@ const REQUEST: DispatchRequestType = {
   protocolVersion: PROTOCOL_VERSION,
   callId: "c1",
   caller: "renderer",
-  method: "record",
-  params: { kind: "attempted" },
+  method: "answer",
+  params: { kind: "text", text: "hi" },
   context: { nowMs: 1000 },
 };
 
@@ -47,7 +42,7 @@ describe("DispatchRequest — protocol version is a pinned literal", () => {
     expect(DispatchRequest.safeParse({ ...REQUEST, caller: "stranger" }).success).toBe(false);
   });
 
-  for (const caller of ["renderer", "agent", "conductor", "mcp"] as const) {
+  for (const caller of ["renderer", "agent", "mcp"] as const) {
     test(`the ${caller} caller is accepted`, () => {
       expect(DispatchRequest.safeParse({ ...REQUEST, caller }).success).toBe(true);
     });
@@ -79,7 +74,7 @@ describe("DispatchResponse — ok vs refusal is a closed outcome union", () => {
       protocolVersion: PROTOCOL_VERSION,
       callId: "c1",
       elapsedMs: 2,
-      result: { outcome: "ok" as const, value: { tainted: false } },
+      result: { outcome: "ok" as const, value: { recorded: false } },
     };
     expect(DispatchResponse.parse(r)).toEqual(r);
   });
@@ -133,45 +128,5 @@ describe("Refusal — the permitted-alternatives shape", () => {
     expect(
       Refusal.safeParse({ refused: "x", reason: "y", permitted: [{ method: "hint" }] }).success,
     ).toBe(false);
-  });
-
-  // The encode-before-test gate's alternatives (audit P0-1) are valid PermittedAlternatives and
-  // compose into a Refusal's `permitted` array — the gate, the agent, and its tests share these.
-  test("the encode-before-test alternatives are valid permitted alternatives", () => {
-    expect(
-      Refusal.safeParse({
-        refused: "mount",
-        reason: "a cold first item cannot be a bare quiz",
-        permitted: ENCODE_BEFORE_TEST_ALTERNATIVES,
-      }).success,
-    ).toBe(true);
-    expect(ENCODE_BEFORE_TEST_ALTERNATIVES).toEqual([
-      ENCODE_FIRST_ALTERNATIVE,
-      COUPLED_PRETEST_ALTERNATIVE,
-    ]);
-  });
-});
-
-describe("RestrictionCause — the journaled origin of a session restriction (ADR-0027)", () => {
-  for (const origin of ["paste", "ingestion", "memory_out", "web"] as const) {
-    test(`${origin} is a valid origin`, () => {
-      expect(RestrictionCause.safeParse({ origin, detail: "d" }).success).toBe(true);
-    });
-  }
-
-  test("an unknown origin is refused", () => {
-    expect(RestrictionCause.safeParse({ origin: "telepathy", detail: "d" }).success).toBe(false);
-  });
-
-  test("the web wording explains the consequence (G8) and offers the trust escape hatch", () => {
-    const notice = restrictionNotice({ origin: "web", detail: "searched the web" });
-    expect(notice).toContain("web search");
-    expect(notice).toContain("pause for your review");
-  });
-
-  test("the carrying records are optional (memory_out names them; paste need not)", () => {
-    expect(
-      RestrictionCause.safeParse({ origin: "memory_out", detail: "d", records: ["s_old"] }).success,
-    ).toBe(true);
   });
 });

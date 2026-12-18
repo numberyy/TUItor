@@ -19,10 +19,8 @@ import { UsageReport } from "@tuitor/schemas";
 // set TUITOR_AGENT_PROVIDER used to hit an infinite "tutor is thinking" frame; doctor names the fix.
 //
 // Two halves, both honest:
-//   TERMINAL — truecolor, TERM, multiplexer, and the degradation note (alt-screen default; split-footer
-//     via TUITOR_SCREEN_MODE; charts render as opentui-native high-res block glyphs on a graphics-capable
-//     terminal — NOT the kitty/sixel protocol — else braille, which needs glyph coverage). Reads env only,
-//     so it runs on a dumb terminal (the degradation ladder always lands somewhere useful).
+//   TERMINAL — truecolor, TERM, multiplexer, and the screen-mode note (alt-screen default; split-footer
+//     via TUITOR_SCREEN_MODE). Reads env only, so it runs on a dumb terminal.
 //   TUTOR — which provider and model resolve (or the actionable error), a live check that the model
 //     answers, the Codex credential presence + the non-secret accountId (NEVER the token), whether
 //     ANTHROPIC_API_KEY is set.
@@ -176,15 +174,6 @@ export function buildDoctorReport(
   lines.push(`  screen mode: ${mode}`);
   lines.push(
     "  note: alt-screen is the default; opt into split-footer with TUITOR_SCREEN_MODE=split-footer.",
-  );
-  lines.push(
-    "  note: charts render as high-res block glyphs on a graphics-capable terminal (kitty/WezTerm/iTerm2)",
-  );
-  lines.push(
-    "        — opentui's native supersampled blit, NOT the kitty/sixel image protocol; everywhere else",
-  );
-  lines.push(
-    "        they fall back to braille; braille charts need a font with Unicode braille glyph coverage.",
   );
 
   lines.push("", "TUTOR");

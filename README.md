@@ -1,35 +1,32 @@
 # TUItor
 
-**An agent-driven terminal learning environment.** An AI tutor teaches you by *authoring live UI* —
-quizzes, flashcards, annotated code, walkthrough scenes — and the harness renders it at native
-terminal speed. Your learner memory (FSRS scheduling on local SQLite) brings each thing back right
-before you'd forget it. Everything stays on your machine except the model call itself.
+**A Socratic tutor in your terminal.** Name a topic and the tutor teaches it one question at a
+time: a short placement test finds what you already know, then it asks, grades and explains on a
+skill map of levels 0 to 5 until a final test. Each question you answer with no help becomes a card
+that comes back for review right before you'd forget it (a miss comes back soon; FSRS scheduling on
+local SQLite). Everything stays on your
+machine except the model call itself.
 
-> **Status: v0.5 shipped; v1.0 ("the contract") in progress.** The full loop works (teach → record →
-> review resurfaces), runs on ChatGPT/Codex or an Anthropic key, and review runs **offline with zero
-> tokens**. The v1.0 surface freeze is underway: the learner-model MCP surface has now graduated to
-> **stable** under a published [stability & deprecation policy](docs/STABILITY.md). Versions are
-> phases, not dates — see [`docs/roadmap/`](docs/roadmap/).
+> **Status: v0.5.0, pre-release.** The Socratic loop works end to end, runs on ChatGPT/Codex or an
+> Anthropic key, and review runs **offline with zero tokens**. v0.5.0 replaced the earlier
+> widget-authoring tutor (scenes, generated components, extensions) with this loop; nothing is
+> frozen yet — see [`docs/STABILITY.md`](docs/STABILITY.md).
 
 ## Why
 
-Most "AI tutors" are a chat box. TUItor's wedge is that the rich *teaching surface* **and** the
-*memory* both live in the terminal, local-first, over **your** material:
-
-- **It teaches by drawing, not chatting.** The agent authors interactive widgets — an MCQ you answer,
-  a flashcard with an escalating hint ladder, code you fix and the harness *runs* to grade, a stepped
-  walkthrough with gates that won't advance until you attempt the question. Pedagogy is enforced in
-  the daemon (a *protocol*), not asked for in a prompt: reveal requires a prior attempt; nothing
-  unratified ever schedules.
-- **It remembers you.** [FSRS](https://github.com/open-spaced-repetition/ts-fsrs) on local SQLite
-  schedules reviews; the tutor opens a returning Track knowing what you recently got wrong and what's
-  predicted to decay this week — with the actual numbers, not vibes. Topics link over time (Rust
-  ownership today, Rust testing next month, under one Subject).
+- **It asks before it tells.** Each learner action gets exactly one model call and one tutor turn:
+  the grade of your answer, a short explanation only when the rules allow one, and one new
+  question. The rules live in the daemon, not the prompt: a placement question may not explain, and
+  the tutor cannot claim a level — the daemon computes it from your answers (a level needs two right
+  answers, one of them given with no help).
+- **It remembers you.** A right answer you gave on your own becomes a card. Cards come back in the
+  lesson (re-tests) and in `tuitor review`; a miss lowers that concept's level, so the next lesson
+  goes back to it.
+- **It grades code by running it.** For JavaScript or TypeScript the tutor can ask you to write a
+  small program in an editor; the app runs the question's tests on your code in a WASM sandbox and
+  grades it, with no model call.
 - **It's local-first.** Learner data never leaves your machine — the only egress is the LLM API call.
-  `tuitor export` (Anki / JSONL) and `tuitor forget` mean the data is yours and portable.
-- **It measures whether it's making you weaker.** `tuitor stats` reports offloading-health numbers —
-  immediate-reveal rate, hint depth, unassisted success — so you can see whether you're actually
-  learning or just leaning on the tutor.
+  `tuitor forget` deletes a course and everything under it.
 
 ## Install
 
@@ -39,7 +36,7 @@ Requires [Bun](https://bun.sh). Clone the repo, then from its root:
 ./install.sh        # bun install + bun link → puts `tuitor` on your PATH
 tuitor login        # sign in to ChatGPT/Codex (browser approval), or set ANTHROPIC_API_KEY
 tuitor doctor       # check your terminal + tutor setup
-tuitor learn "Unix file permissions"
+tuitor learn "binary search"
 ```
 
 A single self-contained binary is **not** offered yet — opentui's native renderer is loaded over FFI
@@ -48,51 +45,40 @@ and doesn't survive `bun build --compile`. Install from source with Bun for now.
 ## Quickstart
 
 ```sh
-tuitor learn "<topic>"     # create/reopen a Track and start a lesson
-tuitor learn ./notes.md    # teach FROM a local file (that session is then sandboxed — see Trust)
-tuitor                     # home: your Subjects → Tracks (overall level + due cards), pick one to continue
-tuitor resume              # jump back into your most recent Track
+tuitor learn "<topic>"     # start or continue a course (--mastery: aim for level 5, not 4)
+tuitor ask "<question>"    # a quick answer in plain text; records nothing
+tuitor                     # home: your courses (level bar + due cards); pick one to continue
+tuitor resume              # continue your most recent course
 tuitor review              # your due cards, offline, with zero tokens
-tuitor model "<topic>"     # a course's skill map: each Concept's level 0–5, due cards, misconceptions
-tuitor stats               # your offloading-health numbers
-tuitor export anki [track] # export scheduled cards to an Anki-importable .txt (local file, no upload)
-tuitor export json [track] # back up your durable learner state to JSONL (local file, no upload)
-tuitor forget <track>      # delete a Track and everything under it (dry-run preview without --yes)
-tuitor doctor              # terminal + provider/auth checks, and what to fix
+tuitor model "<topic>"     # a course's skill map: each concept's level 0–5, due cards, misconceptions
+tuitor forget <track> --yes  # delete a course and everything under it (a dry run without --yes)
+tuitor mcp                 # the read-only learner-model MCP server (stdio)
 tuitor --help
 ```
 
+In a lesson, type your answer and press Enter (a letter picks a multiple-choice option). Tab moves
+focus out of the composer; then `p` shows your progress, `r` asks the tutor to just tell you, and `q`
+quits. In a code question's editor, ctrl-s sends your code.
+
 ## How it works
 
-- A **`tuitord` daemon** owns all state (learner memory, the lesson canvas). The renderer and the
-  agent loop are **clients** over one typed dispatch seam (a Unix socket in a 0700 dir, the node
-  itself 0600 — so only your uid can reach it).
-- The **agent never sits in the render loop.** It authors artifacts — preferring tier-1 prefab
-  widgets, then tier-2 declarative scenes, generating fresh tier-3 components only when nothing
-  reusable fits. The harness executes them; degradation always lands somewhere useful
-  (T3 → T2 → T1 → markdown).
-- **Code questions are graded by their tests.** For JavaScript or TypeScript the tutor can ask you
-  to write or fix a small program in an editor; the app runs the question's tests on your code in
-  its sandbox and grades it, with no model call.
-- **Review is offline and zero-token.** A lesson question you answered on your own comes back as a
-  card on a spaced schedule: the app grades a multiple-choice card and runs a code card's tests, and
-  you grade a free card against its model answer. A review miss lowers that Concept's level, so the
-  next lesson goes back to it.
+- A **`tuitord` daemon** owns all state. The screen and the tutor process are **clients** over one
+  typed dispatch seam (a Unix socket in a 0700 dir, the node itself 0600 — so only your uid can reach
+  it). Every call is journaled, and a recorded session replays as a regression test.
+- **The tutor never sits in the render loop.** It wakes on a learner action, reads the course state
+  from the daemon, makes one model call, and sends one turn; the daemon checks the turn against the
+  teaching rules and pushes the new state to the screen.
+- **The record is the lesson.** Turns, re-tests and reviews are rows of one table; the phase, the
+  levels and the due cards are computed from them. Quit and come back — or restart the daemon — and
+  the lesson paints again from the record.
 
 ## Trust & privacy
 
-The honest, public version of the security posture — what is a real boundary and what is only
-accident-containment — lives in [`SECURITY.md`](SECURITY.md). In short:
-
-- **Local-first.** Learner data leaves the machine only as the LLM API call. The OAuth token is read
-  from your data dir and never printed.
-- **Restricted sessions run no unreviewed code.** When you teach from outside material (a file you
-  point it at), that session becomes **Restricted**: it caps at reusable scenes and runs **no**
-  unreviewed generated code. Restriction propagates through memory — loading a record born in a
-  Restricted session Restricts the session that reads it. The posture is honest about what is a real
-  boundary (only your uid can open the socket — a filesystem-permission boundary the kernel enforces,
-  *not* a per-connection credential check, which Bun can't do; and fresh generated code requires
-  review before it mounts) and what is only accident-containment (the static import scan).
+The honest version of the security posture lives in [`SECURITY.md`](SECURITY.md). In short: learner
+data leaves the machine only as the LLM API call; the OAuth token is read from your data dir and
+never printed; only your uid can open the daemon socket (a filesystem-permission boundary the kernel
+enforces — *not* a per-connection credential check, which Bun can't do); and code runs only inside
+the QuickJS WASM sandbox, with no host access.
 
 ## Project layout
 
@@ -100,28 +86,14 @@ A Bun + TypeScript monorepo:
 
 | Package | What |
 |---|---|
-| `packages/schemas`  | Zod schemas for every tool, event, scene node, and manifest (schema-first, versioned) |
-| `packages/daemon`   | `tuitord` — the Registrar (learner memory + pedagogy rules), Dispatch, FSRS, the sandbox |
-| `packages/agent`    | the `tuitor-agent` loop (pi + Codex/Anthropic), the tutoring tools, the scripted adapter |
-| `packages/renderer` | opentui renderables — prefabs, the scene engine, the live driver, the home/learner-model screens |
+| `packages/schemas`  | Zod schemas for the Dispatch protocol, the tutor turn, the course state and the live pushes |
+| `packages/daemon`   | `tuitord` — the Registrar (learner memory + teaching rules), Dispatch, FSRS, the sandbox |
+| `packages/agent`    | the `tuitor-agent` process: one model call per learner action (Codex/Anthropic), the scripted adapter |
+| `packages/renderer` | opentui screens — the lesson, the code editor, review, home and the skill map |
 | `packages/cli`      | the `tuitor` command, the live session, the MCP server |
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) to build and test, and [`docs/roadmap/`](docs/roadmap/) for the
-version plan. (Design notes, ADRs, and learner data stay local and are not part of the published tree.)
-
-## Extensions
-
-You can extend TUItor with your own Graders and scene nodes. An extension is a
-directory you deliberately install (`tuitor install <dir>`) — the install act is
-the trust act, exactly like `npm i`. See [`docs/extensions.md`](docs/extensions.md)
-for the authoring guide and [`examples/external-extension/`](examples/external-extension/)
-for a complete working example built outside the package workspace, against the published API.
-
-## What TUItor refuses to be
-
-- Not a chat box with a system prompt — the teaching surface is the point.
-- Not a cloud service — your learner model is a file on your machine.
-- Not a benchmark-maxxer — it measures whether it's making you *dependent*, and says so.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) to build and test. (Design notes, ADRs, and learner data stay
+local and are not part of the published tree.)
 
 ## License
 

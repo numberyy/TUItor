@@ -13,11 +13,10 @@ import {
 } from "../src/index";
 import { type RawClient, rawConnect } from "./server-helpers";
 
-// F-AGENTLEAK: a live renderer leaving (its canvas subscription dropping on disconnect) must reap the
+// F-AGENTLEAK: a live renderer leaving (its live subscription dropping on disconnect) must reap the
 // session's spawned agent child — one orphan pi-agent per sitting would otherwise pile up on the
-// long-lived daemon. But the reap must leave the Session OPEN, so warm resume re-spawns the agent via
-// the next startAgent (never closeSession, which would break warm resume). Driven over a REAL socket
-// server with a STUB spawn (token-free, controllable) — no real process, no terminal, no tokens.
+// long-lived daemon. Driven over a REAL socket server with a STUB spawn (token-free, controllable) —
+// no real process, no terminal, no tokens.
 
 type StubAgent = AgentHandle & { config: AgentSpawnConfig; stopped: boolean };
 
@@ -49,7 +48,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "tuitor-leak-"));
   socketPath = join(dir, "d.sock");
   sp = stubSpawn();
-  const d = new Dispatch(openDb(":memory:"), undefined, {
+  const d = new Dispatch(openDb(":memory:"), {
     socketPath,
     dataDir: dir,
     spawn: sp.spawn,
@@ -86,19 +85,18 @@ function call(c: RawClient, method: string, params: unknown, nowMs: number, call
   return reply as Promise<{ result: { outcome: string; value?: unknown } }>;
 }
 
-test("a renderer disconnect reaps the agent but leaves the Session open for warm resume (F-AGENTLEAK)", async () => {
+test("a renderer disconnect reaps the agent; a later startAgent spawns a new one (F-AGENTLEAK)", async () => {
   // A control connection opens the session and starts the agent (spawns one stub).
   const ctrl = await handshaken();
-  await call(ctrl, "openTrack", { id: "t", topic: "Rust", session: S }, 1000, "o0");
-  await call(ctrl, "openSession", { id: S, track: "t" }, 1001, "o1");
+  await call(ctrl, "learnTrack", { track: "t", topic: "Rust", session: S }, 1000, "o0");
   const started = await call(ctrl, "startAgent", { adapter: "scripted" }, 1002, "a0");
   expect(started.result.value).toEqual({ spawned: true });
   expect(sp.spawned).toHaveLength(1);
   expect(sp.spawned[0]?.stopped).toBe(false);
 
-  // The live renderer subscribes to the canvas topic, then drops its connection.
+  // The live renderer subscribes to the live screen, then drops its connection.
   const renderer = await handshaken();
-  renderer.send({ kind: "subscribe_canvas", session: S });
+  renderer.send({ kind: "subscribe_live", session: S });
   await Bun.sleep(20); // let the subscribe register
   renderer.close();
   await Bun.sleep(30); // let the close handler run (reap the agent)
@@ -106,9 +104,8 @@ test("a renderer disconnect reaps the agent but leaves the Session open for warm
   // The agent child was reaped — no orphan survives the renderer leaving.
   expect(sp.spawned[0]?.stopped).toBe(true);
 
-  // The Session is STILL open (no closeSession): a fresh startAgent re-spawns a NEW child — warm
-  // resume works. (If disconnect had closed the session, this would refuse; if it had left the dead
-  // entry in the registry, this would be the idempotent no-op spawned:false.)
+  // A fresh startAgent spawns a NEW child. (Had disconnect left the dead entry in the registry, this
+  // would be the idempotent no-op spawned:false.)
   const again = await call(ctrl, "startAgent", { adapter: "scripted" }, 1003, "a1");
   expect(again.result.value).toEqual({ spawned: true });
   expect(sp.spawned).toHaveLength(2);
@@ -117,15 +114,14 @@ test("a renderer disconnect reaps the agent but leaves the Session open for warm
   ctrl.close();
 });
 
-test("a renderer disconnect that never subscribed to canvas reaps no agent (no canvasSession armed)", async () => {
+test("a connection that never subscribed to the live screen reaps no agent", async () => {
   const ctrl = await handshaken();
-  await call(ctrl, "openTrack", { id: "t", topic: "Rust", session: S }, 1000, "o0");
-  await call(ctrl, "openSession", { id: S, track: "t" }, 1001, "o1");
+  await call(ctrl, "learnTrack", { track: "t", topic: "Rust", session: S }, 1000, "o0");
   await call(ctrl, "startAgent", { adapter: "scripted" }, 1002, "a0");
   expect(sp.spawned).toHaveLength(1);
 
-  // A connection that handshakes but never subscribes to canvas drops — it drove no session's
-  // canvas, so it must not reap any agent (the live agent belongs to the still-attached control).
+  // A connection that handshakes but never subscribes drops — it drove no session's screen, so it
+  // must not reap any agent (the live agent belongs to the still-attached control).
   const bystander = await handshaken();
   await Bun.sleep(10);
   bystander.close();

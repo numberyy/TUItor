@@ -1,7 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import type { AuthInteraction, OAuthCredential } from "@earendil-works/pi-ai";
+import { join } from "node:path";
+import type { AuthInteraction } from "@earendil-works/pi-ai";
 import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
 import { CODEX_PROVIDER } from "./config";
 
@@ -75,79 +73,6 @@ export async function runLogin(
         ? credential.accountId
         : undefined,
   };
-}
-
-// The default path to the Codex CLI's own credential file (~/.codex/auth.json). Overridable so a
-// test points at a synthetic fixture instead of the real one.
-export function defaultCodexHomeAuthPath(): string {
-  return join(homedir(), ".codex", "auth.json");
-}
-
-// The shape of the Codex CLI's auth.json (the fields we map). Other fields (auth_mode, last_refresh,
-// OPENAI_API_KEY) are ignored — only the OAuth tokens carry over.
-type CodexHomeAuth = {
-  tokens?: {
-    access_token?: unknown;
-    refresh_token?: unknown;
-    account_id?: unknown;
-  };
-};
-
-function requireString(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`Codex auth import: ${field} is missing or empty in the source auth.json.`);
-  }
-  return value;
-}
-
-// Map the Codex CLI's tokens onto pi's OAuth credential shape. pi's refresh uses the same public
-// Codex client id, so the imported refresh_token stays valid. `expires` is set to 0 (already expired)
-// so pi refreshes on the first call rather than trusting a possibly-stale imported access token —
-// the refresh produces a fresh access token and a JWT-derived accountId. The mapped accountId is kept
-// for consistency with what a fresh login would store.
-export function mapCodexHomeCredential(raw: unknown): OAuthCredential {
-  const auth = raw as CodexHomeAuth;
-  const tokens = auth?.tokens;
-  if (!tokens || typeof tokens !== "object") {
-    throw new Error("Codex auth import: source auth.json has no `tokens` object.");
-  }
-  return {
-    type: "oauth",
-    access: requireString(tokens.access_token, "tokens.access_token"),
-    refresh: requireString(tokens.refresh_token, "tokens.refresh_token"),
-    accountId: requireString(tokens.account_id, "tokens.account_id"),
-    expires: 0,
-  };
-}
-
-// Import the Codex CLI's credential into the persistent auth.json. Reads the source file, maps its
-// tokens to pi's shape, and writes the credential the tutor loop reads. Returns the imported account
-// id for a non-secret confirmation. Fails loud if the source file is absent or missing tokens —
-// never silently writes a partial credential.
-//
-// pi 1.10 exposes no public way to store a credential that did not come from its own login flow, so
-// this one key is merged into auth.json directly, in pi's format (provider id → credential), with the
-// same modes pi uses on creation (0700 dir, 0600 file). It takes no lock: import is a one-shot command
-// that replaces the credential, and the only other writer is pi's refresh inside a running tutor.
-export async function importFromCodexHome(
-  dataDir: string,
-  sourcePath: string = defaultCodexHomeAuthPath(),
-): Promise<{ accountId: string }> {
-  const file = Bun.file(sourcePath);
-  if (!(await file.exists())) {
-    throw new Error(
-      `Codex auth import: no file at ${sourcePath}. Run \`codex login\` first, or use \`tuitor login\`.`,
-    );
-  }
-  const credential = mapCodexHomeCredential(await file.json());
-  const path = codexAuthPath(dataDir);
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const stored = existsSync(path) ? JSON.parse(readFileSync(path, "utf-8")) : {};
-  writeFileSync(path, JSON.stringify({ ...stored, [CODEX_PROVIDER]: credential }, null, 2), {
-    encoding: "utf-8",
-    mode: 0o600,
-  });
-  return { accountId: credential.accountId as string };
 }
 
 // Delete the stored Codex credential (logout). A no-op when none is present — idempotent so the CLI
