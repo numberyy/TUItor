@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { authStatus } from "./codex-auth";
 
-// Provider/model config for the pi adapter (roadmap v0.1 "provider/model config"; ADR-0011 "one
+// Provider/model config for the model adapter (roadmap v0.1 "provider/model config"; ADR-0011 "one
 // model in the main loop"). Env-driven because tuitord spawns tuitor-agent (ADR-0017): the model
 // id is explicit in config with a documented default, and the API key is read from the
 // environment and *never stored* — it lives in process env only, is not journaled, and is not
@@ -41,15 +41,10 @@ const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high"] as const;
 // other models, never the main loop's (ADR-0011). Env-overridable via TUITOR_JUDGE_MODEL.
 export const DEFAULT_JUDGE_MODEL = "claude-haiku-4-5-20251001";
 
-// The explicit token budget the ContextAssembler enforces (ADR-0011, doc 6 §6). A deliberate
-// ceiling, not a model limit: exceeding it fails loud (ContextBudgetError names compact()),
-// never silently truncates. Documented default; env-overridable for a longer-context model.
-export const DEFAULT_CONTEXT_BUDGET = 150_000;
-
 // How the main loop authenticates. `apiKey` providers (anthropic) read a key from the env and hand
 // it to pi in-memory; `oauth` providers (openai-codex) carry no key — pi reads a stored OAuth token
 // from <dataDir>/auth.json at call time and refreshes it. The shape is discriminated so a missing
-// ANTHROPIC_API_KEY can never masquerade as a configured codex session, and so the pi adapter
+// ANTHROPIC_API_KEY can never masquerade as a configured codex session, and so model.ts
 // branches on `auth` rather than sniffing the provider string. `apiKey` is present only on the
 // apiKey shape; OAuth carries no secret in this object at all (local-first).
 const ReasoningEffort = z.enum(REASONING_EFFORTS);
@@ -59,14 +54,12 @@ const ApiKeyConfig = z.object({
   provider: z.string(),
   model: z.string(),
   apiKey: z.string(),
-  contextBudget: z.number().int().positive(),
   reasoningEffort: ReasoningEffort.optional(),
 });
 const OAuthConfig = z.object({
   auth: z.literal("oauth"),
   provider: z.string(),
   model: z.string(),
-  contextBudget: z.number().int().positive(),
   reasoningEffort: ReasoningEffort.optional(),
 });
 const ProviderModelConfig = z.discriminatedUnion("auth", [ApiKeyConfig, OAuthConfig]);
@@ -139,8 +132,6 @@ function resolveProvider(env: Record<string, string | undefined>): string {
 // anthropic; else a loud, actionable error) so a logged-in learner's daemon child finds Codex.
 export function readProviderConfig(env: Record<string, string | undefined>): ProviderModelConfig {
   const provider = resolveProvider(env);
-  const budgetRaw = env.TUITOR_AGENT_CONTEXT_BUDGET;
-  const contextBudget = budgetRaw ? Number.parseInt(budgetRaw, 10) : DEFAULT_CONTEXT_BUDGET;
   if (provider === CODEX_PROVIDER) {
     const model = env.TUITOR_AGENT_MODEL ?? DEFAULT_CODEX_MODEL;
     const reasoningEffort = env.TUITOR_AGENT_REASONING_EFFORT ?? DEFAULT_REASONING_EFFORT;
@@ -148,7 +139,6 @@ export function readProviderConfig(env: Record<string, string | undefined>): Pro
       auth: "oauth",
       provider,
       model,
-      contextBudget,
       reasoningEffort,
     });
   }
@@ -162,7 +152,6 @@ export function readProviderConfig(env: Record<string, string | undefined>): Pro
     provider,
     model,
     apiKey,
-    contextBudget,
     ...(reasoningEffort ? { reasoningEffort } : {}),
   });
 }
@@ -194,9 +183,8 @@ export function judgeConfigured(env: Record<string, string | undefined>): boolea
 }
 
 // Read the judge's provider/model config (v0.2). Same provider+key as the tutor, a haiku-class
-// model by default (DEFAULT_JUDGE_MODEL), env-overridable via TUITOR_JUDGE_MODEL. The context budget
-// is irrelevant to the judge (it grades one explanation per call, no append-only conversation), so
-// the tutor default is reused unchanged. Fails loud on a missing key, like the tutor config.
+// model by default (DEFAULT_JUDGE_MODEL), env-overridable via TUITOR_JUDGE_MODEL. Fails loud on a
+// missing key, like the tutor config.
 export function readJudgeConfig(env: Record<string, string | undefined>): ApiKeyConfig {
   const provider = env.TUITOR_JUDGE_PROVIDER ?? env.TUITOR_AGENT_PROVIDER ?? DEFAULT_PROVIDER;
   const model = env.TUITOR_JUDGE_MODEL ?? DEFAULT_JUDGE_MODEL;
@@ -206,6 +194,5 @@ export function readJudgeConfig(env: Record<string, string | undefined>): ApiKey
     provider,
     model,
     apiKey,
-    contextBudget: DEFAULT_CONTEXT_BUDGET,
   });
 }

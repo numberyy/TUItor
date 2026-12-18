@@ -199,34 +199,8 @@ describe("CanvasOp — one Canvas mutation, discriminated on type", () => {
   });
 });
 
-describe("CanvasOp — transient progress-chrome ops (progress-UX §4)", () => {
-  test("a tool start/end op round-trips and mutates a row by id", () => {
-    const start = {
-      type: "tool" as const,
-      phase: "start" as const,
-      id: "t1",
-      name: "search_memory",
-    };
-    expect(CanvasOp.parse(start)).toEqual(start);
-    const end = {
-      type: "tool" as const,
-      phase: "end" as const,
-      id: "t1",
-      name: "search_memory",
-      summary: "binary-search",
-      ok: true,
-      ms: 0.4,
-    };
-    expect(CanvasOp.parse(end)).toEqual(end);
-  });
-
-  test("a tool op with an unknown phase is refused (closed enum)", () => {
-    expect(CanvasOp.safeParse({ type: "tool", phase: "middle", id: "t1", name: "x" }).success).toBe(
-      false,
-    );
-  });
-
-  test("a streaming prose tail op round-trips", () => {
+describe("CanvasOp — transient ops", () => {
+  test("a tutor text op round-trips", () => {
     expect(CanvasOp.parse({ type: "text", text: "Binary search doesn't scan…" })).toEqual({
       type: "text",
       text: "Binary search doesn't scan…",

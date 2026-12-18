@@ -184,8 +184,7 @@ describe("buildLearnPlan", () => {
     expect(plan.ingested).toBe(false);
     expect(plan.label).toBe("Rust ownership");
     // TUItor never rewrites the learner's input: the transcript shows it verbatim and the agent gets it
-    // verbatim. The teaching arc (propose+ratify a syllabus first) lives in the system prompt + the teach
-    // posture + the encode-before-test gate — NOT a "Teach me … propose a short lesson plan" rewrite.
+    // verbatim — NOT a "Teach me … propose a short lesson plan" rewrite.
     expect(plan.display).toBe("Rust ownership");
     expect(plan.agentSeed).toBe("Rust ownership");
     expect(plan.display).not.toContain("Teach me");

@@ -6,7 +6,7 @@ import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-ag
 import { CODEX_PROVIDER } from "./config";
 
 // The Codex OAuth seam (ADR-0017 local-first): everything that touches the persisted ChatGPT
-// credential lives here, so pi.ts and the CLI share one source of truth for the file path, the
+// credential lives here, so model.ts and the CLI share one source of truth for the file path, the
 // runtime over it, and the device flow. The token never leaves the machine except as the provider
 // call pi makes; this module only reads/writes the user's own auth file under the daemon data dir.
 

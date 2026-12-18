@@ -26,7 +26,7 @@ import { workedExamplePrefab } from "../src/prefabs/worked-example";
 import { mountInteractive, ScriptedClient, settle, setupRenderer } from "./helpers";
 
 // G10 / slice I1 — the advancement cue + reachable input (the felt-stuck core). Every interactive
-// widget shows a consistent cue, and the "message your tutor" affordance ([tab]) stays discoverable
+// widget shows a consistent cue, and the "type your answer" affordance ([tab]) stays discoverable
 // while a widget holds focus. The three EXPLORATORY widgets (manipulable-param / animation-transport /
 // execution-stepper) advance by an explicit [enter] continue that emits a widget_continue wake (the
 // G11 advance path). These tests assert the cue text per widget model and that the continue wake fires

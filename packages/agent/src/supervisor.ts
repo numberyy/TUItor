@@ -45,10 +45,10 @@ export const DEFAULT_BACKOFF: BackoffPolicy = {
 export type AgentSpawnConfig = {
   socket: string;
   session: string;
-  // The scripted adapter's fixture path. Required for the scripted adapter; unused by pi (the pi
-  // adapter reads its provider/model + data dir from the environment instead).
+  // The scripted adapter's fixture path. Required for the scripted adapter; unused by the model
+  // adapter (it reads its provider/model + data dir from the environment instead).
   scriptPath?: string;
-  adapter?: "scripted" | "pi";
+  adapter?: "scripted" | "model";
   // Respawn policy. Defaults to DEFAULT_BACKOFF.
   backoff?: BackoffPolicy;
   // Injected timing seams so tests drive backoff without ambient sleeps (ADR-0010): a clock
@@ -112,7 +112,7 @@ function envFor(config: AgentSpawnConfig): Record<string, string> {
     TUITOR_AGENT_SESSION: config.session,
     TUITOR_AGENT_ADAPTER: config.adapter ?? "scripted",
   };
-  // The script path is the scripted adapter's only extra input; pi reads its config from the
+  // The script path is the scripted adapter's only extra input; the model adapter reads its config from the
   // ambient environment (provider/model/key, TUITOR_DATA_DIR), already inherited above.
   if (config.scriptPath) env.TUITOR_AGENT_SCRIPT = config.scriptPath;
   return env;

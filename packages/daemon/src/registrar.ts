@@ -1,16 +1,24 @@
 import type { Database } from "bun:sqlite";
 import {
   type ArtifactRef,
+  type ConceptLevel,
   ENCODE_BEFORE_TEST_ALTERNATIVES,
+  type Exchange,
   type FsrsState,
   type GraderType,
   type Item,
   type ItemBody,
   Item as ItemSchema,
   type ItemStatus,
+  type LevelChange,
   type OffloadingMetrics,
+  Plan,
+  type PlanEntry,
   type Provenance,
+  Question as QuestionSchema,
   type Refusal,
+  type Reply,
+  Reply as ReplySchema,
   type RetentionTrend,
   type ScaffoldLevel,
   type ScaffoldState,
@@ -19,6 +27,10 @@ import {
   type SyllabusState,
   type SyllabusStateEntry,
   type SyllabusStatus,
+  type TrackState,
+  type TutorTurnParams,
+  type Verdict,
+  Verdict as VerdictSchema,
   type WorkedExampleStep,
 } from "@tuitor/schemas";
 import {
@@ -30,6 +42,17 @@ import {
 } from "./fsrs";
 import { gradeOfOutcome } from "./grader";
 import { offloadingMetrics, retentionTrend } from "./metrics";
+import {
+  explainAllowed,
+  gradeChoice,
+  levelChanges,
+  levelsOf,
+  phaseOf,
+  placementLength,
+  refuseTurn,
+  type TurnRow,
+  turnOwed,
+} from "./turn-rules";
 
 // The Registrar (CONTEXT; doc 6 §1): the one module that owns all learner-memory writes
 // and all academic rules. Lives in tuitord behind Dispatch. Pedagogy rules are
@@ -622,6 +645,7 @@ export class Registrar {
     concepts: { id: string; track: string; label: string }[];
     items: Item[];
     grades: { item: string; fsrsGrade: string; recordedMs: number }[];
+    exchanges: (Exchange & { track: string })[];
   } {
     // The Subjects the exported Tracks belong to (id + label), so a Track's subject_id reference
     // resolves and the Subject label survives the backup. Scoped to the exported Track when given.
@@ -688,6 +712,9 @@ export class Registrar {
         fsrsGrade: g.fsrs_grade,
         recordedMs: g.recorded_ms,
       })),
+      exchanges: tracks.flatMap((t) =>
+        this.turnRows(t.id).map((r) => ({ track: t.id, ...exchangeOf(r) })),
+      ),
     };
   }
 
@@ -1955,6 +1982,211 @@ export class Registrar {
     if (!row) return undefined;
     return { sessionId: row.birth_session, tainted: row.tainted === 1 };
   }
+
+  // --- The Socratic turn loop (spec 12 §6) ------------------------------------------------------
+  //
+  // The turn rows are the record; everything else is derived by turn-rules.ts. The plan rides turn 1.
+  // Its subskills are Concepts with ids `<track>/<key>`, so the short keys the model uses cannot
+  // collide across Tracks. An older Syllabus of the Track is not read or changed.
+
+  setSessionPosture(session: string, posture: "teach" | "answer"): void {
+    this.db.query("UPDATE sessions SET posture = ? WHERE id = ?").run(posture, session);
+  }
+
+  setTargetLevel(track: string, level: number): void {
+    this.db.query("UPDATE tracks SET target_level = ? WHERE id = ?").run(level, track);
+  }
+
+  // The question JSON keeps the short Concept key the model used; concept_id holds the full id.
+  private turnRows(track: string): TurnRow[] {
+    return this.db
+      .query<
+        {
+          n: number;
+          phase: string;
+          question: string;
+          explain: string | null;
+          reply: string | null;
+          verdict: string | null;
+          misconception: string | null;
+        },
+        [string]
+      >(
+        "SELECT n, phase, question, explain, reply, verdict, misconception FROM turns WHERE track_id = ? ORDER BY n",
+      )
+      .all(track)
+      .map((r): TurnRow => {
+        return {
+          n: r.n,
+          phase: r.phase === "teach" ? "teach" : "placement",
+          question: QuestionSchema.parse(JSON.parse(r.question)),
+          ...(r.explain ? { explain: r.explain } : {}),
+          ...(r.reply ? { reply: ReplySchema.parse(JSON.parse(r.reply)) } : {}),
+          ...(r.verdict ? { verdict: VerdictSchema.parse(r.verdict) } : {}),
+          ...(r.misconception ? { misconception: r.misconception } : {}),
+        };
+      });
+  }
+
+  private turnPlan(track: string): PlanEntry[] {
+    const row = this.db
+      .query<{ plan: string }, [string]>(
+        "SELECT plan FROM turns WHERE track_id = ? AND plan IS NOT NULL",
+      )
+      .get(track);
+    return row ? Plan.parse(JSON.parse(row.plan)) : [];
+  }
+
+  // Everything the agent and the renderer need about the loop, read in one call. `exchanges` holds
+  // the most recent turns; the agent shows the model at most the last 12.
+  trackState(session: string): Result<TrackState> {
+    const track = this.trackOfSession(session);
+    if (track === null) return refuse("trackState", `session ${session} has no Track`);
+    const t = this.db
+      .query<{ topic: string; target_level: number }, [string]>(
+        "SELECT topic, target_level FROM tracks WHERE id = ?",
+      )
+      .get(track);
+    const posture = this.db
+      .query<{ posture: string }, [string]>("SELECT posture FROM sessions WHERE id = ?")
+      .get(session)?.posture;
+    const rows = this.turnRows(track);
+    const plan = this.turnPlan(track);
+    return ok({
+      track,
+      topic: t?.topic ?? track,
+      posture: posture === "answer" ? "answer" : "teach",
+      targetLevel: t?.target_level ?? 4,
+      phase: phaseOf(plan.length, rows),
+      placement: {
+        asked: rows.filter((r) => r.phase === "placement").length,
+        length: plan.length === 0 ? 0 : placementLength(plan.length),
+      },
+      concepts: levelsOf(plan, rows),
+      explainAllowed: explainAllowed(plan, rows),
+      turns: rows.length,
+      owed: turnOwed(rows),
+      exchanges: rows.slice(-TRACK_STATE_EXCHANGES).map(exchangeOf),
+    });
+  }
+
+  // The provenance of the text trackState hands a session (ADR-0020): every turn row of the session's
+  // Track, the plan included.
+  turnProvenance(session: string): Provenance[] {
+    const track = this.trackOfSession(session);
+    if (track === null) return [];
+    return this.db
+      .query<{ session_id: string; tainted: number }, [string]>(
+        "SELECT session_id, tainted FROM turns WHERE track_id = ?",
+      )
+      .all(track)
+      .map((r) => ({ sessionId: r.session_id, tainted: r.tainted === 1 }));
+  }
+
+  private levelsNow(track: string): ConceptLevel[] {
+    return levelsOf(this.turnPlan(track), this.turnRows(track));
+  }
+
+  // Record the model's turn after the teaching rules pass: the plan (first turn), the grade of the
+  // last reply, and the new question — one transaction. Returns what it changed on the skill map.
+  recordTutorTurn(
+    session: string,
+    turn: TutorTurnParams,
+  ): Result<{ turn: number; changes: LevelChange[] }> {
+    const track = this.trackOfSession(session);
+    if (track === null) return refuse("tutorTurn", `session ${session} has no Track`);
+    const rows = this.turnRows(track);
+    const plan = this.turnPlan(track);
+    const reason = refuseTurn(plan, rows, turn);
+    if (reason !== undefined)
+      return refuse("tutorTurn", reason, [
+        { method: "tutorTurn", description: "send a corrected turn" },
+      ]);
+    const phase = phaseOf(turn.plan?.length ?? plan.length, rows);
+    const before = levelsOf(plan, rows);
+    const now = this.clock();
+    const tainted = this.sessionRestricted(session) ? 1 : 0;
+    const conceptId = (key: string) => `${track}/${key}`;
+    this.db.transaction(() => {
+      for (const p of turn.plan ?? []) {
+        this.upsertConcept(conceptId(p.id), p.label, track, [], session, false);
+      }
+      const last = rows.at(-1);
+      if (turn.grade && last) {
+        this.db
+          .query("UPDATE turns SET verdict = ?, misconception = ? WHERE track_id = ? AND n = ?")
+          .run(turn.grade.verdict, turn.grade.misconception ?? null, track, last.n);
+      }
+      const explain = turn.explain ? turn.explain : null;
+      this.db
+        .query(
+          `INSERT INTO turns (track_id, n, session_id, phase, concept_id, plan, question, explain, asked_ms, tainted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          track,
+          turn.turn,
+          session,
+          phase === "teach" ? "teach" : "placement",
+          conceptId(turn.question.concept),
+          turn.plan ? JSON.stringify(turn.plan) : null,
+          JSON.stringify(turn.question),
+          explain,
+          now,
+          tainted,
+        );
+    })();
+    return ok({ turn: turn.turn, changes: levelChanges(before, this.levelsNow(track)) });
+  }
+
+  // Record the learner's reply to the open question. A reply to a multiple-choice question that names
+  // an option is graded here, by the daemon. When the tutor already owes a turn, nothing is recorded:
+  // the call only wakes the tutor again (`recorded: false`), which is also how a failed turn retries.
+  recordReply(
+    session: string,
+    reply: Reply,
+  ): Result<{ recorded: false } | { recorded: true; verdict?: Verdict; changes: LevelChange[] }> {
+    const track = this.trackOfSession(session);
+    if (track === null) return refuse("answer", `session ${session} has no Track`);
+    const rows = this.turnRows(track);
+    const last = rows.at(-1);
+    if (last === undefined || turnOwed(rows)) return ok({ recorded: false });
+    const before = levelsOf(this.turnPlan(track), rows);
+    const verdict =
+      reply.kind === "text" && last.question.kind === "mcq"
+        ? gradeChoice(last.question, reply.text)
+        : undefined;
+    this.db
+      .query(
+        `UPDATE turns SET reply = ?, replied_ms = ?, verdict = ?, tainted = MAX(tainted, ?)
+         WHERE track_id = ? AND n = ?`,
+      )
+      .run(
+        JSON.stringify(reply),
+        this.clock(),
+        verdict ?? null,
+        this.sessionRestricted(session) ? 1 : 0,
+        track,
+        last.n,
+      );
+    const changes = levelChanges(before, this.levelsNow(track));
+    return ok({ recorded: true, ...(verdict ? { verdict } : {}), changes });
+  }
+}
+
+// How many recent turns trackState returns (the renderer repaints them on attach).
+const TRACK_STATE_EXCHANGES = 40;
+
+function exchangeOf(r: TurnRow): Exchange {
+  return {
+    turn: r.n,
+    phase: r.phase,
+    question: r.question,
+    ...(r.explain ? { explain: r.explain } : {}),
+    ...(r.reply ? { reply: r.reply } : {}),
+    ...(r.verdict ? { verdict: r.verdict } : {}),
+    ...(r.misconception ? { misconception: r.misconception } : {}),
+  };
 }
 
 // A Session maps to one Episode (CONTEXT). The Episode id is derived from the session id so the

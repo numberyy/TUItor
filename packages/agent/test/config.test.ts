@@ -7,7 +7,6 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   CODEX_PROVIDER,
   DEFAULT_CODEX_MODEL,
-  DEFAULT_CONTEXT_BUDGET,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER,
   importFromCodexHome,
@@ -33,24 +32,21 @@ describe("the default models exist in pi's built-in catalog", () => {
 });
 
 describe("readProviderConfig — defaults and explicit config", () => {
-  test("uses the documented default provider/model/budget when only the key is set", () => {
+  test("uses the documented default provider and model when only the key is set", () => {
     const cfg = readProviderConfig({ ANTHROPIC_API_KEY: "sk-test" });
     expect(cfg.provider).toBe(DEFAULT_PROVIDER);
     expect(cfg.model).toBe(DEFAULT_MODEL);
-    expect(cfg.contextBudget).toBe(DEFAULT_CONTEXT_BUDGET);
     expect(cfg.auth).toBe("apiKey");
     if (cfg.auth !== "apiKey") throw new Error("expected apiKey config");
     expect(cfg.apiKey).toBe("sk-test");
   });
 
-  test("an explicit model and budget override the defaults", () => {
+  test("an explicit model overrides the default", () => {
     const cfg = readProviderConfig({
       ANTHROPIC_API_KEY: "sk-test",
       TUITOR_AGENT_MODEL: "claude-opus-4-5",
-      TUITOR_AGENT_CONTEXT_BUDGET: "42000",
     });
     expect(cfg.model).toBe("claude-opus-4-5");
-    expect(cfg.contextBudget).toBe(42000);
   });
 });
 
@@ -92,16 +88,10 @@ describe("readProviderConfig — loud failures at startup", () => {
   });
 
   test("the config never carries the key into a stored field beyond apiKey", () => {
-    // The returned object exposes apiKey only; there is no path that persists it. (The pi adapter
-    // hands it to an in-memory credential store as a runtime key — see pi.ts modelRuntimeFor.)
+    // The returned object exposes apiKey only; there is no path that persists it. (model.ts hands it
+    // to an in-memory credential store as a runtime key — see modelRuntimeFor.)
     const cfg = readProviderConfig({ ANTHROPIC_API_KEY: "sk-secret" });
-    expect(Object.keys(cfg).sort()).toEqual([
-      "apiKey",
-      "auth",
-      "contextBudget",
-      "model",
-      "provider",
-    ]);
+    expect(Object.keys(cfg).sort()).toEqual(["apiKey", "auth", "model", "provider"]);
   });
 });
 
@@ -113,18 +103,11 @@ describe("readProviderConfig — Codex OAuth provider needs no API key", () => {
     expect(cfg.auth).toBe("oauth");
     expect(cfg.provider).toBe(CODEX_PROVIDER);
     expect(cfg.model).toBe(DEFAULT_CODEX_MODEL);
-    expect(cfg.contextBudget).toBe(DEFAULT_CONTEXT_BUDGET);
     // The tutor loop defaults to medium reasoning effort — the visual-authoring task needs the
     // deliberation (low collapses to a reflexive prose box even when asked to graph it); tune via env.
     expect(cfg.reasoningEffort).toBe("medium");
     // The oauth shape carries no apiKey field — no secret lives in the config object.
-    expect(Object.keys(cfg).sort()).toEqual([
-      "auth",
-      "contextBudget",
-      "model",
-      "provider",
-      "reasoningEffort",
-    ]);
+    expect(Object.keys(cfg).sort()).toEqual(["auth", "model", "provider", "reasoningEffort"]);
     expect("apiKey" in cfg).toBe(false);
   });
 
@@ -136,14 +119,12 @@ describe("readProviderConfig — Codex OAuth provider needs no API key", () => {
     expect(cfg.reasoningEffort).toBe("medium");
   });
 
-  test("an explicit codex model overrides the default; budget still applies", () => {
+  test("an explicit codex model overrides the default", () => {
     const cfg = readProviderConfig({
       TUITOR_AGENT_PROVIDER: CODEX_PROVIDER,
       TUITOR_AGENT_MODEL: "gpt-6.2-astra",
-      TUITOR_AGENT_CONTEXT_BUDGET: "99000",
     });
     expect(cfg.model).toBe("gpt-6.2-astra");
-    expect(cfg.contextBudget).toBe(99000);
     expect(cfg.auth).toBe("oauth");
   });
 

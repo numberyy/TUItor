@@ -10,19 +10,22 @@ import { ScriptedClient, setupRenderer } from "./helpers";
 // stage always reserved its full viewport-fraction clamp (free space below the card). These tests
 // lock the fixed posture: the column reads BOTTOM-UP like a chat — narration, folded prior steps,
 // the active card, and the input form ONE connected block at the bottom; the stage hugs its
-// activity's real height; and a young session's free space collects in ONE place, under the plan
-// rail, where the growing lesson fills it.
+// activity's real height; and a young session's free space collects in ONE place, under the panel
+// on top, where the growing lesson fills it.
 //
 // Layout assertions read row indexes out of captureCharFrame (geometry is the point here), plus one
 // whole-frame golden snapshot of the composed lesson. Two renderOnce passes before each capture:
 // the stage opens at its clamp on the mount frame and fits to the activity's measured height on the
 // next layout pass (the onSizeChange wire in mountFocus).
 
-const SPINE = [
-  { concept: "c-a", label: "Anchor idea", position: 0, status: "done", ratified: true },
-  { concept: "c-b", label: "Worked example", position: 1, status: "in_progress", ratified: true },
-  { concept: "c-c", label: "Retrieval", position: 2, status: "untouched", ratified: true },
-] as const;
+// A 3-row panel (2 border rows + 3 rows = 5), standing in for the skill map.
+function panel(renderer: ConstructorParameters<typeof BoxRenderable>[0]): BoxRenderable {
+  const box = new BoxRenderable(renderer, { border: true, title: "map", flexDirection: "column" });
+  for (const row of ["Anchor idea", "Worked example", "Retrieval"]) {
+    box.add(new TextRenderable(renderer, { content: row }));
+  }
+  return box;
+}
 
 // The row index of the first frame line containing `needle`, or -1. Frames are captured whole; the
 // connectedness assertions compare these indexes (adjacent rows = a connected block).
@@ -35,9 +38,9 @@ test("the lesson column is one connected block at the bottom (golden frame)", as
   try {
     const shell = new Shell(renderer, new ScriptedClient(), {
       mode: "alternate-screen",
-      input: { clock: () => 0 },
+      input: { submit: () => {} },
     });
-    shell.setSpine([...SPINE], "c-b");
+    shell.setPanel(panel(renderer), 5);
     shell.mount(markdownPrefab, { text: "NARRATION: watch the worked example below." }, "flow");
     // A finished prior step, folded to its one-line summary (the compact history entry).
     const prior = shell.mount(markdownPrefab, { text: "PRIOR-STEP-BODY" }, "flow");
@@ -57,15 +60,15 @@ test("the lesson column is one connected block at the bottom (golden frame)", as
     const fold = rowOf(frame, "✓ Anchor idea — done");
     const cardTop = rowOf(frame, "ACTIVE-CARD-TOP");
     const cardBottom = rowOf(frame, "ACTIVE-CARD-BOTTOM");
-    const input = rowOf(frame, "message your tutor");
+    const input = rowOf(frame, "type your answer");
     expect(narration).toBeGreaterThan(-1);
     expect(fold).toBe(narration + 1);
     expect(cardTop).toBe(fold + 1);
     expect(cardBottom).toBe(cardTop + 2);
     expect(input).toBe(cardBottom + 1);
 
-    // The free space collects in ONE place — between the plan rail and the narration — not around
-    // the card. (The rail is 5 rows; anything between it and the narration must be blank.)
+    // The free space collects in ONE place — between the panel and the narration — not around
+    // the card. (The panel is 5 rows; anything between it and the narration must be blank.)
     const lines = frame.split("\n");
     for (let row = 5; row < narration; row++) {
       expect(lines[row]?.trim() ?? "").toBe("");
@@ -83,7 +86,7 @@ test("the stage fits its activity's height — a short card reserves no dead cla
   try {
     const shell = new Shell(renderer, new ScriptedClient(), {
       mode: "alternate-screen",
-      input: { clock: () => 0 },
+      input: { submit: () => {} },
     });
     shell.mount(markdownPrefab, { text: "ONE-LINE-CARD" }, "focus");
     await renderOnce();
@@ -91,7 +94,7 @@ test("the stage fits its activity's height — a short card reserves no dead cla
     const frame = captureCharFrame();
     // The card sits DIRECTLY above the input: a 1-row activity gets a 1-row stage, not the ~13-row
     // clamp with a dead void under the card (the live complaint).
-    expect(rowOf(frame, "message your tutor")).toBe(rowOf(frame, "ONE-LINE-CARD") + 1);
+    expect(rowOf(frame, "type your answer")).toBe(rowOf(frame, "ONE-LINE-CARD") + 1);
   } finally {
     renderer.destroy();
   }
@@ -102,7 +105,7 @@ test("a growing stage activity re-fits the stage (still clamped)", async () => {
   try {
     const shell = new Shell(renderer, new ScriptedClient(), {
       mode: "alternate-screen",
-      input: { clock: () => 0 },
+      input: { submit: () => {} },
     });
     // A bare column box driven directly through mountFocus, so the test can grow it after the fit
     // (a worked example revealing more steps grows exactly like this — children added to its root).
@@ -118,7 +121,7 @@ test("a growing stage activity re-fits the stage (still clamped)", async () => {
     await renderOnce();
     await renderOnce();
     let frame = captureCharFrame();
-    expect(rowOf(frame, "message your tutor")).toBe(rowOf(frame, "STEP-1") + 1);
+    expect(rowOf(frame, "type your answer")).toBe(rowOf(frame, "STEP-1") + 1);
 
     // The activity reveals two more rows — onSizeChange re-fires and the stage grows to hold them.
     activity.add(line("STEP-2"));
@@ -128,7 +131,7 @@ test("a growing stage activity re-fits the stage (still clamped)", async () => {
     frame = captureCharFrame();
     expect(rowOf(frame, "STEP-1")).toBeGreaterThan(-1);
     expect(rowOf(frame, "STEP-3")).toBe(rowOf(frame, "STEP-1") + 2);
-    expect(rowOf(frame, "message your tutor")).toBe(rowOf(frame, "STEP-3") + 1);
+    expect(rowOf(frame, "type your answer")).toBe(rowOf(frame, "STEP-3") + 1);
   } finally {
     renderer.destroy();
   }
@@ -139,7 +142,7 @@ test("an overflowing transcript follows the newest block (sticky bottom)", async
   try {
     const shell = new Shell(renderer, new ScriptedClient(), {
       mode: "alternate-screen",
-      input: { clock: () => 0 },
+      input: { submit: () => {} },
     });
     for (let i = 0; i < 30; i++) {
       shell.mount(markdownPrefab, { text: `chat-line-${i}` }, "flow");
@@ -151,7 +154,7 @@ test("an overflowing transcript follows the newest block (sticky bottom)", async
     // scrolled off (the chat posture — new content is what the learner is reading).
     expect(frame).toContain("chat-line-29");
     expect(frame).not.toContain("chat-line-0\n");
-    expect(rowOf(frame, "message your tutor")).toBe(rowOf(frame, "chat-line-29") + 1);
+    expect(rowOf(frame, "type your answer")).toBe(rowOf(frame, "chat-line-29") + 1);
   } finally {
     renderer.destroy();
   }

@@ -5,9 +5,6 @@ export {
   connectAgent,
   disconnectAgent,
   emitMove,
-  emitText,
-  emitToolActivity,
-  emitTrace,
   nextDigest,
   runWakeLoop,
 } from "./client";
@@ -29,7 +26,6 @@ export {
   assertTutorConfigured,
   CODEX_PROVIDER,
   DEFAULT_CODEX_MODEL,
-  DEFAULT_CONTEXT_BUDGET,
   DEFAULT_JUDGE_MODEL,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER,
@@ -38,18 +34,6 @@ export {
   readJudgeConfig,
   readProviderConfig,
 } from "./config";
-export {
-  type AssembledMessage,
-  type AssembleResult,
-  assemble,
-  ContextBudgetError,
-  type ConversationEntry,
-  compact,
-  estimateTokens,
-  type FrozenContext,
-  renderDigest,
-  renderToolHistory,
-} from "./context";
 export {
   connectJudge,
   gradeOne,
@@ -61,37 +45,9 @@ export {
   runJudgeLoop,
 } from "./judge";
 export { buildJudgePrompt, type JudgePort, parseVerdict } from "./judge-port";
-export {
-  fetchProfileSnapshot,
-  loadScript,
-  readConfig,
-  runAgent,
-  type SnapshotReader,
-} from "./main";
-export {
-  accumulateTutorTurn,
-  assertContextFits,
-  buildFrozenContext,
-  buildTutoringToolDefs,
-  createPiAgent,
-  createPiSession,
-  type EmitMove,
-  ensureContextFits,
-  inTurnToolTail,
-  PiAgent,
-  type PiAgentDeps,
-  type PiConnEmitters,
-  type PiSessionDeps,
-  probeModel,
-  TraceThrottle,
-  type TraceTimer,
-  type TurnUsage,
-  toolActivityExtension,
-  toolHistoryOf,
-  traceForwardExtension,
-} from "./pi";
+export { loadScript, readConfig, runAgent } from "./main";
+export { type ModelCall, modelCallFor, probeModel, usageOf } from "./model";
 export type { AgentMove, AgentPort, DispatchCall, DispatchMove, EmitTurnMove } from "./port";
-export { PEDAGOGY_PROMPT } from "./prompt";
 export {
   type DigestPattern,
   type Script,
@@ -117,10 +73,9 @@ export {
   superviseJudge,
 } from "./supervisor";
 export {
-  callTool,
-  TUTORING_TOOLS,
-  type TutoringTool,
-  tutoringToolsFor,
-  WEB_SEARCH_PROVIDER,
-} from "./tools";
-export { SchemaConversionError, zodToTypebox } from "./typebox";
+  stateBlock,
+  TUTOR_SYSTEM_PROMPT,
+  TUTOR_TOOL,
+  TUTOR_TOOL_NAME,
+} from "./turn-prompt";
+export { ASK_SYSTEM_PROMPT, TutorAgent, type TutorDeps } from "./tutor";

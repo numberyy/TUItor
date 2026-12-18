@@ -117,10 +117,10 @@ function liveDeps(now: () => number = Date.now): FlowDeps {
 // Spawn the per-session agent and run the live renderer in THIS process until the learner quits
 // (design §4). Idempotent agent spawn (a no-op if one is already attached — resume calls it freely),
 // then the live session: a renderer + Shell + the live driver subscribed to the session's Canvas
-// pushes (live.ts reuses STEP A's startAgent route + STEP B's driver). `seed`, when given, emits an
-// initial learner_message that wakes the agent immediately (doc 6 §4) so a fresh `learn` opens with
-// the topic; resume omits it (warm restores the canvas via late-attach, cold's recap is the daemon's).
-// On teardown the renderer closes; the daemon keeps running and the agent stops on session close.
+// pushes (live.ts reuses STEP A's startAgent route + STEP B's driver). A `teach` sitting needs no
+// opening message: the agent takes the turn the Track is owed as soon as it starts. An `ask` sitting
+// sends the learner's question as its `opening`, through the composer's own path. On teardown the
+// renderer closes; the daemon keeps running and the agent stops on session close.
 // Screen mode for a live session. Default is alternate-screen: the whole tutoring UI (transcript,
 // mounted lesson widgets, input, status footer) lives in one managed buffer, which is the robust
 // mode for a widget-rich TUI — mounted scenes render in the viewport instead of being squeezed into
@@ -136,17 +136,13 @@ function screenModeFromEnv(
 async function runLiveSession(
   conn: Conn,
   session: string,
-  // `display` is the learner's literal words shown in the transcript; `agentSeed` is what the agent
-  // receives. They differ only when the two must differ (an ingested file: a clean label on screen, the
-  // material to the agent) — TUItor never echoes a rewritten teaching instruction as the learner's line.
-  seed: { display: string; agentSeed: string } | undefined,
+  opening: string | undefined,
   env: Record<string, string | undefined>,
   deps: LiveDeps = {},
-  // An optional honest one-liner shown in the opening frame before the seed echo — today the
-  // near-duplicate steering notice ("matches your existing track … resuming it"), so a steered learn
-  // never silently lands the learner somewhere they didn't ask for. A transient transcript line
-  // (Shell.showNotice), never Canvas state, so a re-attach does not replay it.
-  notice?: string,
+  // Honest one-liners shown in the opening frame — the near-duplicate steering notice ("matches your
+  // existing track … resuming it"), so a steered learn never silently lands the learner somewhere they
+  // didn't ask for. Transient transcript lines (Shell.showNotice), never Canvas state.
+  notices: string[] = [],
 ): Promise<void> {
   // Pre-flight before spawning the agent and opening the alt-screen (v0.5 first-run robustness): if
   // the tutor provider does not resolve, fail loud with the actionable setup message and exit — a
@@ -161,31 +157,19 @@ async function runLiveSession(
     callId: `${session}-agent`,
     caller: "renderer",
     method: "startAgent",
-    params: { adapter: "pi" },
+    params: { adapter: "model" },
     context: { nowMs: (deps.clock ?? Date.now)(), session },
   });
   const live = await startLiveSession(conn, session, deps);
-  if (notice !== undefined) live.shell.showNotice(notice, "info");
-  if (seed !== undefined) {
-    // Echo the learner's literal words into the transcript (not the agent instruction); it is emitted
-    // straight over the socket (not through the footer), so without this the very first turn is one-sided.
-    live.shell.echoLearnerMessage(seed.display);
-    await live.client.call({
-      method: "emitEvent",
-      params: {
-        event: { kind: "learner_message", atMs: (deps.clock ?? Date.now)(), text: seed.agentSeed },
-      },
-    });
-    // The first lesson takes a while to author — show a thinking line until the agent's first mount.
-    live.shell.setThinking(true);
-  }
+  for (const notice of notices) live.shell.showNotice(notice, "info");
+  if (opening !== undefined) await live.lesson.submit(opening);
   await live.done;
 }
 
 export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
-  opts: { trust?: boolean; ask?: AskTrust } = {},
+  opts: { trust?: boolean; ask?: AskTrust; mastery?: boolean } = {},
 ): Promise<void> {
   // Pre-flight BEFORE opening the daemon or writing anything: a never-configured learner gets the
   // actionable setup message and exits here, so a failed first run leaves no orphaned, never-started
@@ -201,13 +185,14 @@ export async function runLearn(
   const conn = await connectOrSpawn(env);
   const caller = socketCaller(conn, session);
   // Override sessionId so the Caller's session matches the one learn opens (one sitting, one id).
-  // Posture "teach" (G1): the full curriculum — stamped on the opening Digest so the agent plans.
+  // Posture "teach" (G1): the Socratic loop. `--mastery` aims for level 5 instead of 4.
   const opened = await learn(
     caller,
     plan.label,
     { ...deps, sessionId: () => session },
     undefined,
     "teach",
+    opts.mastery ? 5 : undefined,
   );
   if (plan.ingested && plan.path) {
     // The entry-trust decision (ADR-0027 slice 3). Default is RESTRICTED — but the learner can vouch
@@ -223,18 +208,14 @@ export async function runLearn(
       deps.clock,
     );
   }
-  // Seed the agent so a fresh lesson opens on the topic (or the inlined material) — the simpler
-  // honest path of design §4: an initial learner_message, immediate-wake. The material rides the
-  // conversation, not the frozen prefix, so the cache prefix is untouched. A steered learn (the
-  // topic near-matched an existing Track) says so in the opening frame — honest, never silent.
-  await runLiveSession(
-    conn,
-    session,
-    { display: plan.display, agentSeed: plan.agentSeed },
-    env,
-    { mode: screenModeFromEnv(env) },
-    opened.steered ? steeringNotice(opened.steered) : undefined,
-  );
+  // A steered learn (the topic near-matched an existing Track) says so in the opening frame — honest,
+  // never silent. The Socratic loop does not give the model a file's text yet: say so too.
+  await runLiveSession(conn, session, undefined, env, { mode: screenModeFromEnv(env) }, [
+    ...(opened.steered ? [steeringNotice(opened.steered)] : []),
+    ...(plan.ingested
+      ? [`This version teaches "${plan.label}" without reading ${plan.filename ?? "the file"}.`]
+      : []),
+  ]);
   disconnect(conn);
 }
 
@@ -245,13 +226,11 @@ function steeringNotice(steered: { track: string; topic: string }): string {
   return `close match: resuming your existing track "${titleTrack(steered.topic)}" instead of starting a new one`;
 }
 
-// `tuitor ask "<question>"`: the QUICK posture (G1). The session opens with posture "answer" stamped on
-// the opening Digest, so the agent gives a concise answer (+ at most one inline visual) and offers
-// "[t] teach me this properly" — it does NOT spin up a syllabus/curriculum. Reuses the whole learn+live
-// machinery (same Track/Session/seed/live spine), differing only in the posture and the seed: no
-// PLAN_FIRST solicitation (that asks for a curriculum), and never file-ingestion (a question is not a
-// source to teach FROM). Posture is the opening turn's, never a cap — if the learner takes the teach
-// offer the agent runs the full curriculum from there.
+// `tuitor ask "<question>"`: the QUICK posture (G1). The session opens with posture "answer", so the
+// agent answers in a plain chat and records nothing — no plan, no levels. Reuses the whole learn+live
+// machinery (same Track/Session/live screen), differing only in the posture and the opening question,
+// which goes through the composer's own path. Never file-ingestion (a question is not a source to
+// teach FROM).
 export async function runAsk(
   question: string,
   env: Record<string, string | undefined> = process.env,
@@ -261,8 +240,8 @@ export async function runAsk(
   const session = deps.sessionId();
   const conn = await connectOrSpawn(env);
   const caller = socketCaller(conn, session);
-  // The Track opens on the question itself (slugged like any topic), with posture "answer" threaded to
-  // the daemon so the OPENING Digest carries it. Same session id the Caller uses (one sitting, one id).
+  // The Track opens on the question itself (slugged like any topic), with posture "answer" stored on the
+  // Session. Same session id the Caller uses (one sitting, one id).
   const opened = await learn(
     caller,
     question,
@@ -270,16 +249,15 @@ export async function runAsk(
     undefined,
     "answer",
   );
-  // A bare question seed — concise-answer posture, NO PLAN_FIRST (that solicits a curriculum). The
-  // posture on the Digest is the load-bearing signal; this seed just states the question. A steered
-  // ask (the question near-matched an existing Track) says so in the opening frame, same as learn.
+  // A steered ask (the question near-matched an existing Track) says so in the opening frame, same as
+  // learn.
   await runLiveSession(
     conn,
     session,
-    { display: question, agentSeed: question },
+    question,
     env,
     { mode: screenModeFromEnv(env) },
-    opened.steered ? steeringNotice(opened.steered) : undefined,
+    opened.steered ? [steeringNotice(opened.steered)] : [],
   );
   // The "no syllabus" promise, kept structurally: a quick ask that stayed a quick answer leaves NO
   // Track residue (settleAsk deletes the freshly-minted, memory-empty Track; an escalated or steered
@@ -304,39 +282,14 @@ async function resumeTrackLive(
   const caller = socketCaller(conn, newSession);
   const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
   process.stdout.write(`${describeResume(plan)}\n`);
-  // Warm vs cold differ in how the session opens:
-  //   warm — the canvas comes back via the late-attach snapshot; seed nothing, the sitting is restored.
-  //   cold — emit an OPENING WAKE: a learner_message that wakes the agent so it reads the fresh
-  //          struggle/decay snapshot (the frozen-prefix episodic recall, ADR-0018) and revisits recent
-  //          work rather than opening cold. Without the wake the agent never runs on resume.
-  // The agent's opening turn IS the warm-up (it revisits recentStruggles/decayForecast from its frozen
-  // prefix). We do NOT arm a daemon-side recap queue here (the old startRecap): the agent has no recap
-  // tool to drive it and nothing called reviewNext, so the armed queue never mounted — yet startRecap's
-  // restriction.consumed restricted the cold session for recap items the learner never saw (ADR-0027).
-  // Arming a queue that restricts but is never displayed is the dead-end the audit named; the offline-review session
-  // (`tuitor review`) is the real recap-quiz surface, driven end-to-end. The seed wording still reflects
-  // whether there is recent work to revisit (plan.recapItems, computed daemon-side as the warm-up hint).
-  let seed: string | undefined;
-  if (plan.mode === "cold") {
-    seed =
-      plan.recapItems.length > 0
-        ? "I'm back — let's warm up by revisiting what I was working on, then pick up where I left off."
-        : "I'm back — let's pick up where I left off.";
-  }
-  await runLiveSession(
-    conn,
-    plan.session,
-    seed === undefined ? undefined : { display: seed, agentSeed: seed },
-    env,
-    { mode: screenModeFromEnv(env) },
-  );
+  // Warm or cold, the lesson comes back from the record: the screen pulls the Track's state, and the
+  // agent takes the turn the Track is owed, if any. Nothing is seeded.
+  await runLiveSession(conn, plan.session, undefined, env, { mode: screenModeFromEnv(env) });
 }
 
-// Re-enter a Track FOCUSED on one Concept (the open learner-model screen's enter-action, D-9): same
-// warm/cold resume as resumeTrackLive, but seeded with a "Let us focus on: <concept>" learner_message
-// so the tutor opens on that Concept (its decay/mastery already live in the frozen snapshot it reads).
-// The seed rides the conversation, not the cached prefix, so the cache stays warm. Mirrors
-// resumeTrackLive exactly apart from the seed.
+// Re-enter a Track from the open learner-model screen's enter-action (D-9): the same warm/cold resume
+// as resumeTrackLive. The Socratic loop has no way to steer to one Concept yet, so the picked Concept
+// only decides the restriction below and the opening notice.
 async function resumeConceptLive(
   conn: Conn,
   env: Record<string, string | undefined>,
@@ -348,11 +301,10 @@ async function resumeConceptLive(
   const newSession = deps.sessionId();
   const caller = socketCaller(conn, newSession);
   const plan = await resume(caller, track, { ...deps, sessionId: () => newSession });
-  // ADR-0027: seeding the chosen Concept's LABEL into this session loads text-bearing learner memory.
+  // ADR-0027: showing the chosen Concept's LABEL in this session loads text-bearing learner memory.
   // If the Concept is untrusted-origin (e.g. minted from an ingested PDF), RESTRICT this session so it
   // runs no unreviewed T3 code — the same memory-out propagation an untrusted Item load triggers.
-  // Resolve the Concept's provenance by id (the screen passes the id for exactly this), then restrict
-  // before the seed.
+  // Resolve the Concept's provenance by id (the screen passes the id for exactly this).
   const prov = await caller.send("conceptProvenance", { concept: conceptId }, deps.clock());
   if (
     prov.result.outcome === "ok" &&
@@ -368,10 +320,9 @@ async function resumeConceptLive(
     );
   }
   process.stdout.write(`${describeResume(plan)}\n`);
-  const focus = `Let us focus on: ${conceptLabel}`;
-  await runLiveSession(conn, plan.session, { display: focus, agentSeed: focus }, env, {
-    mode: screenModeFromEnv(env),
-  });
+  await runLiveSession(conn, plan.session, undefined, env, { mode: screenModeFromEnv(env) }, [
+    `The tutor cannot focus on "${conceptLabel}" yet: it goes on with the lesson's plan.`,
+  ]);
 }
 
 // Bare `tuitor`: the home dashboard (v0.4; ADR-0022). Paint the learner's Subjects → Tracks (mastery
@@ -910,8 +861,8 @@ const HELP = `tuitor — agent-driven terminal learning (pre-release — \`tuito
 
 usage:
   tuitor                   home: your Subjects → Tracks (mastery + due); pick one to continue
-  tuitor ask "<question>"  a quick answer (one concise move + an offer to teach it properly), no syllabus
-  tuitor learn "<topic>"   create or reopen a Track and begin a lesson
+  tuitor ask "<question>"  a quick answer in plain text; ask follow-ups; records nothing
+  tuitor learn "<topic>" [--mastery]  create or reopen a Track and begin a lesson (--mastery: aim for level 5)
   tuitor learn <file> [--trust]  teach from a local file; restricted by default, --trust to vouch for it
   tuitor trust --list      list the outside sources you've chosen to always trust
   tuitor trust --forget <path>  forget an always-trusted source
@@ -998,12 +949,13 @@ if (import.meta.main) {
     // mistaken for a Track named "--trust".
     const rest = process.argv.slice(3);
     const trust = rest.includes("--trust");
+    const mastery = rest.includes("--mastery");
     const topic = rest.find((a) => !a.startsWith("--"));
     if (!topic) {
-      process.stderr.write('usage: tuitor learn "<topic>" [--trust]\n');
+      process.stderr.write('usage: tuitor learn "<topic>" [--mastery] [--trust]\n');
       process.exit(2);
     }
-    await runLearn(topic, process.env, { trust });
+    await runLearn(topic, process.env, { trust, mastery });
   } else if (cmd === "ask") {
     // `tuitor ask "<question>"`: the quick-answer posture (G1). The question is the remaining args
     // joined, so an unquoted multi-word question still works (a bare `tuitor ask` with no question is a

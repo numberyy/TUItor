@@ -303,6 +303,7 @@ export const StatusBarProps = z.object({
   mastery: z.array(z.object({ concept: z.string(), mastery: z.number().optional() })),
   reviewDebt: z.number(),
   usage: z.object({ totalTokens: z.number(), costUsd: z.number().optional() }).optional(),
+  keys: z.string().optional(),
 });
 export const ExitTicketProps = z.object({
   session: z.string(),

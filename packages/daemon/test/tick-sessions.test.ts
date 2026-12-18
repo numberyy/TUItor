@@ -3,11 +3,10 @@ import type { Digest, Event } from "@tuitor/schemas";
 import { PROTOCOL_VERSION } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
 
-// The daemon wake timer (P1-1): tickSessions drives each open session's EventDigest idle/burst-flush
-// path on the injected wall clock, so an idle learner past the threshold wakes the agent and a buffered
-// mechanical burst surfaces WITHOUT a later inbound event — the gap the audit named (tick() had no
-// runtime caller, so idle wakes / buffered bursts / pauseProfile never fired). The time is passed in,
-// never read ambiently here, so a test drives it deterministically with zero sleeps (ADR-0010).
+// The daemon wake timer (P1-1): tickSessions drives each open session's EventDigest burst-flush path
+// on the injected wall clock, so a buffered mechanical burst surfaces WITHOUT a later inbound event —
+// the gap the audit named (tick() had no runtime caller). The time is passed in, never read ambiently
+// here, so a test drives it deterministically with zero sleeps (ADR-0010).
 
 function emit(d: Dispatch, session: string, event: Event, nowMs = event.atMs) {
   return d.handle({
@@ -20,33 +19,9 @@ function emit(d: Dispatch, session: string, event: Event, nowMs = event.atMs) {
   });
 }
 
-const IDLE = 90_000; // WAKE_POLICY.idleThresholdMs
 const W = 5_000; // WAKE_POLICY.coalesceWindowMs
 
-describe("Dispatch tickSessions — timer-driven idle wakes and burst flushes", () => {
-  test("a session idle past the threshold wakes the agent on a tick", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    const got: Digest[] = [];
-    d.subscribe("s", (dg) => got.push(dg));
-    // One event opens the session's idle clock at t=1000.
-    emit(d, "s", { kind: "learner_message", atMs: 1000, text: "hi" });
-    got.length = 0; // drop the immediate learner wake; we care about the idle tick
-
-    // A tick one millisecond before the threshold does NOT wake.
-    d.tickSessions(1000 + IDLE - 1);
-    expect(got).toHaveLength(0);
-
-    // A tick at the threshold wakes with an idle Digest.
-    d.tickSessions(1000 + IDLE);
-    expect(got).toHaveLength(1);
-    expect(got[0]?.reason).toBe("idle");
-    expect(got[0]?.idleMs).toBe(IDLE);
-
-    // One idle wake per quiet stretch: a further tick (no new events) does not re-wake at once.
-    d.tickSessions(1000 + IDLE + 1);
-    expect(got).toHaveLength(1);
-  });
-
+describe("Dispatch tickSessions — timer-driven burst flushes", () => {
   test("a frantic-retry burst surfaces as recentBurst on a tick, with NO later inbound event", () => {
     const d = new Dispatch(openDb(":memory:"));
     const got: Digest[] = [];
@@ -77,33 +52,15 @@ describe("Dispatch tickSessions — timer-driven idle wakes and burst flushes", 
 
   test("a tick with no subscriber queues the wake; it flushes on subscribe", () => {
     const d = new Dispatch(openDb(":memory:"));
-    // Open the idle clock with an event, no subscriber attached.
-    emit(d, "s", { kind: "learner_message", atMs: 1000, text: "hi" });
-    d.tickSessions(1000 + IDLE); // produces an idle wake while nobody is listening
+    emit(d, "s", { kind: "quiz_answered", atMs: 1000, item: "i1", correct: false });
+    d.tickSessions(1000 + W);
     const got: Digest[] = [];
     d.subscribe("s", (dg) => got.push(dg));
-    // The queued idle wake is delivered on attach (the learner-message wake also queued ahead of it).
-    expect(got.some((g) => g.reason === "idle")).toBe(true);
+    expect(got.map((g) => g.reason)).toEqual(["mechanical_burst"]);
   });
 
-  test("queued idle wakes coalesce: an abandoned session delivers ONE idle wake on warm resume, not a storm", () => {
-    // An abandoned-but-open session (agent reaped, NO closeSession — warm-resume design) ticks an idle
-    // Digest every idleThreshold forever with no subscriber. Unbounded queuing would, on warm resume,
-    // flush hundreds and run one model call PER Digest (a token-spend storm). Idle wakes coalesce so at
-    // most ONE is held; the warm-resume agent gets a single "you were idle" wake.
-    const d = new Dispatch(openDb(":memory:"));
-    emit(d, "s", { kind: "learner_message", atMs: 1000, text: "hi" });
-    // Many idle ticks with nobody listening (the session sat abandoned for a long time).
-    for (let i = 1; i <= 20; i++) d.tickSessions(1000 + IDLE * i);
-    const got: Digest[] = [];
-    d.subscribe("s", (dg) => got.push(dg));
-    // The learner-message wake queued ahead, then exactly ONE idle wake — not twenty.
-    expect(got.filter((g) => g.reason === "idle")).toHaveLength(1);
-  });
-
-  test("coalescing keeps mechanical bursts in full — only idle wakes collapse", () => {
-    // Mechanical bursts are real pedagogy state (frantic resubmits), not a runaway clock — they must
-    // NOT be coalesced away. Two separate burst windows with no subscriber both survive in the queue.
+  test("queued mechanical bursts are kept in full", () => {
+    // Two separate burst windows with no subscriber both survive in the queue.
     const d = new Dispatch(openDb(":memory:"));
     emit(d, "s", { kind: "quiz_answered", atMs: 1000, item: "i1", correct: false });
     d.tickSessions(1000 + W); // flush burst 1 (queued)
@@ -132,11 +89,10 @@ describe("Dispatch tickSessions — timer-driven idle wakes and burst flushes", 
     call("openSession", { id: "s", track: "trk" });
     const got: Digest[] = [];
     d.subscribe("s", (dg) => got.push(dg));
-    emit(d, "s", { kind: "learner_message", atMs: 2000, text: "hi" });
-    got.length = 0;
+    emit(d, "s", { kind: "quiz_answered", atMs: 2000, item: "i1", correct: false });
     call("closeSession", { session: "s" });
     // After close the digester is gone, so a tick produces nothing for it.
-    d.tickSessions(2000 + IDLE);
+    d.tickSessions(2000 + W);
     expect(got).toHaveLength(0);
   });
 });

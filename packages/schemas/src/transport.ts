@@ -4,6 +4,7 @@ import { Placement } from "./common";
 import { Digest } from "./digest";
 import { PROTOCOL_VERSION, Refusal } from "./dispatch";
 import { ScenePatch } from "./scene";
+import { LevelChange, TrackState } from "./turn";
 
 // The socket transport (ADR-0003): tuitord owns all state; the renderer, the agent loop,
 // and the CLI are clients over a Unix socket, every call riding the Dispatch envelope. This
@@ -110,6 +111,10 @@ export const CanvasOp = z.discriminatedUnion("type", [
     step: z.number().int().min(-1).optional(),
   }),
   z.object({ type: z.literal("patch"), handle: z.string(), patch: ScenePatch }),
+  // The Socratic loop's state after a tutor turn (or on attach, so a resumed screen repaints): the
+  // renderer prints the newest exchange and `changes`, and redraws the skill map. Delivery of the
+  // journaled tutorTurn (or a read on attach), never a source of truth.
+  z.object({ type: z.literal("track"), state: TrackState, changes: z.array(LevelChange) }),
   z.object({ type: z.literal("unmount"), handle: z.string() }),
   z.object({ type: z.literal("step"), handle: z.string(), step: z.number().int().min(-1) }),
   // A TRANSIENT in-frame notice — daemon-instance chrome, not Canvas state (carries no `handle`, is
@@ -128,37 +133,10 @@ export const CanvasOp = z.discriminatedUnion("type", [
     // persistent notice is the always-visible badge instead. Absent/false → the one-shot transcript line.
     persistent: z.boolean().optional(),
   }),
-  // A TRANSIENT reasoning trace — the model's live thinking, folded under the same "thinking…" line as
-  // dim, bounded chrome (THINKING-TRACES). Like `notice` it carries no `handle`, is never stored in the
-  // mounts, and is never replayed into a late-attach snapshot: the agent process forwards the model's
-  // throttled thinking text and the daemon pushes it STRAIGHT to the live canvas sink (never via
-  // canvasOpFor, never journaled). Reasoning traces are non-deterministic model output — rendered, never
-  // stored or egressed beyond the LLM call that produced them (local-first). Cleared on the next mount /
-  // setThinking(false), so it shares the thinking line's lifecycle and never leaks.
-  z.object({ type: z.literal("trace"), text: z.string() }),
-  // Three TRANSIENT progress-chrome ops (progress-UX design §4). Each rides the SAME not-journaled
-  // bypass as `notice`/`trace`: carries no `handle`, is never stored in the mounts, never goes through
-  // canvasOpFor, never replayed into a late-attach snapshot — a re-attaching renderer never re-sees a
-  // past progress tree. The agent process forwards typed pings; the harness composes the tree (the agent
-  // never enters the render loop). They share the thinking line's lifecycle: cleared on the next mount /
-  // setThinking(false). Appended additively after `trace`; an unknown `type` still fails parse.
-  //
-  // One tool row, keyed by `id` so the row mutates in place start→end (never stacks a second row). `phase`
-  // start adds/locates the row; `phase` end stamps the result. Name the tool/phase, never raw args:
-  // `summary` is a short one-line gloss, `ok`/`ms` the end result + duration. Phase verbs are derived
-  // renderer-side from `name`, not carried on the wire.
-  z.object({
-    type: z.literal("tool"),
-    phase: z.enum(["start", "end"]),
-    id: z.string(),
-    name: z.string(),
-    summary: z.string().optional(),
-    ok: z.boolean().optional(),
-    ms: z.number().optional(),
-  }),
-  // Streaming tutor prose tail — the model's final answer streaming token-by-token as the one full-contrast
-  // region (accumulated + throttled, a trailing window like `trace`). Destroyed/replaced by the journaled
-  // markdown card on the turn's mount, so the two never coexist on screen.
+  // A TRANSIENT message from the tutor that is not a turn: the answer in an `ask` session, or why a
+  // turn failed. Like `notice` it carries no `handle`, is never stored in the mounts, never goes through
+  // canvasOpFor and is never replayed on attach: the agent forwards it (agentText) and the daemon pushes
+  // it straight to the live canvas sink. The renderer prints it as a persistent `tutor ›` line.
   z.object({ type: z.literal("text"), text: z.string() }),
   // LIVE in-flight usage for the header cell only — a transient MIRROR, NOT the journaled `reportUsage`
   // (which stays the durable source of truth feeding the footer status bar). Restamped per usage op so the

@@ -147,7 +147,14 @@ describe("registrar.exportState — durable rows for the JSONL backup", () => {
   test("an empty (missing) Track exports empty arrays — never a crash", () => {
     const h = harness();
     const out = h.reg.exportState("track:ghost");
-    expect(out).toEqual({ subjects: [], tracks: [], concepts: [], items: [], grades: [] });
+    expect(out).toEqual({
+      subjects: [],
+      tracks: [],
+      concepts: [],
+      items: [],
+      grades: [],
+      exchanges: [],
+    });
   });
 
   test("ALL items (even un-scheduled) are exported and counted — durable backup, honest forget count", () => {

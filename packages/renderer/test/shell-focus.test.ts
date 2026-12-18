@@ -20,7 +20,7 @@ async function focusShell(withInput = false) {
   disposers.push(() => setup.renderer.destroy());
   const shell = new Shell(setup.renderer, new ScriptedClient(), {
     mode: "alternate-screen",
-    ...(withInput ? { input: { clock: () => 0 } } : {}),
+    ...(withInput ? { input: { submit: () => {} } } : {}),
   });
   disposers.push(() => shell.destroy());
   return { setup, shell };
@@ -51,7 +51,7 @@ describe("Shell.mountFocus — bounded stage (input always visible)", () => {
     const frame = setup.captureCharFrame();
     // Both the activity and the always-visible input placeholder are on screen — the Phase 3a fix.
     expect(frame).toContain("STAGE-ACTIVITY");
-    expect(frame).toContain("message your tutor");
+    expect(frame).toContain("type your answer");
   });
 
   test("unmounting the stage activity clears it, leaving the transcript", async () => {

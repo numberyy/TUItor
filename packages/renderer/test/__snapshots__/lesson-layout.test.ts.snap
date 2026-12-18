@@ -1,10 +1,10 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`the lesson column is one connected block at the bottom (golden frame) 1`] = `
-"┌─plan────────────────────────────────────────────────────────────────────────┐ 
-│   ▣ Anchor idea                                                             │ 
-│ ◉ ▶ Worked example                                                          │ 
-│   ☐ Retrieval                                                               │ 
+"┌─map─────────────────────────────────────────────────────────────────────────┐ 
+│Anchor idea                                                                  │ 
+│Worked example                                                               │ 
+│Retrieval                                                                    │ 
 └─────────────────────────────────────────────────────────────────────────────┘ 
                                                                                 
                                                                                 
@@ -23,7 +23,7 @@ NARRATION: watch the worked example below.
 ACTIVE-CARD-TOP                                                                 
 card middle row                                                                 
 ACTIVE-CARD-BOTTOM                                                              
-message your tutor…                                                             
+type your answer…                                                               
                                                                                 
 "
 `;

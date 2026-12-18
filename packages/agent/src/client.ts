@@ -195,54 +195,9 @@ export async function emitMove(
   return DispatchResponseSchema.parse(await reply);
 }
 
-// Forward one reasoning-trace update to the daemon (THINKING-TRACES): a lightweight `agentTrace`
-// Dispatch over the SAME connection — the agent caller, naming this session. It is NOT a tutoring move:
-// it never journals, never moves protocol state, and is not routed through the move path; the daemon
-// pushes the text straight to the live canvas sink and answers `{traced:true}`. Fire-and-forget by
-// construction (the throttle calls it synchronously from a timer), so it returns the in-flight promise
-// for the caller to ignore, but it still registers a response waiter via emitMove — the daemon answers
-// every frame, and skipping the waiter would mis-pair a real move's response. A send on a lost
-// connection rejects (handled by the caller's void), never a silent hang. The clock rides the context
-// for envelope shape only; a trace is never journaled, so its timestamp is inert.
-export function emitTrace(conn: AgentConn, text: string, nowMs: number): Promise<DispatchResponse> {
-  return emitMove(conn, { method: "agentTrace", params: { text } }, nowMs);
-}
-
-// Forward one tool-activity row to the daemon (progress-UX §4/§6): an `agentTool` Dispatch over the SAME
-// connection, the agent caller, naming this session. Same transient side channel as emitTrace — never a
-// tutoring move, never journaled, never protocol state: the daemon pushes a `tool` CanvasOp straight to the
-// live canvas sink (the row mutates in place by `id`, phase start→end) and answers `{traced:true}`. The
-// params are the CanvasOp payload minus its `type` tag (the daemon stamps it). Fire-and-forget by
-// construction (called from a pi hook), but it still registers a response waiter via emitMove — the daemon
-// answers every frame and skipping the waiter would mis-pair a real move's response. A send on a lost
-// connection rejects (the caller's void), never a silent hang. The timestamp is inert (not journaled).
-export function emitToolActivity(
-  conn: AgentConn,
-  op: {
-    phase: "start" | "end";
-    id: string;
-    name: string;
-    summary?: string;
-    ok?: boolean;
-    ms?: number;
-  },
-  nowMs: number,
-): Promise<DispatchResponse> {
-  return emitMove(conn, { method: "agentTool", params: { ...op } }, nowMs);
-}
-
-// Forward one streaming tutor-prose tail update to the daemon (progress-UX §4/§6): an `agentText` Dispatch,
-// same transient bypass as emitToolActivity/emitTrace — the daemon pushes a `text` CanvasOp straight to the
-// sink (the full-contrast streaming tail), never journaled. The journaled prose record stays the post-turn
-// markdown mount, which destroys/replaces this tail; the two never coexist.
-export function emitText(conn: AgentConn, text: string, nowMs: number): Promise<DispatchResponse> {
-  return emitMove(conn, { method: "agentText", params: { text } }, nowMs);
-}
-
 // Emit one move during a turn: a `dispatch` move goes over the socket, awaiting its response,
-// returned so the port can feed it back to the model. This is the single emit both adapters share
-// — the pi port hands the model's tool calls to it, the scripted port hands its fixture moves to
-// it — bound to the connection by `bindEmit` so a port never names wire framing or the session.
+// returned so the port can act on it. This is the single emit both adapters share, bound to the
+// connection by `bindEmit` so a port never names wire framing or the session.
 function emitTurnMove(conn: AgentConn, move: AgentMove, nowMs: number): Promise<DispatchResponse> {
   return emitMove(conn, move.call, nowMs);
 }
@@ -268,13 +223,11 @@ export async function applyMoves(
   return responses;
 }
 
-// The one shared wake loop (ADR-0002, ADR-0017): receive Digests, drive the configured port's
-// turn, until `stop` is signalled (the agent process idles between wakes — tuitord supervises
-// its lifetime). It owns the per-wake clock: `clock()` advances ONCE per wake and every move the
-// turn emits shares that wake's timestamp (the port passes it to each emit), so a recorded
-// session replays byte-stably and the scripted/pi adapters keep one journaled cadence. The turn
-// is awaited before parking on the next Digest, so a wake never interleaves with the next. This
-// is the path PRODUCTION runs for the pi port too — there is no parallel pi loop.
+// The one shared wake loop (ADR-0002, ADR-0017): run the port's `start` once, then receive Digests
+// and drive the port's turn, until `stop` is signalled (the agent process idles between wakes —
+// tuitord supervises its lifetime). `clock()` advances ONCE per wake (the scripted adapter stamps
+// every move of the wake with it, so a recorded session replays byte-stably). The turn is awaited
+// before parking on the next Digest, so a wake never interleaves with the next.
 export async function runWakeLoop(
   conn: AgentConn,
   port: AgentPort,
@@ -282,6 +235,7 @@ export async function runWakeLoop(
   stop: { stopped: boolean },
 ): Promise<void> {
   const emit = bindEmit(conn);
+  await port.start?.(emit, clock());
   while (!stop.stopped) {
     let digest: Digest;
     try {

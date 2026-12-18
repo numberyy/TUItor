@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { BoxRenderable, type CliRenderer, TextRenderable } from "@opentui/core";
 import { ManualClock } from "@opentui/core/testing";
 import { type JournalEntry, playback } from "@tuitor/daemon";
 import { PASTE_HEURISTIC_CHARS } from "@tuitor/schemas";
@@ -93,85 +94,44 @@ test("an unknown placement fails the schema parse before it renders", async () =
   }
 });
 
-// --- Phase 3c: the pinned plan SPINE (the you-are-here rail on TOP) -------------------------
+// --- the pinned PANEL on top (the skill map's place) -----------------------------------------
 
-const SYLLABUS_ENTRIES = [
-  { concept: "c-a", label: "Anchor idea", position: 0, status: "done", ratified: true },
-  { concept: "c-b", label: "Worked example", position: 1, status: "in_progress", ratified: true },
-  {
-    concept: "c-c",
-    label: "Independent retrieval",
-    position: 2,
-    status: "untouched",
-    ratified: true,
-  },
-] as const;
+function panelBox(renderer: CliRenderer, rows: string[]): BoxRenderable {
+  const box = new BoxRenderable(renderer, { border: true, title: "map", flexDirection: "column" });
+  for (const row of rows) box.add(new TextRenderable(renderer, { content: row }));
+  return box;
+}
 
-test("setSpine renders the ratified plan with the you-are-here marker on top", async () => {
+test("setPanel shows its content on top, above the transcript", async () => {
   const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 20);
   try {
     const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
     shell.mount(markdownPrefab, { text: "lesson body" }, "flow");
-    shell.setSpine([...SYLLABUS_ENTRIES], "c-b");
+    shell.setPanel(panelBox(renderer, ["ROW-ONE", "ROW-TWO"]), 4);
     await renderOnce();
     const frame = captureCharFrame();
-    // The plan checklist (the Syllabus as progress) and the moving marker are both shown.
-    expect(frame).toContain("plan");
-    expect(frame).toContain("Anchor idea");
-    expect(frame).toContain("Worked example");
-    expect(frame).toContain("Independent retrieval");
-    // The transcript body still renders below the spine — the spine does not displace it.
-    expect(frame).toContain("lesson body");
+    expect(frame.indexOf("ROW-ONE")).toBeLessThan(frame.indexOf("lesson body"));
+    expect(frame).toContain("ROW-TWO");
   } finally {
     renderer.destroy();
   }
 });
 
-test("setSpine with no ratified entries leaves the spine empty (unchanged layout)", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 16);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    shell.mount(markdownPrefab, { text: "lesson body" }, "flow");
-    // Only an UNRATIFIED entry — the spine has nothing committed to show yet.
-    shell.setSpine(
-      [{ concept: "c-x", label: "Proposed", position: 0, status: "untouched", ratified: false }],
-      null,
-    );
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(frame).not.toContain("Proposed");
-    expect(frame).toContain("lesson body");
-  } finally {
-    renderer.destroy();
-  }
-});
-
-test("a later setSpine re-stamps the spine in place (the marker moves, no duplicate plan)", async () => {
+test("a later setPanel replaces the content in place; setPanel(undefined) collapses it", async () => {
   const { renderer, renderOnce, captureCharFrame } = await setupRenderer(70, 20);
   try {
     const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    shell.setSpine([...SYLLABUS_ENTRIES], "c-a");
+    shell.setPanel(panelBox(renderer, ["OLD-ROW"]), 3);
     await renderOnce();
-    shell.setSpine(
-      [
-        { concept: "c-a", label: "Anchor idea", position: 0, status: "done", ratified: true },
-        { concept: "c-b", label: "Worked example", position: 1, status: "done", ratified: true },
-        {
-          concept: "c-c",
-          label: "Independent retrieval",
-          position: 2,
-          status: "in_progress",
-          ratified: true,
-        },
-      ],
-      "c-c",
-    );
+    shell.setPanel(panelBox(renderer, ["NEW-ROW"]), 3);
     await renderOnce();
-    const frame = captureCharFrame();
-    // The you-are-here marker (◉) appears exactly ONCE — the spine was re-stamped in place, not stacked
-    // into two maps — and the final-state rows are present.
-    expect(frame.match(/◉/g)?.length).toBe(1);
-    expect(frame).toContain("Independent retrieval");
+    let frame = captureCharFrame();
+    expect(frame).not.toContain("OLD-ROW");
+    expect(frame.match(/NEW-ROW/g)?.length).toBe(1);
+    shell.setPanel(undefined);
+    await renderOnce();
+    frame = captureCharFrame();
+    expect(frame).not.toContain("NEW-ROW");
   } finally {
     renderer.destroy();
   }
@@ -184,7 +144,7 @@ test("a tall focus activity is bounded to the stage — it does not fill the who
   try {
     const shell = new Shell(renderer, new ScriptedClient(), {
       mode: "alternate-screen",
-      input: { clock: () => 0 },
+      input: { submit: () => {} },
     });
     // A very tall activity (60 paragraphs) mounted on the stage.
     const tall = Array.from({ length: 60 }, (_, i) => `line-${i}`).join("\n\n");
@@ -196,7 +156,7 @@ test("a tall focus activity is bounded to the stage — it does not fill the who
     // …but the far end is scrolled off (a full-height takeover would have shown far more) AND the
     // always-visible input survives below the bounded stage — the Phase 3a/3b guarantee.
     expect(frame).not.toContain("line-59");
-    expect(frame).toContain("message your tutor");
+    expect(frame).toContain("type your answer");
   } finally {
     renderer.destroy();
   }
@@ -259,25 +219,25 @@ test("setNextPartHint shows '[n] next part' beside the input, and clears it agai
   try {
     const shell = new Shell(renderer, new ScriptedClient(), {
       mode: "alternate-screen",
-      input: { clock: () => 0 },
+      input: { submit: () => {} },
     });
     await renderOnce();
     // Before completion: the input is there, the next-part hint is NOT.
     let frame = captureCharFrame();
-    expect(frame).toContain("message your tutor");
+    expect(frame).toContain("type your answer");
     expect(frame).not.toContain("[n] next part");
     // The active activity completes → the hint appears beside the input.
     shell.setNextPartHint(true);
     await renderOnce();
     frame = captureCharFrame();
     expect(frame).toContain("[n] next part");
-    expect(frame).toContain("message your tutor"); // the input bar is still there
+    expect(frame).toContain("type your answer"); // the input bar is still there
     // A new activity / a learner message clears it.
     shell.setNextPartHint(false);
     await renderOnce();
     frame = captureCharFrame();
     expect(frame).not.toContain("[n] next part");
-    expect(frame).toContain("message your tutor");
+    expect(frame).toContain("type your answer");
   } finally {
     renderer.destroy();
   }
@@ -298,14 +258,12 @@ test("setNextPartHint is a no-op on a Shell with no input (no message bar to ann
 });
 
 // A learner message (the conversational path) drops the hint — the just-finished activity's affordance must
-// not linger onto the new turn. The footer Enter starts the thinking ticker, so a fake ticker is injected
-// (no real interval to leak past this test) and the shell is destroyed before the renderer.
+// not linger onto the new turn.
 test("submitting a learner message clears the next-part hint", async () => {
   const setup = await setupRenderer(70, 14);
-  const client = new ScriptedClient([{ method: "emitEvent", reply: { ok: { ingested: true } } }]);
-  const shell = new Shell(setup.renderer, client, {
+  const shell = new Shell(setup.renderer, new ScriptedClient(), {
     mode: "alternate-screen",
-    input: { clock: () => 0 },
+    input: { submit: () => {} },
     ticker: fakeTicker().ticker,
   });
   try {
@@ -435,72 +393,6 @@ test("showNotice clears the thinking line and shows an error system line", async
     const frame = captureCharFrame();
     expect(frame).not.toContain("thinking"); // the eternal-thinking line is gone…
     expect(frame).toContain("tutor stopped unexpectedly"); // …replaced by the actionable notice
-  } finally {
-    renderer.destroy();
-  }
-});
-
-// --- THINKING-TRACES: the dim, bounded reasoning trace under the thinking line --------------
-
-// showThinkingTrace renders the model's live reasoning DIM (theme.muted) UNDER the "thinking…" line, and
-// only while the thinking line is up. It shares the thinking lifecycle: setThinking(false) clears both the
-// line AND the trace, so the dim block never outlives the wait.
-test("showThinkingTrace renders the reasoning under the thinking line and is cleared with it", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 14);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), {
-      mode: "alternate-screen",
-      ticker: fakeTicker().ticker, // no real interval to leak past this test (see showNotice above)
-    });
-    shell.setThinking(true);
-    shell.showThinkingTrace("weighing the borrow checker example");
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(frame).toContain("thinking"); // the thinking line is up…
-    expect(frame).toContain("borrow checker"); // …with the reasoning folded beneath it
-    shell.setThinking(false); // the wait ends (the agent's mount lands)
-    await renderOnce();
-    const after = captureCharFrame();
-    expect(after).not.toContain("thinking"); // the line is gone…
-    expect(after).not.toContain("borrow checker"); // …and the dim reasoning beneath it is cleared too
-  } finally {
-    renderer.destroy();
-  }
-});
-
-// A trace with no thinking line up is dropped — never a leaked orphan dim line in the transcript.
-test("showThinkingTrace with no thinking line up renders nothing (no leaked orphan line)", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 14);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), { mode: "alternate-screen" });
-    shell.showThinkingTrace("reasoning with no wait showing"); // the thinking line is not up
-    await renderOnce();
-    expect(captureCharFrame()).not.toContain("reasoning with no wait");
-  } finally {
-    renderer.destroy();
-  }
-});
-
-// The trace is BOUNDED — only the last few lines, never the whole reasoning dump. A long multi-line trace
-// shows its tail; the earliest lines are dropped so the dim block stays a glimpse under the thinking line.
-test("showThinkingTrace bounds the reasoning to its last few lines (a glimpse, not the whole dump)", async () => {
-  const { renderer, renderOnce, captureCharFrame } = await setupRenderer(72, 20);
-  try {
-    const shell = new Shell(renderer, new ScriptedClient(), {
-      mode: "alternate-screen",
-      ticker: fakeTicker().ticker, // no real interval to leak past this test (see showNotice above)
-    });
-    shell.setThinking(true);
-    shell.showThinkingTrace(
-      ["LINE-ALPHA", "LINE-BRAVO", "LINE-CHARLIE", "LINE-DELTA", "LINE-ECHO", "LINE-FOXTROT"].join(
-        "\n",
-      ),
-    );
-    await renderOnce();
-    const frame = captureCharFrame();
-    expect(frame).toContain("LINE-FOXTROT"); // the tail is shown…
-    expect(frame).toContain("LINE-ECHO");
-    expect(frame).not.toContain("LINE-ALPHA"); // …the earliest lines are dropped (bounded)
   } finally {
     renderer.destroy();
   }

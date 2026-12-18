@@ -365,6 +365,40 @@ const MIGRATIONS: { id: number; up: string }[] = [
       CREATE INDEX idx_components_rung ON components (rung);
     `,
   },
+  {
+    id: 13,
+    up: `
+      -- The Socratic turn loop (spec 12 §6). One row per tutor turn: the question the model asked, the
+      -- learner's reply, and the verdict on it (a graded row is a Check). Phase, levels and the explain
+      -- allowance are derived from these rows (turn-rules.ts), never stored. n counts the Track's turns
+      -- across Sessions, so a stale or doubled model turn is refused by number. The plan (JSON) is set
+      -- on turn 1 only and never changes; an older Syllabus of the Track is left as it was. The plan,
+      -- question, explain and reply are text that later sessions load, so the row carries provenance
+      -- (ADR-0020): its asking session, and tainted if that session or the replying session was
+      -- Restricted.
+      CREATE TABLE turns (
+        track_id      TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        n             INTEGER NOT NULL,
+        session_id    TEXT NOT NULL,
+        phase         TEXT NOT NULL,
+        concept_id    TEXT NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+        plan          TEXT,
+        question      TEXT NOT NULL,
+        explain       TEXT,
+        asked_ms      INTEGER NOT NULL,
+        reply         TEXT,
+        replied_ms    INTEGER,
+        verdict       TEXT,
+        misconception TEXT,
+        tainted       INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (track_id, n)
+      );
+      -- The level the Track aims for (4; 5 with --mastery), and each Session's opening posture, so the
+      -- agent and the renderer read them from the record instead of a one-shot wake.
+      ALTER TABLE tracks ADD COLUMN target_level INTEGER NOT NULL DEFAULT 4;
+      ALTER TABLE sessions ADD COLUMN posture TEXT NOT NULL DEFAULT 'teach';
+    `,
+  },
 ];
 
 // Load the sqlite-vec extension and assert its ABI with SELECT vec_version() (v0.3 prereqs §5: a

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import {
   AnimationTransportProps,
+  AnswerParams,
   ArtifactRef,
   AttemptContext,
   type Caller,
@@ -20,6 +21,7 @@ import {
   ItemBody,
   Item as ItemSchema,
   JudgeVerdict,
+  type LevelChange,
   Manifest,
   ManipulableParamProps,
   MintMisconceptionParams,
@@ -46,11 +48,12 @@ import {
   Scene as SceneSchema,
   SessionPosture,
   type SessionUsage,
-  SetWakePolicyParams,
   Signal,
   SnapshotParams,
   SyllabusStateParams,
+  type TrackState,
   TrustSourceParams,
+  TutorTurnParams,
   UsageReport,
   type WorkedExampleStep,
 } from "@tuitor/schemas";
@@ -145,7 +148,7 @@ const KNOWN_CALLERS: ReadonlySet<Caller> = new Set([
 ]);
 
 // The daemon-instance capability bundle a route reaches for the methods that touch per-session
-// machinery the Registrar does not own — the EventDigest (emitEvent/setWakePolicy), the cost meter
+// machinery the Registrar does not own — the EventDigest (emitEvent), the cost meter
 // (reportUsage/sessionUsage), the agent-child lifecycle (startAgent), the sandbox precompute
 // (runCode/gradeCodeAttempt), and the restrictSession apply. Folding these once-special-cased wire
 // methods into the ROUTES table (audit §4 candidate D) means a route handler — not a hand-written
@@ -159,16 +162,11 @@ type DaemonCtx = {
   prerun: () => RunResult | undefined;
   // Feed one raw UI event into the session's EventDigest and STAGE any produced wake (emitEvent).
   ingestEvent: (session: string, event: Event) => void;
-  // Layer per-session wake-policy overrides over the static table (setWakePolicy).
-  setWakePolicy: (session: string, overrides: SetWakePolicyParams["overrides"]) => void;
-  // Stash the session's opening posture (G1) so the OPENING Digest carries it (learnTrack). Set before
-  // any event creates the digester; digesterFor applies and clears it.
-  setPendingPosture: (session: string, posture: SessionPosture) => void;
   // Has this session been opened in the Registrar? startAgent refuses against a non-session so a
   // stale/mistyped id cannot spawn a stray child.
   sessionExists: (session: string) => boolean;
   // Spawn (once) the session's agent child (startAgent); idempotent — a live agent is a no-op.
-  startAgent: (session: string, adapter: "pi" | "scripted") => { spawned: boolean };
+  startAgent: (session: string, adapter: "model" | "scripted") => { spawned: boolean };
   // Fold one turn's usage into the session cumulative and push the running total to the live header
   // (reportUsage); read the cumulative for the status-bar meter (sessionUsage).
   reportUsage: (session: string, report: UsageReport) => SessionUsage;
@@ -296,79 +294,16 @@ const WebSearchParams = z.object({
 const EmitEventParams = z.object({ event: Event });
 
 // startAgent params (ADR-0017, design §2): the CLI calls this after opening a native session, the
-// daemon spawns the tuitor-agent child for it. `adapter` defaults to "pi" (the real agent); tests
+// daemon spawns the tuitor-agent child for it. `adapter` defaults to "model" (the real agent); tests
 // pass "scripted" for a zero-token driver. Session-scoped daemon-instance state, so it lives at
 // Dispatch like emitEvent, not a Registrar route.
-const StartAgentParams = z.object({ adapter: z.enum(["pi", "scripted"]).default("pi") });
+const StartAgentParams = z.object({ adapter: z.enum(["model", "scripted"]).default("model") });
 
-// agentTrace params (THINKING-TRACES): the agent process forwards the model's throttled, accumulated
-// reasoning text. The daemon pushes it STRAIGHT to the session's live canvas sink as a transient `trace`
-// CanvasOp — never journaled, never stored in the Canvas, never in the EventDigest. A reasoning trace is
-// non-deterministic model output rendered as transient chrome only (local-first: rendered, never stored
-// or egressed beyond the LLM call that produced it). Agent-caller only.
-const AgentTraceParams = z.object({ text: z.string() });
-
-// agentTool / agentText params (progress-UX design §4/§6): the agent process forwards transient progress
-// chrome — a tool-call row (mutating in place start→end by `id`) and the streaming tutor prose tail. Each
-// rides the EXACT same not-journaled bypass as agentTrace: intercepted in handle() before any transaction,
-// pushed STRAIGHT to the live canvas sink as a transient `tool`/`text` CanvasOp, never via canvasOpFor,
-// never stored in the Canvas, never in a late-attach snapshot. The params are the CanvasOp payload minus
-// its `type` tag (the daemon stamps that). Agent-caller only — no other client forwards model progress.
-const AgentToolParams = z.object({
-  phase: z.enum(["start", "end"]),
-  id: z.string(),
-  name: z.string(),
-  summary: z.string().optional(),
-  ok: z.boolean().optional(),
-  ms: z.number().optional(),
-});
+// agentText params: the agent process forwards a message from the tutor that is not a turn (the
+// answer in an `ask` session, or why a turn failed). The daemon pushes it STRAIGHT to the session's
+// live canvas sink as a transient `text` CanvasOp: never journaled, never stored in the Canvas, never
+// replayed on attach. Agent-caller only.
 const AgentTextParams = z.object({ text: z.string() });
-
-// The transient agent side channels (agentTrace / agentTool / agentText), table-driven so the one
-// shared handler (agentSideChannel) covers all three: they differ only in their params schema, the
-// noun named in the caller refusal, and the CanvasOp built from the validated params. Each is the
-// non-journaled bypass documented on handle()'s interception block — pushed STRAIGHT to the live
-// canvas sink, never stored, never replayed. `op` maps the parsed params to its transient CanvasOp
-// (the daemon stamps the `type` tag); agentTool spreads the params straight through. The `op`
-// signature takes the widest param shape (agentTool's) so all three are assignable; each reads only
-// the fields its own schema guarantees, so a trace/text op never touches the tool-only fields.
-type SideChannelParams = z.infer<typeof AgentToolParams> & z.infer<typeof AgentTextParams>;
-const AGENT_SIDE_CHANNELS: Record<
-  string,
-  {
-    params: z.ZodType<Partial<SideChannelParams>>;
-    noun: string;
-    subject: string;
-    op: (p: SideChannelParams) => CanvasOp;
-  }
-> = {
-  agentTrace: {
-    params: AgentTraceParams,
-    noun: "reasoning traces",
-    subject: "a reasoning trace",
-    op: (p): CanvasOp => ({ type: "trace", text: p.text }),
-  },
-  agentTool: {
-    params: AgentToolParams,
-    noun: "tool activity",
-    subject: "a tool-activity row",
-    op: ({ phase, id, name, summary, ok, ms }): CanvasOp => ({
-      type: "tool",
-      phase,
-      id,
-      name,
-      summary,
-      ok,
-      ms,
-    }),
-  },
-  agentText: {
-    params: AgentTextParams,
-    noun: "tutor prose",
-    subject: "a prose tail",
-    op: (p): CanvasOp => ({ type: "text", text: p.text }),
-  },
-};
 
 // gradeCodeAttempt params (v0.2 execution-checked grading; roadmap 02 exit criterion 2). The
 // learner's `response` is their predicted output (predict_output) or their edited source
@@ -596,6 +531,11 @@ function canvasOpFor(method: string, params: unknown, value: unknown): CanvasOp 
     const u = value as { unmounted: string };
     return { type: "unmount", handle: u.unmounted };
   }
+  if (method === "tutorTurn" || method === "answer") {
+    const t = value as { state?: TrackState; changes?: LevelChange[] };
+    if (t.state === undefined) return undefined;
+    return { type: "track", state: t.state, changes: t.changes ?? [] };
+  }
   return undefined;
 }
 
@@ -624,19 +564,18 @@ const ROUTES = {
       track: z.string(),
       topic: z.string(),
       session: z.string(),
-      // The opening posture (G1): the CLI verb's intent for this sitting — `ask`→"answer" (a concise
-      // answer + a teach-me offer, NO syllabus), `learn`→"teach" (the full curriculum). Optional and
-      // additive: an omitted posture defaults to teach (byte-identical with pre-G1 journals). It is
-      // stashed for the OPENING Digest only — never a cap on depth (an answer session the learner then
-      // says "teach me" to runs the full arc from there).
+      // The sitting's posture (G1), stored on the Session: `ask`→"answer" (a plain chat),
+      // `learn`→"teach" (the Socratic loop). Omitted → teach.
       posture: SessionPosture.optional(),
+      // The level the Socratic loop aims for (default 4; `--mastery` asks for 5).
+      targetLevel: z.number().int().min(1).max(5).optional(),
     }),
-    handle: ({ reg, daemon }, p) => {
+    handle: ({ reg }, p) => {
       const existed = reg.trackExists(p.track);
       if (!existed) reg.openTrack(p.track, p.topic, p.session, false);
       reg.openSession(p.session, p.track, false);
-      // Stash the posture before any event creates the EventDigest, so the opening wake carries it.
-      if (p.posture) daemon.setPendingPosture(p.session, p.posture);
+      if (p.posture) reg.setSessionPosture(p.session, p.posture);
+      if (p.targetLevel !== undefined) reg.setTargetLevel(p.track, p.targetLevel);
       return ok({ track: p.track, session: p.session, reopened: existed });
     },
   }),
@@ -908,15 +847,56 @@ const ROUTES = {
       return ok({ ingested: true });
     },
   }),
-  // setWakePolicy layers per-session wake-policy overrides over the static table (prerequisites §2).
-  // An unknown EventKind fails the SetWakePolicyParams parse upstream — a Refusal, never a silent no-op.
-  setWakePolicy: route({
-    params: SetWakePolicyParams,
-    handle: ({ daemon }, p, session) => {
-      if (!session)
-        return refuseResult("setWakePolicy", "a wake policy override must name its session");
-      daemon.setWakePolicy(session, p.overrides);
-      return ok({ applied: Object.keys(p.overrides).length });
+  // --- The Socratic turn loop (spec 12 §6) ---
+  // trackState: the one read the agent and the renderer build every turn and every screen from. The
+  // turns' questions and replies and the plan's labels are text-bearing learner memory, so loading
+  // them propagates restriction (ADR-0020).
+  trackState: route({
+    params: z.object({}),
+    handle: ({ reg }, _p, session) => {
+      if (!session) return refuseResult("trackState", "trackState must name its session");
+      return reg.trackState(session);
+    },
+    restriction: { consumed: ({ reg }, _value, session) => reg.turnProvenance(session) },
+  }),
+  // tutorTurn: the model's whole turn. The Registrar checks it against the teaching rules (a Refusal
+  // carries the reason back to the model) and records it; the new state and what the turn changed on
+  // the skill map are pushed to the live screen (canvasOpFor).
+  tutorTurn: route({
+    params: TutorTurnParams,
+    callers: ["agent"],
+    handle: ({ reg }, p, session) => {
+      if (!session) return refuseResult("tutorTurn", "a tutor turn must name its session");
+      const recorded = reg.recordTutorTurn(session, p);
+      if (!recorded.ok) return recorded;
+      const state = reg.trackState(session);
+      if (!state.ok) return state;
+      return ok({ state: state.value, changes: recorded.value.changes });
+    },
+  }),
+  // answer: the learner's action in the loop. In an `ask` sitting it is a plain message to the tutor;
+  // in a lesson it is the reply to the open question (graded here when it picks a multiple-choice
+  // option). Either way it wakes the tutor at once. A recorded reply pushes the new state to the screen
+  // (the verdict of a multiple-choice reply shows at once); `recorded: false` means nothing was stored
+  // (no question open, or the tutor already owes a turn) and the call only woke the tutor.
+  answer: route({
+    params: AnswerParams,
+    callers: ["renderer"],
+    handle: ({ reg, daemon }, p, session, req) => {
+      if (!session) return refuseResult("answer", "an answer must name its session");
+      const text = p.kind === "text" ? p.text : "just tell me";
+      const before = reg.trackState(session);
+      if (!before.ok) return before;
+      const recorded =
+        before.value.posture === "answer"
+          ? ok({ recorded: false as const })
+          : reg.recordReply(session, p);
+      if (!recorded.ok) return recorded;
+      daemon.ingestEvent(session, { kind: "learner_message", atMs: req.context.nowMs, text });
+      if (!recorded.value.recorded) return recorded;
+      const state = reg.trackState(session);
+      if (!state.ok) return state;
+      return ok({ ...recorded.value, state: state.value });
     },
   }),
   // startAgent spawns and tracks the per-session agent child (ADR-0017, design §2). One agent per
@@ -2219,10 +2199,6 @@ export class Dispatch {
   // Canvas's mount state — a session's wake economy is ephemeral; the durable record is the
   // Journal and the Registrar.
   private readonly digesters = new Map<string, EventDigest>();
-  // The session's opening posture (G1), set by learnTrack from the verb (`ask`→answer, `learn`→teach)
-  // before any event creates the EventDigest. digesterFor stamps it onto the freshly-created digester so
-  // the OPENING Digest carries it; cleared on use. In-memory like the digester — ephemeral session state.
-  private readonly pendingPosture = new Map<string, SessionPosture>();
   // Per-session cumulative token/cost usage (v0.2 cost meter; prerequisites "cost meter"). In-memory
   // like the EventDigest — a session's running cost is ephemeral session state, and the durable
   // record is the journaled reportUsage calls (the cumulative is recomputable from them). The status
@@ -2445,20 +2421,9 @@ export class Dispatch {
     this.now = req.context.nowMs;
     this.seed = req.context.seed ?? req.context.nowMs;
 
-    // The transient agent side channels (agentTrace = reasoning trace, THINKING-TRACES; agentTool /
-    // agentText = progress chrome, progress-UX design §4) are intercepted HERE, before the transaction
-    // and the journal. Each is non-deterministic model output that is NEVER journaled, never stored in
-    // the Canvas, never in the EventDigest, and never replayed into a late-attach snapshot — transient
-    // renderer chrome pushed STRAIGHT to the session's live canvas sink (mirroring the give-up notice,
-    // but as the agent's own forward, not a route result). Returning before the transaction guarantees
-    // it leaves no durable trace (local-first: rendered, never stored or egressed beyond the LLM call
-    // that produced it; a re-attaching renderer never re-sees a past progress tree). A session with no
-    // canvas subscriber drops it, like every push. All three share one handler, differing only in their
-    // params schema and the CanvasOp they build (AGENT_SIDE_CHANNELS).
-    const sideChannel = AGENT_SIDE_CHANNELS[req.method];
-    if (sideChannel) {
-      return this.agentSideChannel(req, req.method, sideChannel);
-    }
+    // agentText is intercepted HERE, before the transaction and the journal: tutor text that is not a
+    // turn is transient chrome, pushed straight to the live canvas sink and never stored or replayed.
+    if (req.method === "agentText") return this.agentText(req);
 
     // Sandbox runs happen BEFORE the DB transaction opens and are passed in (the freeze: sandbox
     // runs are not transactional). A run can block for up to the cycle budget on a runaway, and it
@@ -2526,7 +2491,7 @@ export class Dispatch {
     }
     // Every wire method (save the three transient agent* side channels intercepted in handle() before
     // the transaction) is now ONE ROUTES entry (audit §4 candidate D) — the once-special-cased
-    // session-machinery methods (restrictSession/emitEvent/setWakePolicy/startAgent/reportUsage/
+    // session-machinery methods (restrictSession/emitEvent/startAgent/reportUsage/
     // sessionUsage/runCode/gradeCodeAttempt) fold in, reaching the daemon-instance services they need
     // through the `daemon` capability bundle. The sandbox precompute for runCode/gradeCodeAttempt is a
     // typed pre-hook (precomputeRun, run before the transaction); the route just consumes its result.
@@ -2589,8 +2554,6 @@ export class Dispatch {
           daemon: {
             prerun: () => this.prerun,
             ingestEvent: (s, event) => this.ingestEvent(s, event),
-            setWakePolicy: (s, overrides) => this.setWakePolicy(s, overrides),
-            setPendingPosture: (s, posture) => this.pendingPosture.set(s, posture),
             sessionExists: (s) => this.reg.sessionExists(s),
             startAgent: (s, adapter) => this.startAgent(s, adapter),
             reportUsage: (s, report) => this.reportUsage(s, report),
@@ -2624,7 +2587,6 @@ export class Dispatch {
     // overrides cleared at session end) and the lazy state does not leak across a session id reuse.
     if (result.ok && req.method === "closeSession" && session) {
       this.digesters.delete(session);
-      this.pendingPosture.delete(session);
       this.usage.delete(session);
       // The session's component approvals are ephemeral, in-memory, session-scoped (ADR-0019): drop
       // them so the next session must review every component again (approve every time).
@@ -2656,7 +2618,7 @@ export class Dispatch {
         }
       }
       // A learner's just-made answer wakes the agent (emitAnswerWake — quiz/flashcard/short-answer),
-      // so it learns of the response instead of waiting for a typed message or the idle tick. The
+      // so it learns of the response instead of waiting for a typed message. The
       // code-task path (gradeCodeAttempt) emits the same way from its own branch.
       if (req.method === "record" && session) {
         this.emitAnswerWake(session, req.caller, (p.data as { signal: Signal }).signal);
@@ -2768,7 +2730,7 @@ export class Dispatch {
   // without double-spawning. Refuses (returns spawned:false with a reason) if the daemon was stood
   // up with no socket path — an in-memory Dispatch cannot host an agent that connects back. The
   // supervisor restarts an unexpected crash and is reaped on closeSession / shutdown.
-  private startAgent(session: string, adapter: "pi" | "scripted"): { spawned: boolean } {
+  private startAgent(session: string, adapter: "model" | "scripted"): { spawned: boolean } {
     if (this.agents.has(session)) return { spawned: false };
     if (!this.opts.socketPath || this.opts.dataDir === undefined) return { spawned: false };
     const spawn = this.opts.spawn ?? spawnAgent;
@@ -2873,37 +2835,24 @@ export class Dispatch {
     await Promise.all([...handles.map((h) => h.stop()), ...(judge ? [judge.stop()] : [])]);
   }
 
-  // The one handler for the three transient agent side channels (agentTrace = THINKING-TRACES;
-  // agentTool / agentText = progress-UX design §4). The agent process forwards the model's throttled
-  // reasoning text / a tool-call row / the streaming prose tail; the daemon pushes it STRAIGHT to the
-  // session's live canvas sink as the matching transient CanvasOp — mirroring the give-up notice. Like
-  // that notice none is Canvas state: never stored in this.canvas (so a late-attach snapshot replays
-  // none), never routed through canvasOpFor, and — because handle() returns before the transaction —
-  // never journaled and never in the EventDigest. All three are non-deterministic model output rendered
-  // as transient chrome only (local-first: rendered, never stored or egressed beyond the LLM call that
-  // produced it). Agent-caller only — no other client forwards model output. A session-less request, or
-  // one with no canvas subscriber, drops the push (correct, like every push). The daemon adds no clock:
-  // the agent owns the throttle (a wall clock in the agent process never touches the journaled move
-  // sequence, so replay is unaffected). The channels differ only in their params schema, the noun named
-  // in the caller refusal, and the CanvasOp built — all in AGENT_SIDE_CHANNELS.
-  private agentSideChannel(
-    req: DispatchRequest,
-    method: string,
-    channel: (typeof AGENT_SIDE_CHANNELS)[string],
-  ): DispatchResponse {
+  // Push an agentText message to the session's live canvas sink. A session with no canvas subscriber
+  // drops it, like every push.
+  private agentText(req: DispatchRequest): DispatchResponse {
     if (req.caller !== "agent") {
       return refusalResponse(
         req,
-        method,
-        `caller ${req.caller} may not forward ${channel.noun}; this is an agent-only side channel`,
+        "agentText",
+        `caller ${req.caller} may not forward tutor text; this is an agent-only side channel`,
       );
     }
-    const tp = channel.params.safeParse(req.params);
-    if (!tp.success) return refusalResponse(req, method, `malformed params: ${tp.error.message}`);
+    const tp = AgentTextParams.safeParse(req.params);
+    if (!tp.success) {
+      return refusalResponse(req, "agentText", `malformed params: ${tp.error.message}`);
+    }
     const session = sessionOf(req);
     if (session === null)
-      return refusalResponse(req, method, `${channel.subject} must name its session`);
-    this.canvasSinks.get(session)?.(channel.op(tp.data as SideChannelParams));
+      return refusalResponse(req, "agentText", "tutor text must name its session");
+    this.canvasSinks.get(session)?.({ type: "text", text: tp.data.text });
     return okResponse(req, { traced: true });
   }
 
@@ -2931,26 +2880,14 @@ export class Dispatch {
 
   // Hold a session's wakes until a subscriber attaches, rather than dropping them: a Digest produced
   // during the spawn-up window or a respawn gap is delivered as soon as the agent (re)subscribes.
-  // COALESCES idle wakes: an abandoned-but-open session (agent reaped, no closeSession — warm-resume
-  // design) ticks an `idle` Digest every idleThreshold forever, so an unbounded push would, on warm
-  // resume, flush hundreds and run one model call PER idle Digest (a token-spend storm). Idle wakes are
-  // a single fact ("the learner went quiet"), not a history — keep only the LATEST queued idle and drop
-  // earlier ones, so warm resume delivers at most one. Mechanical bursts / learner messages / crashes
-  // are real pedagogy state and queue in full.
   private queueDigests(session: string, digests: Digest[]): void {
     if (digests.length === 0) return;
-    let queue = this.pending.get(session) ?? [];
-    for (const d of digests) {
-      if (d.reason === "idle") queue = queue.filter((q) => q.reason !== "idle");
-      queue.push(d);
-    }
-    this.pending.set(session, queue);
+    this.pending.set(session, [...(this.pending.get(session) ?? []), ...digests]);
   }
 
-  // Drive each open session's EventDigest idle/burst-flush path on the injected wall clock (P1-1):
-  // the daemon's own interval calls this with the current time, so an idle session past the threshold
-  // wakes the agent and a buffered mechanical burst surfaces without waiting for a later inbound event
-  // (the gap the audit names — tick() had no runtime caller). Each session's wakes go to its attached
+  // Drive each open session's EventDigest burst-flush path on the injected wall clock (P1-1): the
+  // daemon's own interval calls this with the current time, so a buffered mechanical burst surfaces
+  // without waiting for a later inbound event (the gap the audit names — tick() had no runtime caller). Each session's wakes go to its attached
   // sink, or queue until one attaches (same delivery as an event-driven wake). Not transactional and
   // not journaled: a tick produces transient wakes only (the durable record stays the journaled
   // emitEvent/record calls), so it never enters byte-stable replay. The time is passed in, never read
@@ -2967,14 +2904,7 @@ export class Dispatch {
       if (sink) {
         for (const d of digests) sink(d);
       } else {
-        // No subscriber: hold the wakes until one (re)attaches — the spawn-up/respawn-gap window. But
-        // an ABANDONED-but-open session (a live renderer Ctrl-C reaps the agent and unsubscribes both
-        // sinks WITHOUT closeSession, per warm-resume design) keeps ticking forever, emitting one idle
-        // Digest per idleThreshold indefinitely. Queuing them unboundedly would, on warm resume, flush
-        // the whole backlog one-by-one and run one model call PER Digest — a token-spend storm
-        // proportional to how long the session sat idle. queueDigests COALESCES idle wakes so at most
-        // one is ever held (warm resume delivers a single "you were idle" wake, not a storm); the
-        // mechanical bursts (real events) still queue in full — they are pedagogy state, not runaway.
+        // No subscriber: hold the wakes until one (re)attaches — the spawn-up/respawn-gap window.
         this.queueDigests(session, digests);
       }
     }
@@ -2986,13 +2916,6 @@ export class Dispatch {
     let digester = this.digesters.get(session);
     if (!digester) {
       digester = new EventDigest(session);
-      // Stamp the opening posture (G1) the verb set before any event existed (learnTrack runs first),
-      // so the first composed Digest carries it. Consumed once — a respawned digester is teach default.
-      const posture = this.pendingPosture.get(session);
-      if (posture) {
-        digester.setOpeningPosture(posture);
-        this.pendingPosture.delete(session);
-      }
       this.digesters.set(session, digester);
     }
     return digester;
@@ -3004,16 +2927,6 @@ export class Dispatch {
   // Digest the agent reads. Composed with the EventDigest's stream-shaped half into one picture.
   private digestRecords(session: string): DigestRecords {
     return { struggle: this.reg.struggleSnapshot(session) };
-  }
-
-  // Per-session wake-policy overrides (v0.2; prerequisites §2). Lives at Dispatch like emitEvent:
-  // it tunes the session's EventDigest, daemon-instance state, not learner memory. The overrides
-  // layer over the static table; the effective behavior is the table plus these. Journaled
-  // automatically (it is a dispatch call). Cleared at session end (clearWakeOverrides). An unknown
-  // EventKind in the map fails the SetWakePolicyParams parse upstream — a Refusal, never a silent
-  // no-op override.
-  private setWakePolicy(session: string, overrides: SetWakePolicyParams["overrides"]): void {
-    this.digesterFor(session).setOverrides(overrides);
   }
 
   // Fold one turn's measured usage into the session cumulative and return the running total (v0.2

@@ -10,6 +10,7 @@ import {
   type DispatchClient,
   driveLive,
   KEEP_RECORDINGS,
+  type Lesson,
   type LiveDriver,
   type OnAppliedOp,
   type RecorderClock,
@@ -23,18 +24,22 @@ import {
   serializeCells,
   teeStream,
 } from "@tuitor/renderer";
-import type { CanvasOp, DispatchContext, DispatchResponse } from "@tuitor/schemas";
+import {
+  type CanvasOp,
+  type DispatchContext,
+  type DispatchResponse,
+  TrackState,
+} from "@tuitor/schemas";
 import { type Conn, call, nextCanvasOp, subscribeCanvas } from "./client";
 
 // The CLI live session (live-session loop design §4): `tuitor learn`/`tuitor` run the renderer IN
 // THIS process and subscribe to the daemon's Canvas push topic. The daemon stays authoritative —
 // every pushed CanvasOp is the DELIVERY of an already-journaled mount/patch/unmount/advanceStep, so
 // the renderer never moves protocol state; a learner gate advance still round-trips advanceStep
-// (the SceneGate the live driver wires), a delivered step op only folds. The same op stream also
-// carries the TRANSIENT progress pings (notice/trace + the tool/text/usage variants of the progress
-// tree — progress-UX design §4): never journaled, never stored, pushed straight to the live sink, so
-// the live driver folds them into the Shell's progress tree (showToolActivity/streamProse/setLiveUsage)
-// in this real session. This module wires the three reused pieces together: a Dispatch client +
+// (the SceneGate the live driver wires), a delivered step op only folds. The same op stream carries
+// the Socratic lesson's `track` ops (each tutorTurn and answer pushes the Track's state) and the
+// TRANSIENT pings (notice, text, usage): never journaled, never stored, pushed straight to the live
+// sink. This module wires the three reused pieces together: a Dispatch client +
 // CanvasSource over the one socket (client.ts), the renderer live driver + Shell (STEP B), and the
 // real terminal renderer (createCliRenderer).
 //
@@ -104,6 +109,8 @@ export type LiveSession = {
   // and drives the learner-message footer / gate affordances.
   shell: Shell;
   client: SocketDispatchClient;
+  // The Socratic lesson on screen; runLiveSession sends an `ask` sitting's question through it.
+  lesson: Lesson;
   // Resolves once the session ends (the learner quit, or the source/driver stopped). Awaited by the
   // CLI command so it parks until the learner leaves.
   done: Promise<void>;
@@ -133,14 +140,6 @@ export type LiveSession = {
 export function liveActivity(session: string): string {
   return `${session}:live`;
 }
-
-// The Dispatch methods whose tool-op END means the syllabus arc moved (Phase 3c). A `tool` CanvasOp carries
-// the raw method name; on the END of one of these the daemon has committed a plan/cursor change, so the host
-// reads syllabusState and re-stamps the pinned plan rail (refreshSpine). proposeSyllabus alone shows nothing
-// (only ratified entries render), but ratify/progress move the visible rail — all three are watched so a
-// re-propose-then-ratify path always lands. ratifySyllabus is the one that first populates the rail; a
-// progressSyllabus moves the you-are-here marker as the lesson advances.
-const SYLLABUS_TOOL_METHODS = new Set(["proposeSyllabus", "ratifySyllabus", "progressSyllabus"]);
 
 // A coalescing single-flight wrapper for an idempotent async producer (adversarial P2). Triggering it
 // while a run is in flight does NOT start a second concurrent run — it schedules exactly ONE trailing
@@ -176,25 +175,20 @@ export function coalesceSingleFlight(run: () => Promise<void>): () => void {
 // per-session coalescer latches); each fire receives the live driver, so it is pure of session state and
 // fully unit-testable against a stub driver — the same export-for-test posture as coalesceSingleFlight:
 //
-//  - `usage` op → refresh the DURABLE cost-meter footer (P1-8). The transient header already mirrored the
+//  - `usage` op → refresh the DURABLE cost-meter footer (P1-8). The thinking line already mirrored the
 //    in-flight number; this reads `sessionUsage` for the cumulative total and re-mounts the pinned bar.
-//  - a syllabus-mutating tool op END (proposeSyllabus/ratifySyllabus/progressSyllabus committed) → refresh
-//    the pinned plan SPINE (Phase 3c). The review found setSpine had ZERO production callers, so the rail
-//    stayed collapsed at height 0 forever in a real `tuitor learn` session; THIS is the missing wire — the
-//    daemon's arc moved, so read syllabusState and re-stamp the you-are-here rail (refreshSpine).
 //  - any `mount` op (the agent's turn produced something on screen) → poll `judgeDeferred` and mount the
 //    explain-back self-grade card for any below-confidence verdict the judge deferred to the learner (P1-5).
 //
-// The two refreshes are SINGLE-FLIGHT (adversarial P2): a burst (`usage` ×N, or ratify→progress) would
-// otherwise fire overlapping reads that race on the one status-bar / one spine (read-then-remount is
-// check-then-act) and could stack or orphan it. Each coalescer holds one refresh in flight and folds the
-// burst into a single trailing refresh, so the final state always lands without two runs overlapping. The
-// latch is built lazily on the first triggering op (the driver is in hand there) and then serves every
-// later one for the life of the session. Every producer is fire-and-forget; a rejected read is surfaced
-// loudly to stderr (never swallowed) and only lags a footer/spine/self-grade card — it gates no pedagogy.
+// The cost refresh is SINGLE-FLIGHT (adversarial P2): a burst of `usage` ops would otherwise fire
+// overlapping reads that race on the one status bar (read-then-remount is check-then-act) and could stack
+// or orphan it. The coalescer holds one refresh in flight and folds the burst into a single trailing
+// refresh, so the final state always lands without two runs overlapping. The latch is built lazily on the
+// first triggering op (the driver is in hand there) and then serves every later one for the life of the
+// session. Every producer is fire-and-forget; a rejected read is surfaced loudly to stderr (never
+// swallowed) and only lags a footer/self-grade card — it gates no pedagogy.
 export function makeLiveOnApplied(): OnAppliedOp {
   let refreshCost: (() => void) | undefined;
-  let refreshSpine: (() => void) | undefined;
   return (op: CanvasOp, drv: LiveDriver): void => {
     if (op.type === "usage") {
       refreshCost ??= coalesceSingleFlight(async () => {
@@ -203,14 +197,6 @@ export function makeLiveOnApplied(): OnAppliedOp {
           .catch((e) => process.stderr.write(`cost-meter refresh failed: ${String(e)}\n`));
       });
       refreshCost();
-    }
-    if (op.type === "tool" && op.phase === "end" && SYLLABUS_TOOL_METHODS.has(op.name)) {
-      refreshSpine ??= coalesceSingleFlight(async () => {
-        await drv
-          .refreshSpine()
-          .catch((e) => process.stderr.write(`plan-spine refresh failed: ${String(e)}\n`));
-      });
-      refreshSpine();
     }
     if (op.type === "mount") {
       drv
@@ -255,7 +241,10 @@ export async function startLiveSession(
   const stdout = recorder ? teeStream(out, recorder) : out;
   const renderer = await make({ exitOnCtrlC: false, stdout });
   const client = new SocketDispatchClient(conn, session, clock);
-  const shell = new Shell(renderer, client, { input: { clock }, clock, mode: deps.mode });
+  const submit = (text: string): void => {
+    driver.lesson.submit(text).catch((e) => shell.showNotice(`Not sent: ${String(e)}`, "error"));
+  };
+  const shell = new Shell(renderer, client, { input: { submit }, clock, mode: deps.mode });
   // The live Generated Component seam (M2/M5): the PluginHost loads the component's module TEXT by
   // writing it to a temp .tsx UNDER this CLI package dir and dynamic-importing the file URL. A data:
   // URL module cannot resolve a bare specifier, so `import { BoxRenderable } from "@opentui/core"` —
@@ -309,6 +298,16 @@ export async function startLiveSession(
   );
   // Subscribe only once the Shell is ready to receive the late-attach snapshot (mounts then deltas).
   subscribeCanvas(conn, session);
+  // The lesson so far comes from the record, not from pushes: a fresh lesson, a resume and a restarted
+  // daemon all paint the same way. Pushes that arrive before this reply are newer, and the Lesson keeps
+  // the newer state.
+  const pulled = (await client.call({ method: "trackState", params: {} })).result;
+  if (pulled.outcome === "ok") driver.lesson.apply(TrackState.parse(pulled.value), []);
+  else shell.showNotice(`The lesson could not be read: ${JSON.stringify(pulled)}`, "error");
+  // The status bar (keys and the session's tokens) shows from the start, not only after a model call.
+  await driver
+    .refreshCostMeter()
+    .catch((e) => shell.showNotice(`The status bar could not be read: ${String(e)}`, "error"));
   // Focus the footer input on startup so a keyboard learner can type to the tutor at once (F-FOCUS) —
   // opentui 0.4.1 autofocuses only on mouse-click. As mounts arrive the live driver hands focus to the
   // freshest interactive widget; Tab (below) cycles it back here.
@@ -325,27 +324,34 @@ export async function startLiveSession(
     // the tee). A header-only cast is still written for a session that drew nothing (recording.ts).
     recorder?.close();
   };
-  // Ctrl-C always quits. Bare `q` quits ONLY in the neutral state — neither the footer input nor a
-  // mounted widget holds focus — so a `q` typed into a short-answer quiz or the footer is input, not a
-  // kill (Tab-focusing a widget leaves the footer unfocused, so checking the footer alone is not
-  // enough). Tab cycles focus between the active mounted widget and the footer input — opentui 0.4.1
-  // has no Tab traversal, so the host drives it: if the footer holds focus, Tab moves to the live
-  // interactive widget (if any); otherwise Tab returns to the footer. The renderer is configured not to
-  // exit on Ctrl-C itself (exitOnCtrlC:false) so teardown runs here: stop the driver and destroy the
-  // renderer, then `done` resolves and the CLI command returns (the daemon keeps running).
+  // Ctrl-C always quits. The bare keys work ONLY in the neutral state — neither the composer nor a
+  // mounted widget holds focus — so a letter typed into an answer is input, not a command: `q` quits,
+  // `p` prints the skill map, `r` asks the tutor to just tell (both lesson only). Tab moves focus — opentui 0.4.1 has no
+  // Tab traversal, so the host drives it: from the composer to the live interactive widget if there is
+  // one, else to the neutral state; from anywhere else back to the composer. The renderer is configured
+  // not to exit on Ctrl-C itself (exitOnCtrlC:false) so teardown runs here: stop the driver and destroy
+  // the renderer, then `done` resolves and the CLI command returns (the daemon keeps running).
   renderer.keyInput.on("keypress", (key: { name: string; ctrl: boolean }) => {
-    const widgetFocused = driver.active()?.focused === true;
-    if (
-      (key.ctrl && key.name === "c") ||
-      (key.name === "q" && shell.input?.focused !== true && !widgetFocused)
-    ) {
+    if (key.ctrl && key.name === "c") {
       stop();
       return;
     }
     if (key.name === "tab") {
       const widget = driver.active();
-      if (shell.input?.focused === true && widget) widget.focus();
-      else shell.focusInput();
+      if (shell.input?.focused === true) {
+        if (widget) widget.focus();
+        else shell.input.blur();
+      } else {
+        shell.focusInput();
+      }
+      return;
+    }
+    const neutral = shell.input?.focused !== true && driver.active()?.focused !== true;
+    if (!neutral || key.ctrl) return;
+    if (key.name === "q") stop();
+    else if (key.name === "p" && driver.lesson.teaching) driver.lesson.showProgress();
+    else if (key.name === "r" && driver.lesson.teaching) {
+      driver.lesson.tellMe().catch((e) => shell.showNotice(`Not sent: ${String(e)}`, "error"));
     }
   });
   // The renderer-caller cells push (v0.3 prereqs §3/§7): serialize the live frame and round-trip it into
@@ -357,7 +363,7 @@ export async function startLiveSession(
   const done = driver.done.finally(() => stop());
   const reviewComponent = (component: ReviewableComponent, onApproved?: () => void): void =>
     driver.reviewComponent(component, onApproved);
-  return { shell, client, done, pushCells, reviewComponent, stop };
+  return { shell, client, lesson: driver.lesson, done, pushCells, reviewComponent, stop };
 }
 
 // Pull the enabled extensions' scene-node SOURCE from the daemon (renderer-only enabledSceneNodes

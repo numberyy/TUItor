@@ -1,17 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import {
-  DIGEST_VERSION,
-  Digest,
-  SessionPosture,
-  SetWakePolicyParams,
-  StrugglePicture,
-} from "@tuitor/schemas";
+import { DIGEST_VERSION, Digest, SessionPosture, StrugglePicture } from "@tuitor/schemas";
 
-// Struggle picture + wake-policy override schemas (v0.2; prerequisites §2, doc 6 §4). Additive on
-// the Digest (version stays 1). Every field of the struggle picture is optional so an evidence-
-// free Digest carries no fabricated zeros. The wake-policy override map is keyed by the closed
-// EventKind vocabulary — an unknown kind is a parse failure (Refusal at Dispatch), never a silent
-// no-op.
+// The struggle picture schema (v0.2, doc 6 §4). Additive on the Digest (version stays 1). Every
+// field of the struggle picture is optional so an evidence-free Digest carries no fabricated zeros.
 
 describe("StrugglePicture is additive and all-optional", () => {
   test("an empty picture parses (no evidence is a valid picture)", () => {
@@ -20,7 +11,6 @@ describe("StrugglePicture is additive and all-optional", () => {
 
   test("a full stream+record picture round-trips", () => {
     const p = {
-      idleMs: 95_000,
       recentBurst: { item: "i1", wrongResubmits: 3 },
       pauseProfile: { gaps: 4, longestGapMs: 12_000 },
       wrongStreaks: [{ item: "i1", streak: 2 }],
@@ -47,8 +37,8 @@ describe("Digest carries the optional struggle picture (version unchanged)", () 
   const base = {
     version: DIGEST_VERSION,
     session: "s",
-    reason: "idle" as const,
-    summaries: ["learner idle"],
+    reason: "mechanical_burst" as const,
+    summaries: ["quiz q1 answered correctly"],
     masteryDeltas: [],
   };
 
@@ -61,59 +51,14 @@ describe("Digest carries the optional struggle picture (version unchanged)", () 
   });
 
   test("a Digest with a struggle picture parses and keeps it", () => {
-    const d = Digest.parse({ ...base, struggle: { idleMs: 90_000 } });
-    expect(d.struggle?.idleMs).toBe(90_000);
-  });
-
-  test("a Digest with no posture parses (the teaching default; existing journals unchanged)", () => {
-    expect(Digest.parse(base).posture).toBeUndefined();
-  });
-
-  test("an opening Digest carries the answer/teach posture (G1)", () => {
-    expect(Digest.parse({ ...base, posture: "answer" }).posture).toBe("answer");
-    expect(Digest.parse({ ...base, posture: "teach" }).posture).toBe("teach");
+    const d = Digest.parse({
+      ...base,
+      struggle: { pauseProfile: { gaps: 2, longestGapMs: 9_000 } },
+    });
+    expect(d.struggle?.pauseProfile?.longestGapMs).toBe(9_000);
   });
 
   test("an unknown posture is refused (closed vocabulary, never a free-form intent)", () => {
     expect(SessionPosture.safeParse("explore").success).toBe(false);
-    expect(Digest.safeParse({ ...base, posture: "explore" }).success).toBe(false);
-  });
-});
-
-describe("SetWakePolicyParams — overrides keyed by the closed EventKind vocabulary", () => {
-  test("a partial override map over known kinds parses", () => {
-    const p = SetWakePolicyParams.parse({
-      overrides: {
-        quiz_answered: { wake: "suppress" },
-        learner_message: { wake: "coalesce", coalesceMs: 2000 },
-      },
-      reason: "withdrawing while the learner drills",
-    });
-    expect(p.overrides.quiz_answered?.wake).toBe("suppress");
-    expect(p.overrides.learner_message?.coalesceMs).toBe(2000);
-  });
-
-  test("an unknown EventKind in the override map is refused (parse failure)", () => {
-    expect(() =>
-      SetWakePolicyParams.parse({ overrides: { not_a_kind: { wake: "suppress" } } }),
-    ).toThrow();
-  });
-
-  test("an unknown wake behavior is refused (only immediate/coalesce/suppress)", () => {
-    expect(() =>
-      SetWakePolicyParams.parse({ overrides: { quiz_answered: { wake: "withdraw" } } }),
-    ).toThrow();
-  });
-
-  test("coalesceMs must be positive when given", () => {
-    expect(() =>
-      SetWakePolicyParams.parse({
-        overrides: { quiz_answered: { wake: "coalesce", coalesceMs: 0 } },
-      }),
-    ).toThrow();
-  });
-
-  test("an empty override map parses (clearing is a valid call)", () => {
-    expect(SetWakePolicyParams.parse({ overrides: {} }).overrides).toEqual({});
   });
 });

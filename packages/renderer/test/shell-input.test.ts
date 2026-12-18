@@ -1,32 +1,19 @@
 import { expect, test } from "bun:test";
 import { Shell } from "../src/shell";
-import { ScriptedClient, settle, setupRenderer } from "./helpers";
+import { ScriptedClient, setupRenderer } from "./helpers";
 
-// Learner-message footer input tests (live-session loop design §3). When the Shell is given an
-// `input` clock it adds a single-line footer input; on Enter it emits a `learner_message` event
-// through Dispatch (the only event that wakes the agent immediately, doc 6 §4) and clears. The
-// renderer moves no protocol state here — it reports the happening. A blank submit is a no-op. With
-// no `input` option the Shell has no input (the playback/test layout is unchanged). No real terminal.
+// The composer (live-session loop design §3). When the Shell is given an `input` option it adds a
+// single-line input; on Enter it clears and hands the trimmed text to `submit`. A blank submit is a
+// no-op. With no `input` option the Shell has no input (the playback/test layout is unchanged).
 
-async function liveShell(clockMs = 1234) {
+async function liveShell() {
   const setup = await setupRenderer(64, 18);
-  const client = new ScriptedClient([{ method: "emitEvent", reply: { ok: { ingested: true } } }]);
-  const shell = new Shell(setup.renderer, client, {
+  const sent: string[] = [];
+  const shell = new Shell(setup.renderer, new ScriptedClient(), {
     mode: "alternate-screen",
-    input: { clock: () => clockMs },
+    input: { submit: (text) => sent.push(text) },
   });
-  // Dispose the SHELL before the renderer: a footer Enter starts the live thinking ticker
-  // (setThinking), and shell.destroy() stops it — otherwise the interval leaks past this test and
-  // later fires refreshThinking() against the destroyed renderer, crashing unrelated suites.
-  return {
-    setup,
-    client,
-    shell,
-    dispose: () => {
-      shell.destroy();
-      setup.renderer.destroy();
-    },
-  };
+  return { setup, shell, sent, dispose: () => setup.renderer.destroy() };
 }
 
 test("the input is present only when the input option is given", async () => {
@@ -45,67 +32,44 @@ test("the input is present only when the input option is given", async () => {
   }
 });
 
-test("typing a message and pressing Enter emits a learner_message event with the typed text and clock atMs", async () => {
-  const { setup, client, shell, dispose } = await liveShell(1234);
+test("Enter hands the trimmed text to submit and clears the input", async () => {
+  const { setup, shell, sent, dispose } = await liveShell();
   try {
     await setup.renderOnce();
     shell.input?.focus();
-    setup.mockInput.typeText("how does borrowing work?");
+    setup.mockInput.typeText("  mid is lo + hi over 2  ");
     setup.mockInput.pressEnter();
-    await settle();
-    const call = client.last("emitEvent");
-    expect(call?.params).toEqual({
-      event: { kind: "learner_message", atMs: 1234, text: "how does borrowing work?" },
-    });
-    // The input clears after submit so the next message starts fresh.
+    expect(sent).toEqual(["mid is lo + hi over 2"]);
     expect(shell.input?.value).toBe("");
   } finally {
     dispose();
   }
 });
 
-test("a blank submit is a no-op — no empty wake reaches the agent", async () => {
-  const { setup, client, shell, dispose } = await liveShell();
+test("a blank or whitespace-only submit is a no-op", async () => {
+  const { setup, shell, sent, dispose } = await liveShell();
   try {
     await setup.renderOnce();
     shell.input?.focus();
-    setup.mockInput.pressEnter(); // nothing typed
-    await settle();
-    expect(client.count("emitEvent")).toBe(0);
-  } finally {
-    dispose();
-  }
-});
-
-test("a whitespace-only submit is a no-op (trimmed to empty)", async () => {
-  const { setup, client, shell, dispose } = await liveShell();
-  try {
-    await setup.renderOnce();
-    shell.input?.focus();
+    setup.mockInput.pressEnter();
     setup.mockInput.typeText("   ");
     setup.mockInput.pressEnter();
-    await settle();
-    expect(client.count("emitEvent")).toBe(0);
+    expect(sent).toEqual([]);
   } finally {
     dispose();
   }
 });
 
-test("two messages emit two events in order", async () => {
-  const { setup, client, shell, dispose } = await liveShell();
+test("two submits arrive in order", async () => {
+  const { setup, shell, sent, dispose } = await liveShell();
   try {
     await setup.renderOnce();
     shell.input?.focus();
     setup.mockInput.typeText("first");
     setup.mockInput.pressEnter();
-    await settle();
     setup.mockInput.typeText("second");
     setup.mockInput.pressEnter();
-    await settle();
-    const events = client.calls.filter((c) => c.method === "emitEvent");
-    expect(events.length).toBe(2);
-    expect((events[0]?.params.event as { text: string }).text).toBe("first");
-    expect((events[1]?.params.event as { text: string }).text).toBe("second");
+    expect(sent).toEqual(["first", "second"]);
   } finally {
     dispose();
   }

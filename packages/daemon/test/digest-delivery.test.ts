@@ -95,43 +95,6 @@ describe("Dispatch Digest delivery", () => {
     expect(got[0]?.summaries).toHaveLength(2);
   });
 
-  test("learnTrack posture (G1) rides ONLY the opening Digest the agent reads", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    // The CLI's `ask` path: learnTrack stamps posture before any event creates the digester.
-    d.handle({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "lt",
-      caller: "renderer",
-      method: "learnTrack",
-      params: { track: "track:t", topic: "t", session: "s", posture: "answer" },
-      context: { nowMs: 0, session: "s" },
-    });
-    const got: Digest[] = [];
-    d.subscribe("s", (dg) => got.push(dg));
-    // The opening learner_message wake carries the posture…
-    emit(d, "s", learner(1000, "big-O of binary search"));
-    expect(got[0]?.posture).toBe("answer");
-    // …and a later wake omits it (the agent inherits the posture it already read).
-    emit(d, "s", learner(2000, "follow-up"));
-    expect(got[1]?.posture).toBeUndefined();
-  });
-
-  test("learnTrack with no posture leaves the opening Digest postureless (the teach default)", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    d.handle({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "lt",
-      caller: "renderer",
-      method: "learnTrack",
-      params: { track: "track:t", topic: "t", session: "s" },
-      context: { nowMs: 0, session: "s" },
-    });
-    const got: Digest[] = [];
-    d.subscribe("s", (dg) => got.push(dg));
-    emit(d, "s", learner(1000, "hi"));
-    expect(got[0]?.posture).toBeUndefined();
-  });
-
   test("an emitEvent with no session in the context is a structured Refusal, not a crash", () => {
     const d = new Dispatch(openDb(":memory:"));
     const res = d.handle({

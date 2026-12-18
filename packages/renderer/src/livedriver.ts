@@ -5,10 +5,10 @@ import {
   JudgeDeferred,
   type Manifest,
   SessionUsage,
-  SyllabusState,
 } from "@tuitor/schemas";
 import { admitComponent } from "./admission";
 import type { DispatchClient } from "./client";
+import { Lesson } from "./lesson";
 import type { ComponentCrash, GeneratedComponentModule } from "./plugin-host";
 import { componentReviewPrefab } from "./prefabs/component-review";
 import { explainBackPrefab } from "./prefabs/explainback";
@@ -51,6 +51,11 @@ export type ComponentDeps = {
   // present (the live CLI driver); a test turns it off to isolate the mount/crash path from the review UI.
   review?: boolean;
 };
+
+// The keys of the lesson screen (cli live.ts handles them). Bare letters work only after Tab leaves the
+// composer, so a letter typed into an answer stays input.
+const LESSON_KEYS = "tab → p progress · r just tell me · q quit";
+const ASK_KEYS = "tab → q quit";
 
 // The live Canvas driver (live-session loop design §3) — the socket-fed sibling of playback.ts.
 // Where the playback driver walks a recorded Journal on a timer, this driver applies a stream of
@@ -150,6 +155,11 @@ export type LiveDriverHandle = {
   // Restricted session (P1-6). apply() calls this on a delivered `review_component` op (the daemon's trigger);
   // exposed on the handle too so a test/host can drive the pane directly without a live daemon.
   reviewComponent(component: ReviewableComponent, onApproved?: () => void): void;
+  // The Socratic lesson the driver paints (the host pulls the first state into it and wires the
+  // composer to it).
+  lesson: Lesson;
+  // Re-read the session's usage and re-mount the pinned status bar (keys and tokens).
+  refreshCostMeter(): Promise<void>;
 };
 
 export class LiveDriver {
@@ -195,7 +205,12 @@ export class LiveDriver {
     // The client wall clock for the component_crash event's atMs (ADR-0010 client clock seam). Defaults
     // to a zero clock so a test without one still produces a deterministic event.
     private readonly clock: () => number = () => 0,
-  ) {}
+  ) {
+    this.lesson = new Lesson(shell, client);
+  }
+
+  // The Socratic lesson: the `track` and `text` ops paint it, the composer sends through it.
+  readonly lesson: Lesson;
 
   // Apply one CanvasOp to the Shell. Pure dispatch on op type — each op mirrors the daemon route it
   // was delivered from. Synchronous: the only async work is a gate advance the learner triggers
@@ -236,32 +251,16 @@ export class LiveDriver {
         if (op.persistent) this.shell.showPersistentNotice(op.text, op.level);
         else this.shell.showNotice(op.text, op.level);
         break;
-      case "trace":
-        // A TRANSIENT reasoning trace the daemon pushed straight to the live sink (not Canvas state):
-        // the model's live thinking, folded DIM under the "thinking…" line (THINKING-TRACES). The agent
-        // throttled it; the daemon never journaled or stored it. showThinkingTrace renders it bounded
-        // and shares the thinking line's lifecycle (cleared on the next mount). Never round-trips,
-        // never stored — just shown. FOLDED BY DEFAULT (progress-UX design §2c): the raw model monologue
-        // is dev-useful but learner-noise, so it surfaces only when TUITOR_SHOW_REASONING is set. The wire
-        // still carries the trace (the daemon stays honest); the renderer just declines to draw it.
-        if (process.env.TUITOR_SHOW_REASONING) this.shell.showThinkingTrace(op.text);
-        break;
-      case "tool":
-        // A TRANSIENT tool-activity ping (progress-UX design §4): one dim row in the progress tree,
-        // mutated in place start→end (✔/✖ on end). Pushed straight to the live sink, never journaled or
-        // stored — a re-attaching renderer never re-sees a past tree.
-        this.shell.showToolActivity(op);
+      case "track":
+        this.lesson.apply(op.state, op.changes);
         break;
       case "text":
-        // A TRANSIENT streaming-prose ping: the tutor's final answer streaming as the one full-contrast
-        // tail in the tree, destroyed/replaced by the journaled markdown card on the turn's mount. Pushed
-        // straight to the live sink, never journaled or stored.
-        this.shell.streamProse(op.text);
+        this.lesson.text(op.text);
         break;
       case "usage":
-        // A TRANSIENT live-usage ping: restamps the tree header's right-aligned usage cell (a MIRROR of
-        // the in-flight usage; the durable cumulative number stays in the footer status bar). Pushed
-        // straight to the live sink, never journaled or stored.
+        // A TRANSIENT live-usage ping: restamps the thinking line's usage cell (a MIRROR of the in-flight
+        // usage; the durable cumulative number stays in the footer status bar). Pushed straight to the
+        // live sink, never journaled or stored.
         this.shell.setLiveUsage(op.totalTokens, op.costUsd);
         break;
       case "review_component":
@@ -747,35 +746,12 @@ export class LiveDriver {
         mastery: [],
         reviewDebt: 0,
         ...(meter ? { usage: meter } : {}),
+        keys: this.lesson.teaching ? LESSON_KEYS : ASK_KEYS,
       },
       "pinned",
     );
     this.mounted.set(handle, renderable);
     this.statusBarHandle = handle;
-  }
-
-  // Drive the pinned plan SPINE from the AUTHORITATIVE syllabus (Phase 3c — the review found setSpine had
-  // zero production callers, so the spine stayed collapsed at height 0 in a real `tuitor learn` session even
-  // though the shell capability + unit tests were correct). This is the read side the host wires (live.ts):
-  // after a syllabus-mutating tool op (proposeSyllabus/ratifySyllabus/progressSyllabus) the daemon's arc has
-  // moved, so read `syllabusState` and re-stamp the shell's own you-are-here rail with its ratified entries +
-  // `current`. The `track` is a placeholder — the route resolves the session's own Track when the slug is
-  // unknown (dispatch.ts: the agent can't name the slug either, so the route falls back to trackOfSession),
-  // which is the SAME read the agent's overview-map already makes every turn, so it surfaces no new taint.
-  // setSpine collapses the rail to zero height for an empty/un-ratified arc, so a no-plan session is unchanged.
-  // Loud on a read failure — never swallowed (CLAUDE.md). The spine is display-only (no revisit wake), so it
-  // never steals the Tab target from a live widget.
-  async refreshSpine(): Promise<void> {
-    const res = (await this.client.call({ method: "syllabusState", params: { track: "live" } }))
-      .result;
-    if (res.outcome === "refusal") {
-      throw new Error(`syllabusState refused: ${res.refusal.reason}`);
-    }
-    if (res.outcome === "error") {
-      throw new Error(`syllabusState failed: ${res.error.message}`);
-    }
-    const state = SyllabusState.parse(res.value);
-    this.shell.setSpine(state.entries, state.current);
   }
 
   private applyPatch(op: Extract<CanvasOp, { type: "patch" }>): void {
@@ -876,5 +852,7 @@ export function driveLive(
     },
     active: () => driver.active(),
     reviewComponent: (component, onApproved) => driver.reviewComponent(component, onApproved),
+    lesson: driver.lesson,
+    refreshCostMeter: () => driver.refreshCostMeter(),
   };
 }

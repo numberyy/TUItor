@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Provenance } from "./common";
+import { Exchange } from "./turn";
 
 // Item content schema v1 (plans/11 §4). A reviewable thing: born as a proposal,
 // becomes real only after ratification, then enters the schedule. Carries everything
@@ -210,5 +211,7 @@ export const ExportState = z.object({
   concepts: z.array(z.object({ id: z.string(), track: z.string(), label: z.string() })),
   items: z.array(Item),
   grades: z.array(z.object({ item: z.string(), fsrsGrade: z.string(), recordedMs: z.number() })),
+  // The Socratic loop's record (spec 12 §6): every question, reply and verdict, per Track.
+  exchanges: z.array(Exchange.extend({ track: z.string() })),
 });
 export type ExportState = z.infer<typeof ExportState>;

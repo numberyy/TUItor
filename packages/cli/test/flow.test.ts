@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Dispatch, openDb } from "@tuitor/daemon";
-import {
-  DEFAULT_WARM_WINDOW_MS,
-  type Digest,
-  type DispatchRequest,
-  PROTOCOL_VERSION,
-} from "@tuitor/schemas";
+import { DEFAULT_WARM_WINDOW_MS, type DispatchRequest, PROTOCOL_VERSION } from "@tuitor/schemas";
 import {
   askClosingLine,
   type Caller,
@@ -184,44 +179,30 @@ describe("learn create-or-reopen", () => {
     expect(b.session).toBe("sB");
   });
 
-  test("posture (G1) threads through learn -> learnTrack -> the opening Digest", async () => {
+  test("posture (G1) threads through learn -> learnTrack -> the Session", async () => {
     const d = new Dispatch(openDb(":memory:"));
     let t = 1000;
     const clock = () => (t += 1000);
-    // `tuitor ask` opens with posture "answer"; the daemon stamps it on the opening wake.
-    await learn(
-      inProcessCaller(d, "sA"),
-      "big-O of binary search",
-      deps("sA", clock),
-      undefined,
-      "answer",
-    );
-    const got: Digest[] = [];
-    d.subscribe("sA", (dg) => got.push(dg));
-    // The opening learner_message (what runAsk seeds) wakes the agent with the posture attached.
-    d.handle({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "sA-msg",
-      caller: "renderer",
-      method: "emitEvent",
-      params: { event: { kind: "learner_message", atMs: clock(), text: "big-O of binary search" } },
-      context: { nowMs: t, session: "sA" },
-    });
-    expect(got[0]?.posture).toBe("answer");
-
-    // `tuitor learn` opens with posture "teach"; a learn with no posture omits it (the daemon default).
+    const postureOf = (session: string) => {
+      const res = d.handle({
+        protocolVersion: PROTOCOL_VERSION,
+        callId: `${session}-state`,
+        caller: "agent",
+        method: "trackState",
+        params: {},
+        context: { nowMs: t, session },
+      });
+      return res.result.outcome === "ok" ? (res.result.value as { posture: string }).posture : "";
+    };
+    // `tuitor ask` opens with posture "answer"; `tuitor learn` with "teach"; no posture is teach.
+    await learn(inProcessCaller(d, "sA"), "big-O", deps("sA", clock), undefined, "answer");
     await learn(inProcessCaller(d, "sB"), "binary search", deps("sB", clock), undefined, "teach");
-    const teach: Digest[] = [];
-    d.subscribe("sB", (dg) => teach.push(dg));
-    d.handle({
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "sB-msg",
-      caller: "renderer",
-      method: "emitEvent",
-      params: { event: { kind: "learner_message", atMs: clock(), text: "Teach me binary search" } },
-      context: { nowMs: t, session: "sB" },
-    });
-    expect(teach[0]?.posture).toBe("teach");
+    await learn(inProcessCaller(d, "sC"), "rust", deps("sC", clock));
+    expect([postureOf("sA"), postureOf("sB"), postureOf("sC")]).toEqual([
+      "answer",
+      "teach",
+      "teach",
+    ]);
   });
 
   test("learn stores the clean mechanical title, never the raw request prose", async () => {

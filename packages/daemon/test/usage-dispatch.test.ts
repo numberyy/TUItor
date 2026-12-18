@@ -5,7 +5,7 @@ import { req } from "./helpers";
 
 // The cost meter (v0.2; prerequisites "cost meter"): reportUsage folds each turn's measured usage
 // into the session cumulative and is journaled; sessionUsage reads the cumulative for the status
-// bar. Both are daemon-instance state, special-cased at Dispatch like emitEvent/setWakePolicy.
+// bar. Both are daemon-instance state, special-cased at Dispatch like emitEvent.
 
 function usageOf(d: Dispatch, session: string, nowMs: number, callId: string): SessionUsage {
   const res = d.handle(req("sessionUsage", {}, nowMs, callId, session, "renderer"));

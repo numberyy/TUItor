@@ -14,7 +14,13 @@ export type MasteryEntry = { concept: string; mastery: number | undefined };
 // undefined until an adapter reports a cost (the scripted adapter reports none); shown as tokens
 // only in that case, never a fake $0.
 export type UsageMeter = { totalTokens: number; costUsd?: number };
-export type StatusBarProps = { mastery: MasteryEntry[]; reviewDebt: number; usage?: UsageMeter };
+// `keys` is a short line of key hints, shown first.
+export type StatusBarProps = {
+  mastery: MasteryEntry[];
+  reviewDebt: number;
+  usage?: UsageMeter;
+  keys?: string;
+};
 
 // A five-cell coarse bar. Unexplored renders as dim dots so the eye reads "no evidence yet".
 function bar(m: number | undefined): TextChunk {
@@ -50,7 +56,7 @@ export const statusBarPrefab: PrefabDef<StatusBarProps> = {
       paddingRight: 1,
       backgroundColor: "#252526",
     });
-    const chunks: TextChunk[] = [];
+    const chunks: TextChunk[] = props.keys ? [fg(theme.muted)(props.keys)] : [];
     props.mastery.forEach((e, i) => {
       if (i > 0) chunks.push(fg(theme.muted)("  "));
       chunks.push(fg(theme.text)(`${e.concept} `), bar(e.mastery));

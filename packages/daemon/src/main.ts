@@ -116,16 +116,15 @@ export async function runDaemon(
       socketPath: paths.socketPath,
       dataDir: paths.dataDir,
     });
-    // The daemon's wake timer (P1-1): drive each live session's EventDigest idle/burst-flush path on
-    // a fixed interval, so an idle learner past the threshold wakes the agent and a buffered mechanical
-    // burst surfaces without a later inbound event (the gap the audit named — tick() had no runtime
-    // caller). The interval reads AMBIENT wall time (Date.now) and passes it into tickSessions — this is
+    // The daemon's wake timer (P1-1): drive each live session's EventDigest burst-flush path on a fixed
+    // interval, so a buffered mechanical burst surfaces without a later inbound event (the gap the audit
+    // named — tick() had no runtime caller). The interval reads AMBIENT wall time (Date.now) and passes it into tickSessions — this is
     // the one ambient-clock read in the daemon process, and it is safe BECAUSE a tick produces transient
     // wakes only (never a journaled call), so it never enters byte-stable replay: replay re-drives the
     // journaled requests through a fresh Dispatch and never runs this timer (ADR-0010 governs the
     // journaled path, where the time is the injected req.context.nowMs, never read ambiently). Cleared on
-    // shutdown so no timer leaks past the daemon. The cadence is well under the coalesce window (5s) and
-    // idle threshold (90s) so neither slips a whole window; env-overridable for tests.
+    // shutdown so no timer leaks past the daemon. The cadence is well under the coalesce window (5s) so
+    // it never slips a whole window; env-overridable for tests.
     const tickRaw = env.TUITOR_TICK_INTERVAL_MS;
     const tickIntervalMs = tickRaw ? Number.parseInt(tickRaw, 10) : 1_000;
     wakeTimer = setInterval(() => dispatch.tickSessions(Date.now()), tickIntervalMs);

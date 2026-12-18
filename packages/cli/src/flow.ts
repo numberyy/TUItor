@@ -247,10 +247,11 @@ export async function learn(
   topic: string,
   deps: FlowDeps,
   syllabus?: { concepts: string[]; approved: string[] },
-  // The opening posture (G1): `tuitor ask`→"answer" (a concise answer, no syllabus), `tuitor learn`→
-  // "teach" (the full curriculum). Threaded onto learnTrack so the daemon stamps the OPENING Digest.
-  // Omitted ⇒ the daemon's teach default (byte-identical with the pre-G1 path).
+  // The sitting's posture (G1): `tuitor ask`→"answer" (a plain chat), `tuitor learn`→"teach" (the
+  // Socratic loop). Stored on the Session. Omitted ⇒ the daemon's teach default.
   posture?: SessionPosture,
+  // The level the Track aims for (`--mastery` → 5). Omitted ⇒ the Track keeps its own (4 when new).
+  targetLevel?: number,
 ): Promise<{
   track: string;
   session: string;
@@ -284,7 +285,13 @@ export async function learn(
   const opened = okValue(
     await caller.send(
       "learnTrack",
-      { track, topic: titleTrack(topic), session, ...(posture ? { posture } : {}) },
+      {
+        track,
+        topic: titleTrack(topic),
+        session,
+        ...(posture ? { posture } : {}),
+        ...(targetLevel !== undefined ? { targetLevel } : {}),
+      },
       deps.clock(),
     ),
   ) as { reopened: boolean };

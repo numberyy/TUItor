@@ -18,7 +18,6 @@ const CONFIG: ApiKeyConfig = {
   provider: "anthropic",
   model: "claude-haiku-4-5-20251001",
   apiKey: "test-key-never-used",
-  contextBudget: 150_000,
 };
 
 const REQUEST: JudgeRequest = {

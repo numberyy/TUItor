@@ -41,20 +41,50 @@ const STATE: ExportState = {
   concepts: [{ id: "c1", track: "trk", label: "Borrowing" }],
   items: [ITEM],
   grades: [{ item: "i1", fsrsGrade: "good", recordedMs: 1000 }],
+  exchanges: [
+    {
+      track: "trk",
+      turn: 1,
+      phase: "placement",
+      question: {
+        concept: "borrowing",
+        targetLevel: 1,
+        form: "recall",
+        kind: "free",
+        text: "What does &x lend?",
+        modelAnswer: "a shared reference",
+      },
+      reply: { kind: "text", text: "a reference" },
+      verdict: "correct",
+    },
+  ],
 };
 
 describe("toJsonl — kind-tagged, line-delimited, container-before-reference order", () => {
-  test("emits one JSON object per line, each tagged with its kind, subjects→tracks→concepts→items→grades", () => {
+  test("emits one JSON object per line, each tagged with its kind, subjects→tracks→concepts→items→grades→exchanges", () => {
     const lines = toJsonl(STATE).split("\n");
-    expect(lines.length).toBe(5);
+    expect(lines.length).toBe(6);
     const parsed = lines.map((l) => JSON.parse(l) as Record<string, unknown> & { kind: string });
-    expect(parsed.map((p) => p.kind)).toEqual(["subject", "track", "concept", "item", "grade"]);
+    expect(parsed.map((p) => p.kind)).toEqual([
+      "subject",
+      "track",
+      "concept",
+      "item",
+      "grade",
+      "exchange",
+    ]);
     // The container rows are flat (kind + fields); the item row nests the whole Item under `item`.
     expect(parsed[0]).toEqual({ kind: "subject", id: "subject:rust", label: "Rust" });
     expect(parsed[1]).toEqual({ kind: "track", id: "trk", topic: "Rust", subject: "subject:rust" });
     expect(parsed[2]).toEqual({ kind: "concept", id: "c1", track: "trk", label: "Borrowing" });
     expect((parsed[3] as unknown as { item: Item }).item.id).toBe("i1");
     expect(parsed[4]).toEqual({ kind: "grade", item: "i1", fsrsGrade: "good", recordedMs: 1000 });
+    expect(parsed[5]).toMatchObject({
+      kind: "exchange",
+      track: "trk",
+      turn: 1,
+      verdict: "correct",
+    });
   });
 
   test("every line is valid JSON and re-parses to the same record (greppable + re-importable)", () => {
@@ -64,6 +94,8 @@ describe("toJsonl — kind-tagged, line-delimited, container-before-reference or
   });
 
   test("an empty state serializes to an empty string (the caller writes an empty file, never a crash)", () => {
-    expect(toJsonl({ subjects: [], tracks: [], concepts: [], items: [], grades: [] })).toBe("");
+    expect(
+      toJsonl({ subjects: [], tracks: [], concepts: [], items: [], grades: [], exchanges: [] }),
+    ).toBe("");
   });
 });

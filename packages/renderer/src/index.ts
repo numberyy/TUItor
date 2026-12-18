@@ -21,6 +21,7 @@ export {
   type DashTrack,
   runDashboard,
 } from "./dashboard";
+export { Lesson } from "./lesson";
 export {
   type ActivitySource,
   type CanvasSource,

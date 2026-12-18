@@ -72,7 +72,7 @@ describe("startAgent — spawn + config", () => {
       session: "s",
       socketPath: "/run/tuitord.sock",
       dataDir: "/data/tuitor",
-      adapter: "pi",
+      adapter: "model",
     });
   });
 
@@ -330,89 +330,83 @@ describe("startAgent — refusals", () => {
   });
 });
 
-// THINKING-TRACES (daemon side): the agent forwards the model's throttled reasoning via the agentTrace
-// route; the daemon pushes it STRAIGHT to the session's live canvas sink as a transient `trace` CanvasOp.
+// agentText (daemon side): the agent forwards tutor text that is not a turn (an `ask` answer, a failed
+// turn); the daemon pushes it STRAIGHT to the session's live canvas sink as a transient `text` CanvasOp.
 // It is NOT Canvas state and NOT journaled — a transient side channel, exactly like the give-up notice.
-function traceReq(
+function textReq(
   session: string | undefined,
   text: string,
   nowMs: number,
   callId: string,
   caller = "agent",
 ) {
-  return req("agentTrace", { text }, nowMs, callId, session, caller as "agent");
+  return req("agentText", { text }, nowMs, callId, session, caller as "agent");
 }
 
-describe("agentTrace — transient reasoning-trace push (THINKING-TRACES)", () => {
-  test("a trace pushes a transient `trace` CanvasOp straight to the session's live canvas sink", () => {
+describe("agentText — transient tutor-text push", () => {
+  test("agentText pushes a transient `text` CanvasOp straight to the session's live canvas sink", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
     const ops: CanvasOp[] = [];
     d.subscribeCanvas("s", (op) => ops.push(op)); // a live renderer attached to the session's canvas
-    const res = d.handle(traceReq("s", "I should revisit ownership", 10, "c0"));
+    const res = d.handle(textReq("s", "I should revisit ownership", 10, "c0"));
     expect(res.result.outcome).toBe("ok");
-    // Exactly one transient trace reached the live sink — the model's reasoning, folded dim under the
-    // thinking line by the renderer.
     expect(ops).toHaveLength(1);
     const op = ops[0];
-    if (op?.type !== "trace") throw new Error("expected a trace op");
+    if (op?.type !== "text") throw new Error("expected a text op");
     expect(op.text).toBe("I should revisit ownership");
   });
 
-  // Local-first / cache discipline: a trace is NEVER journaled (it is intercepted before the transaction).
-  // Mutation-check: route agentTrace through dispatch()/the journal and a row appears here → RED.
-  test("a trace is NEVER journaled — no row records the reasoning text (local-first)", () => {
+  // agentText is NEVER journaled (it is intercepted before the transaction). Mutation-check: route
+  // agentText through dispatch()/the journal and a row appears here → RED.
+  test("agentText is NEVER journaled — no row records the text", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
     d.subscribeCanvas("s", () => {});
-    d.handle(traceReq("s", "the model's private reasoning", 10, "c0"));
-    // No journal row carries the trace: the reasoning is rendered, never stored or egressed.
+    d.handle(textReq("s", "the model's private reasoning", 10, "c0"));
     const rows = d.journal.all();
-    expect(rows.some((r) => r.request.method === "agentTrace")).toBe(false);
+    expect(rows.some((r) => r.request.method === "agentText")).toBe(false);
     expect(JSON.stringify(rows)).not.toContain("private reasoning");
   });
 
-  // A trace is NOT Canvas state: it is never stored in the mounts, so a renderer that subscribes AFTER a
-  // trace was pushed sees an empty late-attach snapshot (no stale reasoning replayed). Mutation-check:
-  // store the trace in this.canvas instead of pushing straight to the sink and a late subscriber replays it → RED.
-  test("a trace is transient — a later subscriber replays no stale reasoning", () => {
+  // agentText is NOT Canvas state: a renderer that subscribes AFTER it was pushed sees an empty late-attach
+  // snapshot. Mutation-check: store it in this.canvas and a late subscriber replays it → RED.
+  test("agentText is transient — a later subscriber replays none", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
-    d.handle(traceReq("s", "reasoning with NO subscriber attached", 10, "c0")); // dropped — no sink
-    // A renderer attaches AFTER the trace: its late-attach snapshot must be empty (the trace never
-    // entered Canvas state, so it is gone — not replayed as a stale reasoning line).
+    d.handle(textReq("s", "reasoning with NO subscriber attached", 10, "c0")); // dropped — no sink
     const late: CanvasOp[] = [];
     d.subscribeCanvas("s", (op) => late.push(op));
     expect(late).toHaveLength(0);
   });
 
-  test("a trace with no canvas subscriber is dropped, never an error", () => {
+  test("agentText with no canvas subscriber is dropped, never an error", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
     // No subscribeCanvas: the push has nowhere to go and is silently dropped (correct, like every push).
-    const res = d.handle(traceReq("s", "unheard reasoning", 10, "c0"));
+    const res = d.handle(textReq("s", "unheard reasoning", 10, "c0"));
     expect(res.result.outcome).toBe("ok");
   });
 
-  test("a non-agent caller may not forward traces (agent-only side channel)", () => {
+  test("a non-agent caller may not forward tutor text (agent-only side channel)", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
     openSession(db, "s");
     const ops: CanvasOp[] = [];
     d.subscribeCanvas("s", (op) => ops.push(op));
-    const res = d.handle(traceReq("s", "renderer trying to trace", 10, "c0", "renderer"));
+    const res = d.handle(textReq("s", "renderer trying to trace", 10, "c0", "renderer"));
     expect(res.result.outcome).toBe("refusal");
     expect(ops).toHaveLength(0); // nothing pushed — the refusal blocked it
   });
 
-  test("a session-less trace Refuses, never a spurious push", () => {
+  test("session-less agentText Refuses, never a spurious push", () => {
     const db = openDb(":memory:");
     const d = new Dispatch(db);
-    const res = d.handle(traceReq(undefined, "no session", 10, "c0"));
+    const res = d.handle(textReq(undefined, "no session", 10, "c0"));
     expect(res.result.outcome).toBe("refusal");
   });
 });

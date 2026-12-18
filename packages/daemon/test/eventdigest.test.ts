@@ -9,7 +9,6 @@ import { EventDigest, WAKE_POLICY, WAKE_POLICY_VERSION, type WakePolicy } from "
 
 const POLICY = WAKE_POLICY;
 const W = POLICY.coalesceWindowMs; // 5_000
-const IDLE = POLICY.idleThresholdMs; // 90_000
 
 function answered(atMs: number, item = "i", correct = true): Event {
   return { kind: "quiz_answered", atMs, item, correct };
@@ -19,9 +18,9 @@ function message(atMs: number, text = "why?"): Event {
 }
 
 describe("Wake-policy table is pinned and exhaustive", () => {
-  test("the policy version is 3 (a behavior change is a deliberate bump, not silent drift)", () => {
-    expect(WAKE_POLICY_VERSION).toBe(3);
-    expect(POLICY.version).toBe(3);
+  test("the policy version is 4 (a behavior change is a deliberate bump, not silent drift)", () => {
+    expect(WAKE_POLICY_VERSION).toBe(4);
+    expect(POLICY.version).toBe(4);
   });
 
   test("every event kind has a wake behavior (exhaustive over the EventKind union)", () => {
@@ -148,37 +147,6 @@ describe("Immediate wake bypasses the window and preserves ordering", () => {
   });
 });
 
-describe("Idle wake", () => {
-  test("idle fires exactly at the threshold, not one-before", () => {
-    const ed = new EventDigest("s");
-    ed.ingest(answered(0));
-    ed.flush(); // clear the burst so only idle is in play
-    expect(ed.tick(IDLE - 1)).toEqual([]); // one-before
-    const out = ed.tick(IDLE); // exactly at
-    expect(out.length).toBe(1);
-    expect(out[0]?.reason).toBe("idle");
-    expect(out[0]?.idleMs).toBe(IDLE);
-  });
-
-  test("a pending burst precedes an idle wake at the same tick (the burst happened first)", () => {
-    // Window long-closed and idle past threshold at one tick: both fire, burst first.
-    const ed = new EventDigest("s");
-    ed.ingest(answered(0));
-    const out = ed.tick(IDLE); // closes the burst AND crosses idle
-    expect(out.length).toBe(2);
-    expect(out[0]?.reason).toBe("mechanical_burst");
-    expect(out[1]?.reason).toBe("idle");
-  });
-
-  test("idle wakes once per quiet stretch, not on every tick", () => {
-    const ed = new EventDigest("s");
-    ed.ingest(answered(0));
-    ed.flush();
-    expect(ed.tick(IDLE).length).toBe(1);
-    expect(ed.tick(IDLE + 1)).toEqual([]); // already woke; no re-wake
-  });
-});
-
 describe("Digests compose Registrar records", () => {
   test("mastery deltas handed in ride the composed Digest", () => {
     const ed = new EventDigest("s");
@@ -226,20 +194,9 @@ describe("Custom policy still honors the contract", () => {
 });
 
 // --- v0.2: stream-shaped struggle derivation (doc 6 §4) -----------------------------------
-// Each measure derives under the injected clock and each is provable-red: idle (the idle Digest
-// carries idleMs in the struggle picture), pause structure (gaps + longest within a window), and
-// the wrong-resubmit burst (a run of consecutive incorrect answers on one Item).
-
-describe("Stream-shaped struggle: idle", () => {
-  test("the idle wake's struggle picture carries the idle stretch", () => {
-    const ed = new EventDigest("s");
-    ed.ingest(answered(0));
-    ed.flush();
-    const out = ed.tick(IDLE);
-    expect(out[0]?.reason).toBe("idle");
-    expect(out[0]?.struggle?.idleMs).toBe(IDLE);
-  });
-});
+// Each measure derives under the injected clock and each is provable-red: pause structure (gaps +
+// longest within a window) and the wrong-resubmit burst (a run of consecutive incorrect answers on
+// one Item).
 
 describe("Stream-shaped struggle: pause structure", () => {
   test("inter-event gaps inside a window become the pause profile (count + longest)", () => {
@@ -328,105 +285,5 @@ describe("Struggle composition: stream + record into one picture", () => {
     expect(s?.recentBurst).toBeDefined();
     expect(s?.wrongStreaks).toBeUndefined();
     expect(s?.immediateRevealRate).toBeUndefined();
-  });
-});
-
-// --- v0.2: per-session wake-policy overrides (set_wake_policy) -----------------------------
-
-describe("Wake-policy overrides: suppress drops the wake but records the event", () => {
-  test("a suppressed mechanical kind produces no wake and never coalesces", () => {
-    const ed = new EventDigest("s");
-    ed.setOverrides({ quiz_answered: { wake: "suppress" } });
-    expect(ed.ingest(answered(0, "i", false))).toEqual([]);
-    expect(ed.ingest(answered(100, "i", false))).toEqual([]);
-    // Suppressed events never entered the coalescing window: flush yields no burst Digest.
-    expect(ed.flush()).toEqual([]);
-  });
-
-  test("a suppressed event STILL updates the struggle measures (recorded, not woken)", () => {
-    const ed = new EventDigest("s");
-    ed.setOverrides({ quiz_answered: { wake: "suppress" } });
-    ed.ingest(answered(0, "i", false));
-    ed.ingest(answered(100, "i", false));
-    ed.ingest(answered(200, "i", false));
-    // The wake was suppressed, but the burst was observed: it surfaces on the next idle wake.
-    const out = ed.tick(200 + IDLE);
-    expect(out[0]?.reason).toBe("idle");
-    expect(out[0]?.struggle?.recentBurst).toEqual({ item: "i", wrongResubmits: 3 });
-  });
-
-  test("suppressing the learner message drops its immediate wake", () => {
-    const ed = new EventDigest("s");
-    ed.setOverrides({ learner_message: { wake: "suppress" } });
-    expect(ed.ingest(message(0, "explain"))).toEqual([]);
-  });
-});
-
-// --- G1: opening posture stamped on the FIRST composed Digest only -------------------------
-
-describe("Opening posture (G1)", () => {
-  test("the posture set before the first wake rides ONLY the opening Digest", () => {
-    const ed = new EventDigest("s");
-    ed.setOpeningPosture("answer");
-    const first = ed.ingest(message(0, "big-O of binary search"));
-    expect(first[0]?.posture).toBe("answer");
-    // A later wake omits posture — the agent inherits the one it already read (absent ⇒ teach).
-    const second = ed.ingest(message(1000, "follow-up"));
-    expect(second[0]?.posture).toBeUndefined();
-  });
-
-  test("teach posture stamps the opening Digest the same way", () => {
-    const ed = new EventDigest("s");
-    ed.setOpeningPosture("teach");
-    expect(ed.ingest(message(0, "teach me binary search"))[0]?.posture).toBe("teach");
-  });
-
-  test("with no posture set, the opening Digest carries none (the teach default, absent on the wire)", () => {
-    const ed = new EventDigest("s");
-    expect(ed.ingest(message(0, "hi"))[0]?.posture).toBeUndefined();
-  });
-
-  test("posture rides a coalesced burst's opening Digest too (first composed, not first ingest)", () => {
-    const ed = new EventDigest("s");
-    ed.setOpeningPosture("answer");
-    // No immediate wake yet (a mechanical kind coalesces); the FIRST composed Digest is the burst flush.
-    ed.ingest(answered(0, "i", true));
-    expect(ed.flush()[0]?.posture).toBe("answer");
-  });
-});
-
-describe("Wake-policy overrides: precedence and coalesceMs", () => {
-  test("an override to immediate wakes a normally-coalescing kind now", () => {
-    const ed = new EventDigest("s");
-    ed.setOverrides({ quiz_answered: { wake: "immediate" } });
-    const out = ed.ingest(answered(0, "i", true));
-    expect(out.length).toBe(1);
-    expect(out[0]?.reason).toBe("mechanical_burst");
-    expect(out[0]?.summaries[0]).toContain("answered correctly");
-  });
-
-  test("a per-kind coalesceMs override changes that burst's window length", () => {
-    const ed = new EventDigest("s");
-    ed.setOverrides({ quiz_answered: { wake: "coalesce", coalesceMs: 10 } });
-    ed.ingest(answered(0));
-    const out = ed.ingest(answered(10)); // exactly at the overridden edge -> closes
-    expect(out.length).toBe(1);
-    expect(out[0]?.reason).toBe("mechanical_burst");
-  });
-
-  test("the override never edits the static table (the default still governs un-overridden kinds)", () => {
-    const ed = new EventDigest("s");
-    ed.setOverrides({ quiz_answered: { wake: "suppress" } });
-    // step_advanced was not overridden: it still coalesces per the static table.
-    expect(ed.ingest({ kind: "step_advanced", atMs: 0, handle: "h", from: 0, to: 1 })).toEqual([]);
-    expect(ed.flush().length).toBe(1);
-  });
-
-  test("setOverrides({}) clears prior overrides (the session-end clearing contract)", () => {
-    const ed = new EventDigest("s");
-    ed.setOverrides({ quiz_answered: { wake: "suppress" } });
-    ed.setOverrides({}); // cleared
-    ed.ingest(answered(0));
-    expect(ed.flush().length).toBe(1); // back to coalescing
   });
 });

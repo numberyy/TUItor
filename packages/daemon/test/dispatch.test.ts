@@ -11,7 +11,6 @@ import {
   recordGatedSession,
   recordJudgeSession,
   recordSampleSession,
-  recordWakePolicySession,
   req,
 } from "./helpers";
 
@@ -489,36 +488,6 @@ describe("Verification replay (the v0.1 integration suite, ADR-0010)", () => {
         : null,
     );
     expect(verdicts).toEqual([true, false]);
-  });
-
-  // The v0.2 set_wake_policy fixture (step 4): a session that applies per-session wake overrides,
-  // records struggle, and re-clears the overrides. The wake-policy calls are journaled like any
-  // dispatch call, so verification replay re-drives them byte-identically over a fresh DB.
-  const WAKE_FIXTURE = join(import.meta.dir, "fixtures", "wake-fix.json");
-  function loadWake(): JournalEntry[] {
-    return JSON.parse(readFileSync(WAKE_FIXTURE, "utf8")) as JournalEntry[];
-  }
-
-  test("the checked-in wake-policy fixture verifies against a fresh Dispatch", () => {
-    expect(verify(loadWake()).ok).toBe(true);
-  });
-
-  test("a freshly recorded wake-policy session re-verifies (overrides are replay-stable)", () => {
-    const { d } = mk();
-    recordWakePolicySession(d);
-    expect(verify(d.journal.read("wake-fix")).ok).toBe(true);
-  });
-
-  test("the recording captures the wake-policy overrides and the unknown-kind Refusal", () => {
-    const entries = loadWake();
-    const calls = entries.filter((e) => e.request.method === "setWakePolicy");
-    // Three setWakePolicy calls: suppress, the unknown-kind (Refused), and the clear.
-    expect(calls.length).toBe(3);
-    const refused = calls.filter((e) => e.response.result.outcome === "refusal");
-    expect(refused.length).toBe(1);
-    if (refused[0]?.response.result.outcome === "refusal") {
-      expect(refused[0].response.result.refusal.refused).toBe("setWakePolicy");
-    }
   });
 
   // The v0.2 daemon-judge fixture (step 5): an explain-back session judged ONLINE — two judged Items

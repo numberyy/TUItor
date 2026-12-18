@@ -344,11 +344,10 @@ export function readSource(
 // The pure learn decision: given the raw CLI argument, decide the Track label, what the TRANSCRIPT shows
 // (`display`), and what the AGENT receives (`agentSeed`), and whether this is an ingestion. These two are
 // deliberately separate: TUItor NEVER rewrites the learner's words into the teaching instruction and then
-// shows that as a "you said" line. The teaching arc — propose+ratify a syllabus before the first activity,
-// sized to the topic — is the agent's job, driven by the system prompt (prompt.ts) + the teach posture on
-// the Digest and enforced by the server-side encode-before-test gate, not smuggled into the seed.
-// runLearn calls this and then does the I/O (restriction + learn + live session); keeping it pure lets the
-// tests pin the behavior without a socket or renderer.
+// shows that as a "you said" line. The Socratic loop (spec 12 Phase 1) uses only the label and the
+// ingestion facts: it does not send `display` or `agentSeed` yet (whether file lessons stay is spec 12
+// decision 3). runLearn calls this and then does the I/O (restriction + learn + live session); keeping it
+// pure lets the tests pin the behavior without a socket or renderer.
 export function buildLearnPlan(arg: string): {
   label: string;
   display: string;

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTestRenderer } from "@opentui/core/testing";
 import { type DaemonRunHandle, runDaemon } from "@tuitor/daemon";
-import { LiveDriver } from "@tuitor/renderer";
+import type { LiveDriver } from "@tuitor/renderer";
 import type { CanvasOp } from "@tuitor/schemas";
 import { PROTOCOL_VERSION } from "@tuitor/schemas";
 import { call, connectOrSpawn, disconnect } from "../src/client";
@@ -12,7 +12,6 @@ import {
   coalesceSingleFlight,
   liveActivity,
   makeLiveOnApplied,
-  SocketDispatchClient,
   startLiveSession,
 } from "../src/live";
 import { reapDaemonsForDataDir } from "./daemon-reap";
@@ -146,16 +145,13 @@ beforeEach(async () => {
   writeFileSync(scriptPath, JSON.stringify(SCRIPT));
   priorScript = process.env.TUITOR_AGENT_SCRIPT;
   process.env.TUITOR_AGENT_SCRIPT = scriptPath;
-  // Neutralize the daemon's ambient idle/burst-flush tick (main.ts wakeTimer) for these
-  // deliberately-driven sessions. The tick reads WALL-CLOCK Date.now(), but this test journals
-  // events against an INJECTED monotonic clock (~1e6 ms), so nowMs − lastEventMs is always far
-  // past the 90s idle threshold: the very first tick that lands while the window is empty emits an
-  // unscripted `idle` wake. The scripted adapter is (by design) strict — an unmatched digest is a
-  // loud ScriptError that crashes the agent, the supervisor respawns it with a fresh cursor, and the
-  // follow-up mount never arrives — so a wall-clock tick firing in a gap between deliberate steps
-  // flaked the run (~1/3 here). These tests drive every wake themselves and do NOT exercise idle
-  // (idle-wake behavior is covered by eventdigest/tick-sessions); an interval well past the test
-  // lifetime means the ambient tick never fires here. The env knob is the seam main.ts documents.
+  // Neutralize the daemon's ambient burst-flush tick (main.ts wakeTimer) for these deliberately-driven
+  // sessions. The tick reads WALL-CLOCK Date.now(), but this test journals events against an INJECTED
+  // monotonic clock (~1e6 ms), so the first tick would flush any open burst at once, at a moment the
+  // script does not expect. The scripted adapter is (by design) strict — an unmatched digest is a loud
+  // ScriptError that crashes the agent — so these tests drive every wake themselves (the tick is
+  // covered by tick-sessions); an interval well past the test lifetime means it never fires here. The
+  // env knob is the seam main.ts documents.
   env = { ...process.env, TUITOR_DATA_DIR: dir, TUITOR_TICK_INTERVAL_MS: "3600000" };
   daemon = await runDaemon(env);
   // runDaemon spawns a real daemon process; under full-suite CPU contention the bind can outrun the
@@ -332,122 +328,95 @@ test("a scripted-agent live session: seed wakes the agent, the quiz push renders
   // trips a clear per-wait error, never a bare test-timeout — and the happy path exits in ~seconds.
 }, 120_000);
 
-// Phase 3c END-TO-END: the pinned plan SPINE actually RENDERS in a live session, driven by the REAL op
-// stream. The prior 3c tests proved setSpine and refreshSpine in ISOLATION (a stubbed driver / a
-// ScriptedClient), but NEVER that a `tool` CanvasOp END for ratifySyllabus — the op ONLY the pi adapter
-// emits, so the scripted-agent path never exercised it — flows through the live makeLiveOnApplied hook to
-// a VISIBLE rail. This is that chain end-to-end: a REAL tuitord, a Syllabus ratified through the real
-// socket, then the live onApplied seam driven with an INJECTED ratifySyllabus `tool` op (phase:end), and
-// captureCharFrame asserting the you-are-here rail is drawn with the ratified labels + the ◉ marker. It
-// FAILS if the rail is not actually rendered (the bug the audit reported live). No agent/model/tokens —
-// the ratify is direct renderer-caller dispatch and the op is injected, exactly as the pi adapter would.
-test("a ratifySyllabus tool-op END renders the you-are-here plan spine end-to-end (3c live)", async () => {
-  const SPINE_SESSION = "live-spine-sess";
-  const SPINE_TRACK = "track:live-spine";
+// The Socratic lesson paints from the record (spec 12 §6.6): the turns are written through the REAL
+// socket (the test stands in for the agent: no model), the daemon restarts on the same data dir, and a
+// fresh attach must show the skill map, the history and the open question. An answer typed in the
+// composer then round-trips through `answer` and the pushed `track` op.
+test("a lesson paints from the record after a daemon restart, and an answer round-trips", async () => {
+  const S2 = "live-socratic-sess";
   const conn = await connectOrSpawn(env);
   let t = 2_000_000;
   const clock = () => (t += 1000);
-  const rcall = (callId: string, method: string, params: Record<string, unknown>) =>
-    call(conn, {
+  const send = async (caller: "agent" | "renderer", method: string, params: object) => {
+    const res = await call(conn, {
       protocolVersion: PROTOCOL_VERSION,
-      callId,
-      caller: "renderer",
+      callId: `soc-${t}`,
+      caller,
       method,
       params,
-      context: { nowMs: clock(), session: SPINE_SESSION },
+      context: { nowMs: clock(), session: S2 },
     });
-  // Open the Track + Session, author the Concepts, propose + ratify the plan — all through the REAL
-  // socket, so the daemon owns a genuinely-ratified arc the spine must read (not a fixture).
-  await rcall("spine-track", "learnTrack", {
-    track: SPINE_TRACK,
+    expect(res.result.outcome).toBe("ok");
+  };
+  await send("renderer", "learnTrack", {
+    track: "track:live-soc",
     topic: "Binary search",
-    session: SPINE_SESSION,
+    session: S2,
+    posture: "teach",
   });
-  const CONCEPTS: [string, string][] = [
-    ["c-mid", "The midpoint check"],
-    ["c-inv", "Loop invariant"],
-    ["c-log", "Why O(log n)"],
-  ];
-  for (const [id, label] of CONCEPTS) {
-    await rcall(`spine-uc-${id}`, "upsertConcept", {
-      id,
-      label,
-      track: SPINE_TRACK,
-      prereqs: [],
-      session: SPINE_SESSION,
-    });
-  }
-  await rcall("spine-prop", "proposeSyllabus", {
-    track: SPINE_TRACK,
-    concepts: ["c-mid", "c-inv", "c-log"],
-    session: SPINE_SESSION,
+  await send("agent", "tutorTurn", {
+    turn: 1,
+    plan: [
+      { id: "halving", label: "rule out half" },
+      { id: "invariant", label: "target stays in range" },
+      { id: "bounds", label: "lo and hi updates" },
+      { id: "complexity", label: "why log n" },
+    ],
+    question: {
+      concept: "halving",
+      targetLevel: 2,
+      form: "recall",
+      kind: "free",
+      text: "What does one comparison rule out?",
+      modelAnswer: "half the range",
+    },
   });
-  await rcall("spine-rat", "ratifySyllabus", {
-    track: SPINE_TRACK,
-    approved: ["c-mid", "c-inv", "c-log"],
+  await send("renderer", "answer", { kind: "text", text: "half of the range" });
+  await send("agent", "tutorTurn", {
+    turn: 2,
+    grade: { verdict: "correct" },
+    question: {
+      concept: "invariant",
+      targetLevel: 1,
+      form: "recall",
+      kind: "mcq",
+      text: "Where can the target be?",
+      options: ["in lo..hi", "anywhere", "at mid"],
+      answerIndex: 0,
+      modelAnswer: "in lo..hi",
+    },
   });
+  disconnect(conn);
+  await daemon.stop();
+  daemon = await runDaemon(env);
 
-  const setup = await createTestRenderer({ width: 90, height: 28 });
-  const live = await startLiveSession(conn, SPINE_SESSION, {
+  const conn2 = await connectOrSpawn(env);
+  const setup = await createTestRenderer({ width: 90, height: 30 });
+  const live = await startLiveSession(conn2, S2, {
     clock,
     makeRenderer: async () => setup.renderer,
     mode: "alternate-screen",
   });
   try {
-    // Before the syllabus op arrives the rail is collapsed (no plan committed on screen yet).
-    await setup.renderOnce();
-    expect(setup.captureCharFrame()).not.toContain("The midpoint check");
+    const frame = await waitForFrame(setup, "A) in lo..hi");
+    expect(frame).toContain("Binary search · placement 2/4 · target 4");
+    expect(frame).toContain("rule out half");
+    expect(frame).toContain("What does one comparison rule out?");
+    expect(frame).toContain("you   › half of the range");
+    expect(frame).toContain("✓ right");
+    expect(frame).toContain("Where can the target be?");
+    expect(frame).toContain("◀ now");
+    expect(frame).not.toContain("tutor is thinking");
+    expect(await waitForFrame(setup, "tab → p progress")).toContain("│ due 0");
 
-    // Mimic the real mid-turn shape the audit hit: a flow lesson card already on the transcript when the
-    // ratify op lands, so the test would catch the transcript bleeding up into the rail (the layout bug).
-    live.shell.setThinking(true);
-    const driver = new LiveDriver(
-      live.shell,
-      new SocketDispatchClient(conn, SPINE_SESSION, clock),
-      liveActivity(SPINE_SESSION),
-    );
-    driver.apply({
-      type: "mount",
-      handle: "lesson-1",
-      artifact: {
-        kind: "prefab",
-        name: "markdown",
-        props: { text: "Binary search repeatedly halves the search range." },
-      },
-      placement: "flow",
-    } as CanvasOp);
-
-    // Drive the REAL production hook with the INJECTED ratifySyllabus tool END op — exactly what the pi
-    // adapter forwards (toolName === the Dispatch method). This is the chain the scripted agent never
-    // exercised: makeLiveOnApplied → coalesced refreshSpine → syllabusState({track:"live"}) → setSpine.
-    const onApplied = makeLiveOnApplied();
-    onApplied(
-      { type: "tool", phase: "end", id: "rat-op", name: "ratifySyllabus" } as CanvasOp,
-      driver,
-    );
-
-    // Poll a few frames for the coalesced async refresh (a socket round-trip) to land the rail.
-    let frame = "";
-    for (let i = 0; i < 80; i++) {
-      await setup.renderOnce();
-      frame = setup.captureCharFrame();
-      if (frame.includes("The midpoint check")) break;
-      await Bun.sleep(25);
-    }
-    // The rail is VISIBLE with every ratified Concept label and the you-are-here ◉ marker on the cursor
-    // (the first not-done step). This assertion FAILS if setSpine never drew the rail (the live bug).
-    expect(frame).toContain("plan"); // the rail title
-    expect(frame).toContain("The midpoint check"); // ratified labels render on the rail
-    expect(frame).toContain("Loop invariant");
-    expect(frame).toContain("Why O(log n)");
-    expect(frame).toContain("◉"); // the you-are-here marker on the current step
-    // The transcript lesson card still renders cleanly BELOW the rail (a fixed-height rail never lets the
-    // transcript bleed up into it — the dogfood layout corruption) and the input stays visible.
-    expect(frame).toContain("Binary search repeatedly halves");
-    expect(frame).toContain("message your tutor");
+    setup.mockInput.typeText("A");
+    setup.mockInput.pressEnter();
+    const after = await waitForFrame(setup, "you   › A");
+    expect(after.match(/✓ right/g)?.length).toBe(2);
+    expect(after).toContain("tutor is thinking");
   } finally {
     live.stop();
-    disconnect(conn);
+    disconnect(conn2);
     await live.done;
   }
 }, 60_000);
@@ -538,18 +507,14 @@ describe("coalesceSingleFlight (cost-meter reentrancy guard)", () => {
   });
 });
 
-// makeLiveOnApplied: the after-each-op hook driveLive fires. The review found the Phase-3c spine had ZERO
-// production callers (setSpine was never INVOKED), so the rail stayed collapsed forever live — this is the
-// wire that fixes it. These prove the trigger fires the right producer on the right op against a STUB driver
-// (no daemon, no socket), so the wiring itself — not just the producer — is covered.
+// makeLiveOnApplied: the after-each-op hook driveLive fires. These prove the trigger fires the right producer
+// on the right op against a STUB driver (no daemon, no socket), so the wiring itself — not just the producer —
+// is covered.
 describe("makeLiveOnApplied (read-side producer wiring)", () => {
   // A stub LiveDriver that only counts which producer the hook called.
   function stubDriver() {
-    const calls = { spine: 0, cost: 0, explain: 0 };
+    const calls = { cost: 0, explain: 0 };
     const drv = {
-      refreshSpine: async () => {
-        calls.spine += 1;
-      },
       refreshCostMeter: async () => {
         calls.cost += 1;
       },
@@ -560,34 +525,6 @@ describe("makeLiveOnApplied (read-side producer wiring)", () => {
     } as unknown as LiveDriver;
     return { drv, calls };
   }
-
-  const toolEnd = (name: string): CanvasOp =>
-    ({ type: "tool", phase: "end", id: "t1", name }) as CanvasOp;
-
-  test("a syllabus tool-op END refreshes the plan spine (3c — the missing wire)", async () => {
-    const { drv, calls } = stubDriver();
-    const onApplied = makeLiveOnApplied();
-    for (const m of ["proposeSyllabus", "ratifySyllabus", "progressSyllabus"]) {
-      onApplied(toolEnd(m), drv);
-    }
-    await Promise.resolve();
-    await Promise.resolve();
-    // Each of the three syllabus-mutating methods triggers a spine refresh (coalesced, so at least the
-    // first lands synchronously and the rest fold into one trailing run — the rail always re-stamps).
-    expect(calls.spine).toBeGreaterThanOrEqual(1);
-    expect(calls.cost).toBe(0);
-    expect(calls.explain).toBe(0);
-  });
-
-  test("a non-syllabus tool op and a tool-op START never refresh the spine (3c)", async () => {
-    const { drv, calls } = stubDriver();
-    const onApplied = makeLiveOnApplied();
-    onApplied(toolEnd("mount"), drv); // a tool the spine doesn't care about
-    onApplied(toolEnd("upsertConcept"), drv); // a curriculum tool, but not a syllabus arc move
-    onApplied({ type: "tool", phase: "start", id: "t2", name: "ratifySyllabus" } as CanvasOp, drv); // start, not end
-    await Promise.resolve();
-    expect(calls.spine).toBe(0); // the rail only re-reads on a COMMITTED syllabus change (end), never on start
-  });
 
   test("a usage op refreshes the cost meter; a mount op runs the explain-back producer", async () => {
     const { drv, calls } = stubDriver();
@@ -606,6 +543,5 @@ describe("makeLiveOnApplied (read-side producer wiring)", () => {
     await Promise.resolve();
     expect(calls.cost).toBeGreaterThanOrEqual(1);
     expect(calls.explain).toBe(1);
-    expect(calls.spine).toBe(0);
   });
 });

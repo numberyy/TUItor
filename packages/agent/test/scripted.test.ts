@@ -69,12 +69,16 @@ describe("ScriptedAgent", () => {
 
   test("an empty wildcard pattern matches any Digest", () => {
     const agent = new ScriptedAgent([{ match: {}, moves: [] }]);
-    expect(agent.receive(digest({ reason: "idle", session: "other" }))).toEqual([]);
+    expect(agent.receive(digest({ reason: "mechanical_burst", session: "other" }))).toEqual([]);
   });
 
   test("session and reason both constrain the match", () => {
-    const agent = new ScriptedAgent([{ match: { reason: "idle", session: "s1" }, moves: [] }]);
-    expect(() => agent.receive(digest({ reason: "idle", session: "s2" }))).toThrow(ScriptError);
+    const agent = new ScriptedAgent([
+      { match: { reason: "mechanical_burst", session: "s1" }, moves: [] },
+    ]);
+    expect(() => agent.receive(digest({ reason: "mechanical_burst", session: "s2" }))).toThrow(
+      ScriptError,
+    );
   });
 
   test("an empty script throws on the first Digest (nothing to drive)", () => {

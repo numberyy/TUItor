@@ -37,10 +37,10 @@ export type AgentSpawnConfig = {
   socketPath: string;
   session: string;
   dataDir: string;
-  adapter: "pi" | "scripted";
+  adapter: "model" | "scripted";
   // Defaults to ["bun", <agent main>]. The session/socket/adapter/dataDir ride env, set below.
   cmd?: string[];
-  // The scripted adapter's fixture path (zero-token). Unused by pi.
+  // The scripted adapter's fixture path (zero-token). Unused by the model adapter.
   scriptPath?: string;
   backoff?: AgentBackoff;
   now?: () => number;

@@ -54,10 +54,11 @@ export function buildAnkiRows(items: Item[], labels: Record<string, string>): An
 }
 
 // PURE: serialize the durable learner state to JSONL (v0.5 DATA-OWNERSHIP: own your data, local-first).
-// One JSON object per line, each tagged with a "kind" (subject | track | concept | item | grade) so the
-// file is greppable and re-importable later — a flat, line-delimited stream rather than one nested
-// document, so a partial read still yields whole records. Order: subjects, then tracks, then concepts,
-// then items, then grades, so the containers precede what references them. An EMPTY state yields an empty
+// One JSON object per line, each tagged with a "kind" (subject | track | concept | item | grade |
+// exchange) so the file is greppable and re-importable later — a flat, line-delimited stream rather
+// than one nested document, so a partial read still yields whole records. Order: subjects, then
+// tracks, then concepts, then items, then grades, then exchanges, so the containers precede what
+// references them. An EMPTY state yields an empty
 // string (the caller writes an empty file, never a crash — degradation lands somewhere useful). No network
 // egress anywhere: the caller writes a local file the learner named.
 export function toJsonl(state: ExportState): string {
@@ -69,6 +70,7 @@ export function toJsonl(state: ExportState): string {
   for (const c of state.concepts) lines.push(JSON.stringify({ kind: "concept", ...c }));
   for (const i of state.items) lines.push(JSON.stringify({ kind: "item", item: i }));
   for (const g of state.grades) lines.push(JSON.stringify({ kind: "grade", ...g }));
+  for (const e of state.exchanges) lines.push(JSON.stringify({ kind: "exchange", ...e }));
   return lines.join("\n");
 }
 

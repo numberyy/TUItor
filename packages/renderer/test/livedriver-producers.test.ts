@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import type { CanvasOp } from "@tuitor/schemas";
 import { LiveDriver } from "../src/livedriver";
-import { markdownPrefab } from "../src/prefabs/markdown";
 import { Shell } from "../src/shell";
 import { ScriptedClient, settle, setupRenderer } from "./helpers";
 
@@ -366,93 +365,6 @@ test("refreshCostMeter throws loudly on a sessionUsage error — never swallowed
   const driver = new LiveDriver(shell, client, "a1");
   try {
     await expect(driver.refreshCostMeter()).rejects.toThrow("socket gone");
-  } finally {
-    setup.renderer.destroy();
-  }
-});
-
-// ── Phase 3c: the pinned plan SPINE driver wire-up ─────────────────────────────────────────────────────
-// The review found setSpine had ZERO production callers — the you-are-here rail stayed collapsed at height
-// 0 forever in a real `tuitor learn` session. refreshSpine is the missing read side the host fires on a
-// syllabus-mutating tool op (live.ts makeLiveOnApplied): read syllabusState and re-stamp the rail. Same
-// producer shape (and tests) as refreshCostMeter — read a route over a ScriptedClient, stamp the shell.
-
-const SYLLABUS_STATE = {
-  track: "t1",
-  entries: [
-    { concept: "c-a", label: "Anchor idea", position: 0, status: "done", ratified: true },
-    { concept: "c-b", label: "Worked example", position: 1, status: "in_progress", ratified: true },
-    {
-      concept: "c-c",
-      label: "Independent retrieval",
-      position: 2,
-      status: "untouched",
-      ratified: true,
-    },
-  ],
-  current: "c-b",
-  done: 1,
-  total: 3,
-};
-
-test("refreshSpine reads syllabusState and stamps the you-are-here plan rail (3c golden)", async () => {
-  const setup = await setupRenderer(80, 20);
-  const client = new ScriptedClient([{ method: "syllabusState", reply: { ok: SYLLABUS_STATE } }]);
-  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
-  const driver = new LiveDriver(shell, client, "a1");
-  try {
-    await driver.refreshSpine();
-    await setup.renderOnce();
-    const f = setup.captureCharFrame();
-    expect(f).toContain("plan"); // the rail title (the read side that was dead now drives it)
-    expect(f).toContain("Anchor idea"); // the ratified Concept labels render on the rail
-    expect(f).toContain("Worked example");
-    expect(f).toContain("Independent retrieval");
-    // The `track` the producer sent is a placeholder — the daemon route resolves the session's own Track
-    // (dispatch.ts: a wrong-guess slug falls back to trackOfSession), the same read the agent's map makes.
-    expect(client.last("syllabusState")?.params).toEqual({ track: "live" });
-    expect(f).toMatchSnapshot();
-  } finally {
-    setup.renderer.destroy();
-  }
-});
-
-test("refreshSpine with no ratified entries collapses the rail (no plan committed yet) (3c)", async () => {
-  const setup = await setupRenderer(80, 20);
-  // Only an UNRATIFIED proposal — the spine has nothing committed to show, so setSpine collapses it.
-  const unratified = {
-    track: "t1",
-    entries: [
-      { concept: "c-x", label: "Proposed only", position: 0, status: "untouched", ratified: false },
-    ],
-    current: null,
-    done: 0,
-    total: 0,
-  };
-  const client = new ScriptedClient([{ method: "syllabusState", reply: { ok: unratified } }]);
-  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
-  const driver = new LiveDriver(shell, client, "a1");
-  try {
-    shell.mount(markdownPrefab, { text: "lesson body" }, "flow");
-    await driver.refreshSpine();
-    await setup.renderOnce();
-    const f = setup.captureCharFrame();
-    expect(f).not.toContain("Proposed only"); // an un-ratified plan never shows on the rail
-    expect(f).toContain("lesson body"); // the transcript is unchanged (rail collapsed to zero height)
-  } finally {
-    setup.renderer.destroy();
-  }
-});
-
-test("refreshSpine throws loudly on a syllabusState error — never swallowed (3c)", async () => {
-  const setup = await setupRenderer(80, 20);
-  const client = new ScriptedClient([
-    { method: "syllabusState", reply: { throws: "socket gone" } },
-  ]);
-  const shell = new Shell(setup.renderer, client, { mode: "alternate-screen" });
-  const driver = new LiveDriver(shell, client, "a1");
-  try {
-    await expect(driver.refreshSpine()).rejects.toThrow("socket gone");
   } finally {
     setup.renderer.destroy();
   }

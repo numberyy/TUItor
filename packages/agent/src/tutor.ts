@@ -1,0 +1,146 @@
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import { type Digest, type DispatchResponse, TrackState } from "@tuitor/schemas";
+import { type ModelCall, usageOf } from "./model";
+import type { AgentPort, EmitTurnMove } from "./port";
+import { stateBlock, TUTOR_SYSTEM_PROMPT, TUTOR_TOOL, TUTOR_TOOL_NAME } from "./turn-prompt";
+
+// The model adapter of the Socratic loop (spec 12 §6). It keeps no state between wakes: on every wake
+// (and once at start) it reads the Track's state from the daemon, and if the tutor owes a turn it asks
+// the model for exactly one `tutor_turn` call and sends it to the daemon. The daemon checks the turn
+// against the teaching rules; a refused or unusable reply is tried once more with the reason, then the
+// learner is told, and their next message wakes the tutor again.
+//
+// An `ask` sitting (posture "answer") is the exception: a plain question-and-answer chat. Its history
+// lives in this process only, and the daemon records nothing of it.
+
+export const ASK_SYSTEM_PROMPT = `You answer questions inside a terminal app. Answer concisely and correctly in plain text, no LaTeX, no Markdown tables. If the question is big enough to need a course, answer it briefly and say the learner can quit (q) and run the learn command the app shows on exit.`;
+
+export type TutorDeps = {
+  model: ModelCall;
+  // Wall time for each move: one wake spans seconds of model calls, and the journal measures how long
+  // the learner waited from these stamps.
+  now: () => number;
+};
+
+type Attempt = { ok: true } | { ok: false; problem: string };
+
+export class TutorAgent implements AgentPort {
+  private readonly askHistory: Message[] = [];
+
+  constructor(private readonly deps: TutorDeps) {}
+
+  async start(emit: EmitTurnMove): Promise<void> {
+    await this.teachIfOwed(emit);
+  }
+
+  // Only a learner action moves the loop: other wakes (mechanical bursts and crashes of the canvas
+  // tier) change nothing the tutor acts on.
+  async turn(digest: Digest, emit: EmitTurnMove): Promise<void> {
+    if (digest.reason !== "learner_message") return;
+    const state = await this.readState(emit);
+    if (state.posture === "answer") await this.answer(digest, emit);
+    else await this.teachIfOwed(emit, state);
+  }
+
+  private async readState(emit: EmitTurnMove): Promise<TrackState> {
+    const res = await this.call(emit, "trackState", {});
+    if (res.result.outcome !== "ok") throw new Error(`trackState: ${JSON.stringify(res.result)}`);
+    return TrackState.parse(res.result.value);
+  }
+
+  private async teachIfOwed(emit: EmitTurnMove, known?: TrackState): Promise<void> {
+    const state = known ?? (await this.readState(emit));
+    if (state.posture !== "teach" || !state.owed) return;
+    const first = await this.attempt(emit, state);
+    if (first.ok) return;
+    const second = await this.attempt(emit, state, first.problem);
+    if (second.ok) return;
+    await this.call(emit, "agentText", {
+      text: `The tutor could not make its next question (${second.problem}). Send any message to try again.`,
+    });
+  }
+
+  private async attempt(emit: EmitTurnMove, state: TrackState, problem?: string): Promise<Attempt> {
+    const block = stateBlock(state);
+    const content = problem
+      ? `${block}\n\nYour last reply was not used: ${problem}\nCall ${TUTOR_TOOL_NAME} exactly once, fixed.`
+      : block;
+    const reply = await this.ask(emit, {
+      systemPrompt: TUTOR_SYSTEM_PROMPT,
+      messages: [{ role: "user", content, timestamp: this.deps.now() }],
+      tools: [TUTOR_TOOL],
+    });
+    if (!reply.ok) return reply;
+    const calls = reply.message.content.filter((c) => c.type === "toolCall");
+    const call = calls[0];
+    if (calls.length !== 1 || call === undefined || call.name !== TUTOR_TOOL_NAME) {
+      return {
+        ok: false,
+        problem: `expected one ${TUTOR_TOOL_NAME} call, got ${calls.length === 0 ? "none" : calls.map((c) => c.name).join(", ")}`,
+      };
+    }
+    if (call.argumentsError) return { ok: false, problem: call.argumentsError };
+    const res = await this.call(emit, "tutorTurn", { ...call.arguments, turn: state.turns + 1 });
+    if (res.result.outcome === "ok") return { ok: true };
+    return {
+      ok: false,
+      problem:
+        res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message,
+    };
+  }
+
+  private async answer(digest: Digest, emit: EmitTurnMove): Promise<void> {
+    if (digest.summaries.length === 0) return;
+    this.askHistory.push({
+      role: "user",
+      content: digest.summaries.join("\n"),
+      timestamp: this.deps.now(),
+    });
+    const reply = await this.ask(emit, {
+      systemPrompt: ASK_SYSTEM_PROMPT,
+      messages: this.askHistory,
+    });
+    if (!reply.ok) {
+      this.askHistory.pop();
+      await this.call(emit, "agentText", {
+        text: `The tutor could not answer (${reply.problem}). Send the question again.`,
+      });
+      return;
+    }
+    this.askHistory.push(reply.message);
+    const text = reply.message.content
+      .filter((c) => c.type === "text")
+      .map((c) => c.text)
+      .join("");
+    await this.call(emit, "agentText", { text });
+  }
+
+  // One model request, with its measured usage reported to the daemon's cost meter.
+  private async ask(
+    emit: EmitTurnMove,
+    context: Parameters<ModelCall>[0],
+  ): Promise<{ ok: true; message: AssistantMessage } | { ok: false; problem: string }> {
+    let message: AssistantMessage;
+    try {
+      message = await this.deps.model(context);
+    } catch (e) {
+      return { ok: false, problem: e instanceof Error ? e.message : String(e) };
+    }
+    await this.call(emit, "reportUsage", usageOf(message));
+    if (message.stopReason === "error" || message.stopReason === "aborted") {
+      return {
+        ok: false,
+        problem: message.errorMessage ?? `the model request ended: ${message.stopReason}`,
+      };
+    }
+    return { ok: true, message };
+  }
+
+  private call(
+    emit: EmitTurnMove,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<DispatchResponse> {
+    return emit({ kind: "dispatch", call: { method, params } }, this.deps.now());
+  }
+}

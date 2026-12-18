@@ -33,7 +33,7 @@ export const ITEM = "scr-i1";
 
 // The scripted teaching arc, as fixture data. The agent is woken three times and answers each
 // wake with tutoring moves: (1) on the learner's message it opens an Activity, proposes an
-// Item, and mounts its quiz; (2) on the learner's idle wake it requests a reveal — which is
+// Item, and mounts its quiz; (2) on the learner's "just tell me" it requests a reveal — which is
 // Refused because no attempt has landed yet — and takes the permitted hint instead; (3) on the
 // mechanical burst after the learner answers, it ratifies and schedules the Item and submits a
 // judged GradeReport. Every documented flow the step names is here: propose, open/close
