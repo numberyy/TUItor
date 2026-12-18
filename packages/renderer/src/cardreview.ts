@@ -18,7 +18,7 @@ import { theme } from "./theme";
 // lesson question. A multiple-choice card is answered by letter and graded by the daemon. A code card
 // opens its starter in an editor, and the daemon runs its tests on the code. A free card shows its
 // model answer after the learner's try, and the learner grades it: y right, p partly, n not. No tutor
-// runs: zero tokens.
+// runs: zero tokens. After the last card the screen stays, with its result, until the learner quits.
 
 const CARD: LinePrefix = {
   text: { chunks: [fg(theme.title)("card  › ")] } as StyledText,
@@ -39,8 +39,6 @@ export class CardReview {
   // The editor of the open code card.
   private code?: CodeBox;
   readonly tally: ReviewTally = { reviewed: 0, right: 0 };
-  private finish: (tally: ReviewTally) => void = () => {};
-  readonly done: Promise<ReviewTally>;
 
   constructor(
     private readonly shell: Shell,
@@ -48,11 +46,7 @@ export class CardReview {
     private readonly cards: DueCard[],
     // Called after each graded card (the host's due counter).
     private readonly answered: (tally: ReviewTally) => void,
-  ) {
-    this.done = new Promise((resolve) => {
-      this.finish = resolve;
-    });
-  }
+  ) {}
 
   start(): void {
     this.shell.printLine(
@@ -151,7 +145,8 @@ export class CardReview {
       this.shell.printLine(
         muted(`Review done: ${this.tally.reviewed} card(s), ${this.tally.right} right.`),
       );
-      this.finish(this.tally);
+      this.shell.focusInput();
+      this.shell.setPlaceholder("review done · tab, then q to quit");
       return;
     }
     this.shell.printLine(muted(`${card.topic} · ${card.label}`));

@@ -141,6 +141,11 @@ test("tuitor review runs the due cards: the app grades a multiple-choice card, t
     await review.review.submit("maybe");
     await waitForFrame(setup, "Type y (right)");
     await review.review.submit("y");
+    // The screen stays after the last card, with its result, until the learner quits.
+    const end = await waitForFrame(setup, "Review done: 2 card(s), 2 right.");
+    expect(end).toContain("review done · tab, then q to quit");
+    setup.mockInput.pressTab();
+    setup.mockInput.pressKey("q");
     expect(await review.done).toEqual({ reviewed: 2, right: 2 });
     // Both cards were rescheduled: nothing is due at the same time any more.
     const again = await call(conn, {
@@ -299,7 +304,14 @@ test("a code card opens its editor: q typed there is code, Tab cycles, ctrl-s ru
     expect(editor?.focused).toBe(true);
     editor?.setText(RIGHT);
     setup.mockInput.pressKey("s", { ctrl: true });
-    // The only card is graded right, so the review ends (and its screen closes).
+    // The only card is graded right: its test result stays on the screen until the learner quits.
+    const end = await waitForFrame(setup, "Review done: 1 card(s), 1 right.");
+    expect(end).toContain("2 of 2 tests pass");
+    expect(end).toContain("due 0");
+    // The code card's editor is gone, so focus is back on the composer: Tab, then q quits.
+    expect(review.shell.input?.focused).toBe(true);
+    setup.mockInput.pressTab();
+    setup.mockInput.pressKey("q");
     expect(await review.done).toEqual({ reviewed: 1, right: 1 });
   } finally {
     review.stop();

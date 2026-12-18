@@ -42,7 +42,7 @@ export type ReviewSession = {
   review: CardReview;
   // How many cards this sitting reviews (at most 20).
   queued: number;
-  // Resolves once every card is answered or the learner quit, after the renderer is gone.
+  // Resolves once the learner quits (after the last card, or before it), after the renderer is gone.
   done: Promise<ReviewTally>;
   // End the review: close the session and destroy the renderer. Idempotent.
   stop(): void;
@@ -154,9 +154,8 @@ export async function startReviewSession(
       params: { session },
       context: { nowMs: clock(), session },
     });
-  const done = Promise.race([review.done, quitted]).then(async (tally) => {
+  const done = quitted.then(async (tally) => {
     await closeSession();
-    stop();
     return tally;
   });
   review.start();
