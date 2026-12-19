@@ -22,11 +22,12 @@ export const CODEX_PROVIDER = "openai-codex";
 // the chosen id is in the catalog.
 export const DEFAULT_CODEX_MODEL = "gpt-6.2-sol";
 
-// Reasoning effort (pi's "thinking level") for reasoning-capable models. Default `medium` (spec 12
-// probe: a next-question turn takes about 3 s at low and medium alike). Override with
+// Reasoning effort (pi's "thinking level") for reasoning-capable models. Default `low`: at `medium` the
+// model sometimes reasons for seconds before a level 4 question, and it graded a set of right, wrong and
+// half-right answers no better (`low` and `medium` both graded all of them right). Override with
 // TUITOR_AGENT_REASONING_EFFORT. pi clamps it to the model's supported levels and maps it to the
 // provider's reasoning-effort param.
-export const DEFAULT_REASONING_EFFORT = "medium";
+export const DEFAULT_REASONING_EFFORT = "low";
 const REASONING_EFFORTS = ["off", "minimal", "low", "medium", "high"] as const;
 
 // How the main loop authenticates. `apiKey` providers (anthropic) read a key from the env and hand
@@ -129,7 +130,7 @@ export function readProviderConfig(env: Record<string, string | undefined>): Pro
   const model = env.TUITOR_AGENT_MODEL ?? DEFAULT_MODEL;
   const apiKey = resolveKey(env, provider);
   // Reasoning effort is opt-in for key-based providers (left unset = the model's own default; the
-  // field is then absent, not undefined); the Codex tutor loop defaults it to `high` above.
+  // field is then absent, not undefined); the Codex tutor loop has the default above.
   const reasoningEffort = env.TUITOR_AGENT_REASONING_EFFORT;
   return ProviderModelConfig.parse({
     auth: "apiKey",

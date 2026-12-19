@@ -37,6 +37,9 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
   stands beside the lesson; a smaller window shows one line of it. The status bar names the keys that
   work where the focus is, and Page Up and Page Down scroll the lesson. Home and the skill map fill
   the window; home says how many cards are due and the skill map says what each level means.
+- **The next question comes faster.** The tutor uses low reasoning effort by default
+  (`TUITOR_AGENT_REASONING_EFFORT` changes it), and it writes smaller programs and shorter tests for a
+  code question.
 - **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 2.
 - **A database from before this version is archived on start.** `tuitord` renames it to
   `tuitor-2026-07.db` beside the new one and starts fresh; if that file already exists it stops and

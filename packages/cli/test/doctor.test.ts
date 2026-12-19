@@ -152,7 +152,7 @@ describe("runDoctor — thin command, never throws, token-free", () => {
     await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk, probeOk);
     const text = lines.join("");
     expect(text).toContain("provider: openai-codex (resolves)");
-    expect(text).toContain("model: gpt-6.2-sol (reasoning medium)");
+    expect(text).toContain("model: gpt-6.2-sol (reasoning low)");
     expect(text).toContain("model check: OK — answered in 1.0 s");
     expect(probed).toEqual(["gpt-6.2-sol"]);
     expect(text).toContain("Codex credential: present (account acct_fake_doc)");
