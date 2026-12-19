@@ -23,5 +23,4 @@ export {
   teeStream,
 } from "./recording";
 export { Shell, type ShellMode, type ShellOptions } from "./shell";
-export { type StatusBarProps, statusBar, type UsageMeter } from "./statusbar";
-export { type ThemeRole, theme } from "./theme";
+export { type KeyHint, type ThemeRole, theme } from "./theme";

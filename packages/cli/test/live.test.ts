@@ -182,16 +182,16 @@ test("a scripted-agent live session: a message wakes the agent, its turns render
     // nothing and wakes the scripted agent, whose turn reaches the screen as a `track` push.
     setup.mockInput.typeText("Teach me move semantics");
     setup.mockInput.pressEnter();
-    const f1 = await waitForFrame(setup, "B) it is moved", COLD_POLL);
+    const f1 = await waitForFrame(setup, "B  it is moved", COLD_POLL);
     expect(f1).toContain("Does passing a String move it?");
     expect(f1).toContain("a move transfers ownership");
 
-    // The learner picks B: the daemon grades it (✓ right) and wakes the agent, whose second turn opens a
+    // The learner picks B: the daemon grades it (✓ Right) and wakes the agent, whose second turn opens a
     // code question with its editor.
     setup.mockInput.typeText("B");
     setup.mockInput.pressEnter();
     const f2 = await waitForFrame(setup, "Write twice(s)");
-    expect(f2).toContain("✓ right");
+    expect(f2).toContain("✓ Right");
     expect(f2).toContain("function twice(s)");
 
     // The code question's editor takes focus when it opens. REGRESSION (q-in-widget): with the editor
@@ -293,22 +293,24 @@ test("a lesson paints from the record after a daemon restart, and an answer roun
     mode: "alternate-screen",
   });
   try {
-    const frame = await waitForFrame(setup, "A) in lo..hi");
-    expect(frame).toContain("Binary search · placement 2/4 · target 4");
+    const frame = await waitForFrame(setup, "A  in lo..hi");
+    expect(frame).toContain("Binary search  Placement test 2/4");
     expect(frame).toContain("rule out half");
     expect(frame).toContain("What does one comparison rule out?");
-    expect(frame).toContain("you   › half of the range");
-    expect(frame).toContain("✓ right");
+    expect(frame).toContain("❯ half of the range");
+    expect(frame).toContain("✓ Right");
     expect(frame).toContain("Where can the target be?");
-    expect(frame).toContain("◀ now");
     expect(frame).not.toContain("tutor is thinking");
-    // The lesson bar shows its keys; the due cards live on home and in `tuitor review`.
-    expect(await waitForFrame(setup, "tab → p progress")).not.toContain("│ due");
+    // The status bar shows the keys of the composer, and after Tab the keys of the lesson.
+    expect(frame).toContain("enter send   tab shortcuts");
+    setup.mockInput.pressTab();
+    await waitForFrame(setup, "r just tell me   p progress   q quit");
+    setup.mockInput.pressTab();
 
     setup.mockInput.typeText("A");
     setup.mockInput.pressEnter();
-    const after = await waitForFrame(setup, "you   › A");
-    expect(after.match(/✓ right/g)?.length).toBe(2);
+    const after = await waitForFrame(setup, "❯ A");
+    expect(after.match(/✓ Right/g)?.length).toBe(2);
     expect(after).toContain("tutor is thinking");
   } finally {
     // What a signal does (the terminal window closed): the session must end, not outlive its screen.

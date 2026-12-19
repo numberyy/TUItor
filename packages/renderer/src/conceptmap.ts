@@ -1,74 +1,63 @@
-import {
-  BoxRenderable,
-  type CliRenderer,
-  dim,
-  fg,
-  type KeyEvent,
-  StyledText,
-  type TextChunk,
-  TextRenderable,
-} from "@opentui/core";
+import { type CliRenderer, fg, type KeyEvent, StyledText } from "@opentui/core";
 import type { SkillMap } from "@tuitor/schemas";
-import { labelWidth, mapRow } from "./lesson";
+import { Page } from "./page";
 import { runFullScreenSelect } from "./selection";
-import { percentBar, theme } from "./theme";
+import { LEVEL_SKILL, labelWidth, mapRow, ROW_CHROME } from "./skillmap";
+import { muted, shareBar, theme } from "./theme";
 
 // `tuitor model [topic]` (spec 12 §6.4): a course's skill map — each Concept's level 0–5 (the same
-// rows as the lesson's progress map), the cards due on it, and the misconceptions its answers showed.
-// Enter continues the course; q quits. A full-terminal screen: it runs before any Session opens, like
-// the home screen.
+// rows as the lesson's map), the cards due on it, the misconceptions its answers showed, and what each
+// level means. Enter continues the course; q quits. A full-screen page: it runs before any Session
+// opens, like the home screen.
 
-export class ConceptMapRenderable extends BoxRenderable {
+// The cells of the due cards after a row.
+const DUE_WIDTH = 8;
+
+export class ConceptMapRenderable extends Page {
   constructor(
     ctx: CliRenderer,
-    map: SkillMap,
+    private readonly map: SkillMap,
     private readonly onContinue: () => void,
     private readonly onQuit: () => void,
   ) {
-    super(ctx, {
-      id: "conceptmap",
-      border: true,
-      borderColor: theme.border,
-      title: `TUItor — what you know: ${map.topic}`,
-      titleColor: theme.title,
-      flexDirection: "column",
-      width: "100%",
-      paddingLeft: 1,
-      paddingRight: 1,
-      focusable: true,
-    });
-    this.add(new TextRenderable(ctx, { content: body(map) }));
-    this.add(
-      new TextRenderable(ctx, {
-        content: new StyledText([dim("[enter] continue this course   [q] quit")]),
-      }),
-    );
+    super(ctx, "conceptmap", map.topic, [
+      ["enter", "continue this course"],
+      ["q", "quit"],
+    ]);
+    this.repaint();
     this.onKeyDown = (k) => this.handleKey(k);
+  }
+
+  protected paint(): void {
+    const map = this.map;
+    if (map.overall === undefined) {
+      this.line(muted("No skill map yet: the tutor sets the plan on the first turn."));
+      return;
+    }
+    const head = map.phase === "done" ? "complete" : `of the way to level ${map.targetLevel}`;
+    this.line(new StyledText([...shareBar(map.overall), fg(theme.muted)(`  ${head}`)]));
+    this.line(muted(""));
+    const width = labelWidth(map.concepts, this.contentWidth - ROW_CHROME - DUE_WIDTH);
+    for (const c of map.concepts) {
+      const due = c.due > 0 ? [fg(theme.warn)(`  ${c.due} due`)] : [];
+      this.line(new StyledText([...mapRow(c, width, map.targetLevel).chunks, ...due]));
+      for (const m of c.misconceptions) {
+        this.line(new StyledText([fg(theme.wrong)(m)]), { indent: 4 });
+      }
+    }
+    this.line(muted(""));
+    this.line(muted("Levels"));
+    LEVEL_SKILL.forEach((skill, level) => {
+      if (level > 0) {
+        this.line(new StyledText([fg(theme.text)(`  ${level}`), fg(theme.muted)(`  ${skill}`)]));
+      }
+    });
   }
 
   private handleKey(k: KeyEvent): void {
     if (k.name === "return") this.onContinue();
     else if (k.name === "q" || k.name === "escape") this.onQuit();
   }
-}
-
-function body(map: SkillMap): StyledText {
-  const muted = (text: string) => fg(theme.muted)(text);
-  if (map.overall === undefined) {
-    return new StyledText([
-      muted("\nNo skill map yet: the tutor sets the plan on the first turn.\n"),
-    ]);
-  }
-  const head = map.phase === "done" ? "complete" : `target ${map.targetLevel}`;
-  const chunks: TextChunk[] = [muted(`\n${percentBar(map.overall)} · ${head}\n\n`)];
-  const width = labelWidth(map.concepts);
-  for (const c of map.concepts) {
-    chunks.push(...mapRow(c, width).chunks);
-    if (c.due > 0) chunks.push(fg(theme.accent)(`  ${c.due} due`));
-    chunks.push(fg(theme.text)("\n"));
-    for (const m of c.misconceptions) chunks.push(fg(theme.wrong)(`    ⚠ ${m}\n`));
-  }
-  return new StyledText(chunks);
 }
 
 // Paint the skill map full-screen and resolve true when the learner chose to continue the course

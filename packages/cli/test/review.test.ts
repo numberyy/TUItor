@@ -127,14 +127,15 @@ test("tuitor review runs the due cards: the app grades a multiple-choice card, t
   try {
     expect(review.queued).toBe(2);
     const f1 = await waitForFrame(setup, "Q1: what does one comparison rule out?");
-    expect(f1).toContain("A) half the range");
+    expect(f1).toContain("A  half the range");
+    expect(f1).toContain("Review  card 1 of 2");
     expect(f1).toContain("Review · rule out half");
-    expect(f1).toContain("due 2");
+    expect(f1).toContain("2 due");
     // Typed in the composer, like the learner: the answer goes through the screen's own submit.
     setup.mockInput.typeText("A");
     setup.mockInput.pressEnter();
     const f2 = await waitForFrame(setup, "Q2: what stays true?");
-    expect(f2).toContain("due 1");
+    expect(f2).toContain("1 due");
     await review.review.submit("lo and hi keep it between them");
     const shown = await waitForFrame(setup, "Were you right?");
     expect(shown).toContain("the target stays inside lo..hi");
@@ -142,8 +143,8 @@ test("tuitor review runs the due cards: the app grades a multiple-choice card, t
     await waitForFrame(setup, "Type y (right)");
     await review.review.submit("y");
     // The screen stays after the last card, with its result, until the learner quits.
-    const end = await waitForFrame(setup, "Review done: 2 card(s), 2 right.");
-    expect(end).toContain("review done · tab, then q to quit");
+    const end = await waitForFrame(setup, "Review done: 2 of 2 right.");
+    expect(end).toContain("Review done. Press tab, then q to quit");
     setup.mockInput.pressTab();
     setup.mockInput.pressKey("q");
     expect(await review.done).toEqual({ reviewed: 2, right: 2 });
@@ -284,9 +285,9 @@ test("a code card opens its editor: q typed there is code, Tab cycles, ctrl-s ru
   try {
     expect(review.queued).toBe(1);
     const f = await waitForFrame(setup, "Write sum(xs)");
-    expect(f).toContain("tests the app runs on your code:");
+    expect(f).toContain("The app runs these tests on your code:");
     expect(f).toContain("sum([]) === 0");
-    expect(f).toContain("JavaScript · ctrl-s submit");
+    expect(f).toContain("ctrl-s submit");
     expect(f).toContain("function sum(xs) {");
     const editor = review.review.codeEditor;
     expect(editor?.focused).toBe(true);
@@ -305,9 +306,9 @@ test("a code card opens its editor: q typed there is code, Tab cycles, ctrl-s ru
     editor?.setText(RIGHT);
     setup.mockInput.pressKey("s", { ctrl: true });
     // The only card is graded right: its test result stays on the screen until the learner quits.
-    const end = await waitForFrame(setup, "Review done: 1 card(s), 1 right.");
+    const end = await waitForFrame(setup, "Review done: 1 of 1 right.");
     expect(end).toContain("2 of 2 tests pass");
-    expect(end).toContain("due 0");
+    expect(end).toContain("0 due");
     // The code card's editor is gone, so focus is back on the composer: Tab, then q quits.
     expect(review.shell.input?.focused).toBe(true);
     setup.mockInput.pressTab();

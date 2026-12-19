@@ -3,12 +3,15 @@ import { type LiveOp, SessionUsage } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { Lesson } from "./lesson";
 import type { Shell } from "./shell";
-import { statusBar } from "./statusbar";
+import type { KeyHint } from "./theme";
 
-// The keys of the lesson screen (cli live.ts handles them). Bare letters work only after Tab leaves the
-// composer, so a letter typed into an answer stays input.
-const LESSON_KEYS = "tab → p progress · r just tell me · q quit";
-const ASK_KEYS = "tab → q quit";
+// The bare-letter keys of the lesson screen (cli live.ts handles them). They work only after Tab leaves
+// the composer, so a letter typed into an answer stays input.
+const ASK_KEYS: KeyHint[] = [
+  ["q", "quit"],
+  ["tab", "type"],
+];
+const LESSON_KEYS: KeyHint[] = [["r", "just tell me"], ["p", "progress"], ...ASK_KEYS];
 
 // The live screen driver: it applies the daemon's pushed LiveOps to the Lesson and the Shell as they
 // arrive. The ops are delivery only; the daemon stays authoritative, and the screen pulls the Track's
@@ -57,8 +60,6 @@ export class LiveDriver {
         this.shell.showNotice(op.text, op.level);
         break;
       case "usage":
-        // The thinking line shows the in-flight number; the status bar shows the session's total.
-        this.shell.setLiveUsage(op.totalTokens, op.costUsd);
         this.refreshStatusBar().catch((e) =>
           this.shell.showNotice(`The status bar could not be read: ${String(e)}`, "error"),
         );
@@ -77,20 +78,15 @@ export class LiveDriver {
     if (res.outcome === "refusal") throw new Error(`sessionUsage refused: ${res.refusal.reason}`);
     if (res.outcome === "error") throw new Error(`sessionUsage failed: ${res.error.message}`);
     const usage = SessionUsage.parse(res.value);
-    const meter =
-      usage.totalTokens > 0
-        ? {
-            totalTokens: usage.totalTokens,
-            ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
-          }
-        : undefined;
-    this.shell.setStatusBar(
-      statusBar(this.shell.renderer, {
-        keys: this.lesson.teaching ? LESSON_KEYS : ASK_KEYS,
-        ...(meter ? { usage: meter } : {}),
-      }),
-    );
+    this.shell.setKeys(this.lesson.teaching ? LESSON_KEYS : ASK_KEYS);
+    if (usage.totalTokens > 0) this.shell.setStatus(meter(usage));
   }
+}
+
+// The session's tokens, and its cost only when the adapter priced it: never a fake $0.
+function meter({ totalTokens: n, costUsd }: SessionUsage): string {
+  const tokens = n < 1000 ? String(n) : `${(n / 1000).toFixed(1)}k`;
+  return `${tokens} tokens${costUsd !== undefined ? ` · $${costUsd.toFixed(2)}` : ""}`;
 }
 
 // Run a driver against a source until the stream ends or stop() is called. Each op is applied as it

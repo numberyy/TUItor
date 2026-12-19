@@ -1,4 +1,4 @@
-import { CardReview, type ReviewTally, Shell, type ShellMode, statusBar } from "@tuitor/renderer";
+import { CardReview, type ReviewTally, Shell, type ShellMode } from "@tuitor/renderer";
 import { type DispatchResponse, DueCard, PROTOCOL_VERSION } from "@tuitor/schemas";
 import { type Conn, call } from "./client";
 import { SocketDispatchClient } from "./live";
@@ -41,8 +41,6 @@ function okValue(res: DispatchResponse, what: string): unknown {
   return res.result.value;
 }
 
-const KEYS = "tab → q quit";
-
 // Open a review session (bound to `track`: a sessions row needs one, the cards come from every Track),
 // read the due cards, and run them on a live renderer.
 export async function startReviewSession(
@@ -69,16 +67,19 @@ export async function startReviewSession(
   );
 
   const { renderer, closed } = await sessionScreen(conn, session, deps);
-  // The status bar's "due" counts down as cards are answered.
+  // The status bar's count of due cards goes down as cards are answered.
   const showDue = (tally: ReviewTally): void => {
-    const due = cards.length - tally.reviewed;
-    shell.setStatusBar(statusBar(renderer, { keys: KEYS, reviewDebt: due }));
+    shell.setStatus(`${cards.length - tally.reviewed} due`);
   };
   const submit = (text: string): void => {
     review.submit(text).catch((e) => shell.showNotice(`Not taken: ${String(e)}`, "error"));
   };
   const shell = new Shell(renderer, { input: { submit }, clock, mode: deps.mode });
   const review = new CardReview(shell, client, cards, showDue);
+  shell.setKeys([
+    ["q", "quit"],
+    ["tab", "type"],
+  ]);
   showDue(review.tally);
 
   let stopped = false;

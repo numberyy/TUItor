@@ -1,18 +1,11 @@
 import { fg, StyledText, type TextareaRenderable } from "@opentui/core";
 import type { DueCard, ReviewCardParams, ReviewCardResult, Verdict } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
-import { CodeBox } from "./codebox";
-import {
-  changeLine,
-  type LinePrefix,
-  muted,
-  OPTION_LETTERS,
-  printQuestion,
-  printTestRun,
-  verdictLine,
-} from "./lesson";
+import { CODE_KEYS, CodeBox } from "./codebox";
+import { OPTION_LETTERS, printChange, printQuestion, printTestRun, printVerdict } from "./lesson";
 import type { Shell } from "./shell";
-import { theme } from "./theme";
+import { headerLine } from "./skillmap";
+import { keyHints, muted, prose, theme } from "./theme";
 
 // `tuitor review` on screen (spec 12 §6.5): the due cards one at a time, as transcript lines like a
 // lesson question. A multiple-choice card is answered by letter and graded by the daemon. A code card
@@ -20,14 +13,6 @@ import { theme } from "./theme";
 // model answer after the learner's try, and the learner grades it: y right, p partly, n not. No tutor
 // runs: zero tokens. After the last card the screen stays, with its result, until the learner quits.
 
-const CARD: LinePrefix = {
-  text: new StyledText([fg(theme.title)("card  › ")]),
-  width: 8,
-};
-const MODEL: LinePrefix = {
-  text: new StyledText([fg(theme.muted)("answer › ")]),
-  width: 9,
-};
 const SELF_GRADE: Record<string, Verdict> = { y: "correct", p: "partial", n: "wrong" };
 
 export type ReviewTally = { reviewed: number; right: number };
@@ -36,6 +21,8 @@ export class CardReview {
   private index = 0;
   // The learner's try at the open free card, while it waits for their own grade.
   private typed?: string;
+  // The open card's block on screen: its bar is bright until the learner answers it.
+  private block?: { settle: () => void };
   // The editor of the open code card.
   private code?: CodeBox;
   readonly tally: ReviewTally = { reviewed: 0, right: 0 };
@@ -49,9 +36,6 @@ export class CardReview {
   ) {}
 
   start(): void {
-    this.shell.printLine(
-      muted(`review · ${this.cards.length} card(s) due · no tutor, zero tokens`),
-    );
     this.ask();
   }
 
@@ -72,11 +56,22 @@ export class CardReview {
       return;
     }
     if (card.question.kind === "free" && this.typed === undefined) {
-      this.shell.echoLearnerMessage(text);
+      this.echo(text);
       this.typed = text;
-      this.shell.printLine(new StyledText([fg(theme.text)(card.question.modelAnswer)]), MODEL);
-      this.shell.printLine(muted("Were you right? y yes · p partly · n no"));
-      this.shell.setPlaceholder("y / p / n");
+      this.shell.printBlock([
+        muted("Model answer"),
+        prose(card.question.modelAnswer),
+        muted(""),
+        new StyledText([
+          fg(theme.text)("Were you right?   "),
+          ...keyHints([
+            ["y", "yes"],
+            ["p", "partly"],
+            ["n", "no"],
+          ]).chunks,
+        ]),
+      ]);
+      this.shell.setPlaceholder("Type y, p or n");
       return;
     }
     const self = this.typed === undefined ? undefined : SELF_GRADE[text.trim().toLowerCase()];
@@ -92,7 +87,7 @@ export class CardReview {
       this.shell.showNotice(`Not taken: ${graded}`, "info");
       return;
     }
-    if (this.typed === undefined) this.shell.echoLearnerMessage(text);
+    if (this.typed === undefined) this.echo(text);
     this.next(graded);
   }
 
@@ -102,7 +97,7 @@ export class CardReview {
     if (typeof graded === "string") throw new Error(graded);
     if (this.code !== undefined) this.shell.unmount(this.code.id);
     this.code = undefined;
-    this.shell.echoLearnerMessage(code);
+    this.echo(code);
     this.next(graded);
   }
 
@@ -121,13 +116,18 @@ export class CardReview {
     return res.outcome === "refusal" ? res.refusal.reason : res.error.message;
   }
 
+  private echo(answer: string): void {
+    this.block?.settle();
+    this.shell.echoLearnerMessage(answer);
+  }
+
   // Show the grade of the open card, then ask the next one.
   private next(graded: ReviewCardResult): void {
     const card = this.cards[this.index];
-    this.shell.printLine(verdictLine(graded.verdict));
+    printVerdict(this.shell, graded.verdict);
     if (card !== undefined && graded.run !== undefined)
       printTestRun(this.shell, card.question, graded.run);
-    for (const c of graded.changes) this.shell.printLine(changeLine(c));
+    for (const c of graded.changes) printChange(this.shell, c);
     this.tally.reviewed += 1;
     if (graded.verdict === "correct") this.tally.right += 1;
     this.typed = undefined;
@@ -138,16 +138,19 @@ export class CardReview {
 
   private ask(): void {
     const card = this.cards[this.index];
+    const place = `card ${Math.min(this.index + 1, this.cards.length)} of ${this.cards.length}`;
+    this.shell.setHeading(
+      headerLine(this.shell.renderer, "Review", card ? `${place} · no tutor, zero tokens` : "done"),
+    );
     if (card === undefined) {
-      this.shell.printLine(
-        muted(`Review done: ${this.tally.reviewed} card(s), ${this.tally.right} right.`),
-      );
+      this.shell.printBlock([
+        prose(`Review done: ${this.tally.right} of ${this.tally.reviewed} right.`, true),
+      ]);
       this.shell.focusInput();
-      this.shell.setPlaceholder("review done · tab, then q to quit");
+      this.shell.setPlaceholder("Review done. Press tab, then q to quit");
       return;
     }
-    this.shell.printLine(muted(`${card.topic} · ${card.label}`));
-    printQuestion(this.shell, card.question, CARD);
+    this.block = printQuestion(this.shell, card.question, `${card.topic} · ${card.label}`);
     const task = card.question.code;
     if (task !== undefined) {
       this.code = new CodeBox(
@@ -157,16 +160,16 @@ export class CardReview {
         this.client,
         (code) => this.submitCode(card, code),
       );
-      this.shell.mountFocus(this.code);
-      this.shell.setPlaceholder("write your code above, ctrl-s to submit");
+      this.shell.mountFocus(this.code, CODE_KEYS);
+      this.shell.setPlaceholder("Write your code above");
       return;
     }
     this.shell.focusInput();
     const last = OPTION_LETTERS[(card.question.options?.length ?? 1) - 1];
     this.shell.setPlaceholder(
       card.question.kind === "mcq"
-        ? `type A–${last}`
-        : "type your answer, then see the model answer",
+        ? `Type A–${last}`
+        : "Type your answer, then see the model answer",
     );
   }
 }

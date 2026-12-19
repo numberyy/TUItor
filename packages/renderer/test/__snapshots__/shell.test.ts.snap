@@ -1,11 +1,7 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`the lesson column is one connected block at the bottom (golden frame) 1`] = `
-"┌─map──────────────────────────────────────────────────────────────────────────┐
-│Anchor idea                                                                   │
-│Worked example                                                                │
-│Retrieval                                                                     │
-└──────────────────────────────────────────────────────────────────────────────┘
+" HEADER                                                                         
                                                                                 
                                                                                 
                                                                                 
@@ -18,12 +14,16 @@ exports[`the lesson column is one connected block at the bottom (golden frame) 1
                                                                                 
                                                                                 
                                                                                 
-NARRATION: write the function below.                                            
-you   › a learner line                                                          
-ACTIVE-CARD-TOP                                                                 
-card middle row                                                                 
-ACTIVE-CARD-BOTTOM                                                              
-type your answer…                                                               
                                                                                 
+   NARRATION: write the function below.                                         
+                                                                                
+ ❯ a learner line                                                               
+ ACTIVE-CARD-TOP                                                                
+ card middle row                                                                
+ ACTIVE-CARD-BOTTOM                                                             
+ ╭────────────────────────────────────────────────────────────────────────────╮ 
+ │ ❯ type your answer…                                                        │ 
+ ╰────────────────────────────────────────────────────────────────────────────╯ 
+  q quit                                                                        
 "
 `;

@@ -1,35 +1,69 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`an attach paints the map, the history and the open question, and ends the thinking line 1`] = `
-"┌─Binary search · placement 2/4 · target 4─────────────────────────────────────┐
-│ rule out half          ▓▓░░░ 2?                                              │
-│ target stays in range  ░░░░░ 0/5  ◀ now                                      │
-│ lo and hi updates      ░░░░░ 0/5                                             │
-│ why log n              ░░░░░ 0/5                                             │
-└──────────────────────────────────────────────────────────────────────────────┘
+" Binary search  Placement test 2/4           ▸ target stays in range  ───── 0/5 
+ ────────────────────────────────────────────────────────────────────────────── 
                                                                                 
                                                                                 
                                                                                 
                                                                                 
                                                                                 
                                                                                 
+ ┃ The tutor makes the plan of your course. Then a short placement test finds   
+ ┃ your level.                                                                  
+ ┃                                                                              
+ ┃ Answer in your own words. If you do not know an answer, type just tell me.   
+ ┃ The test only decides where the teaching starts.                             
                                                                                 
+ ┃ Placement test · rule out half                                               
+ ┃ What does one comparison rule out?                                           
                                                                                 
+ ❯ half of it                                                                   
+ ✓ Right                                                                        
                                                                                 
+ ┃ Placement test · target stays in range                                       
+ ┃ Where can the target be?                                                     
+ ┃                                                                              
+ ┃ A  in lo..hi                                                                 
+ ┃ B  anywhere                                                                  
                                                                                 
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-tutor › What does one comparison rule out?                                      
-you   › half of it                                                              
-✓ right                                                                         
-tutor › Where can the target be?                                                
-        A) in lo..hi                                                            
-        B) anywhere                                                             
-type A–B, or say what you think · "just tell me"                                
-                                                                                
+ ╭────────────────────────────────────────────────────────────────────────────╮ 
+ │ ❯ Type A–B, or say what you think, or "just tell me"                       │ 
+ ╰────────────────────────────────────────────────────────────────────────────╯ 
+  enter send   tab shortcuts   ctrl-c quit   pgup scroll                        
+"
+`;
+
+exports[`a wide window shows the whole skill map beside the transcript, with the open Concept marked 1`] = `
+"                                                                         │                                              
+                                                                         │  Binary search                               
+                                                                         │  Placement test 1/4 · target level 4         
+                                                                         │                                              
+                                                                         │  ▸ rule out half          ━━─── 2?           
+                                                                         │    target stays in range  ───── 0/5          
+                                                                         │    lo and hi updates      ───── 0/5          
+                                                                         │    why log n              ───── 0/5          
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+                                                                         │                                              
+ ┃ Placement test · rule out half                                        │                                              
+ ┃ What does one comparison rule out?                                    │                                              
+                                                                         │                                              
+ ╭────────────────────────────────────────────────────────────────────╮  │                                              
+ │ ❯ Type your answer, or "just tell me"                              │  │                                              
+ ╰────────────────────────────────────────────────────────────────────╯  │                                              
+  enter send   tab shortcuts   ctrl-c quit   pgup scroll                                                                
 "
 `;

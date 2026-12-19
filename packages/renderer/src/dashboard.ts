@@ -1,84 +1,68 @@
-import {
-  BoxRenderable,
-  type CliRenderer,
-  dim,
-  fg,
-  type KeyEvent,
-  StyledText,
-  type TextChunk,
-  TextRenderable,
-} from "@opentui/core";
+import { bold, type CliRenderer, fg, type KeyEvent, StyledText } from "@opentui/core";
 import type { TrackSummary } from "@tuitor/schemas";
+import { Page } from "./page";
 import { runFullScreenSelect } from "./selection";
-import { listWindow, percentBar, theme } from "./theme";
+import { fit, listWindow, muted, prose, shareBar, theme } from "./theme";
 
 // The home screen: bare `tuitor` lists the learner's courses, newest first, each with a bar of how
 // far the levels are toward the target and the due cards; they arrow to a course and press enter to
-// continue it. A full-terminal selection screen that runs before any Session opens.
+// continue it. A full-screen page that runs before any Session opens.
 
-export class DashboardRenderable extends BoxRenderable {
+// The cells of a course row that are not its name: the mark, the bar, the percent, the check and the
+// due cards.
+const ROW_CHROME = 30;
+// The rows of the content that are not courses: both "more" lines, the gap and the due line.
+const LIST_CHROME = 4;
+
+export class DashboardRenderable extends Page {
   private selected = 0;
-  private readonly body: TextRenderable;
-  // How many course rows fit below the chrome (border, title, footer, overflow lines). Sized from the
-  // terminal height so a long list windows around the cursor instead of clipping it.
-  private readonly visibleRows: number;
 
   constructor(
-    ctx: CliRenderer,
+    renderer: CliRenderer,
     private readonly tracks: TrackSummary[],
     private readonly onSelect: (track: string) => void,
     private readonly onQuit: () => void,
   ) {
-    super(ctx, {
-      id: "dashboard",
-      border: true,
-      borderColor: theme.border,
-      title: "TUItor — your courses",
-      titleColor: theme.title,
-      flexDirection: "column",
-      width: "100%",
-      paddingLeft: 1,
-      paddingRight: 1,
-      focusable: true,
-    });
-    // Reserve chrome: border (2), the blank top line, the footer, and both overflow indicators.
-    this.visibleRows = Math.max(1, ctx.height - 6);
-    this.body = new TextRenderable(ctx, { content: this.composeBody() });
-    this.add(this.body);
-    this.add(
-      new TextRenderable(ctx, {
-        content: new StyledText([
-          dim(
-            tracks.length > 0
-              ? "[↑↓] move   [enter] continue   [q] quit"
-              : '[q] quit   —   run: tuitor learn "<topic>"',
-          ),
-        ]),
-      }),
+    super(
+      renderer,
+      "dashboard",
+      "Your courses",
+      tracks.length > 0
+        ? [
+            ["↑↓", "move"],
+            ["enter", "continue"],
+            ["q", "quit"],
+          ]
+        : [["q", "quit"]],
     );
+    this.repaint();
     this.onKeyDown = (k) => this.handleKey(k);
   }
 
-  private composeBody(): StyledText {
-    const chunks: TextChunk[] = [fg(theme.text)("\n")];
+  // Draw the courses that fit the window, around the selected one.
+  protected paint(): void {
     if (this.tracks.length === 0) {
-      chunks.push(fg(theme.muted)('Nothing yet — run  tuitor learn "<topic>"  to start.\n'));
-      return new StyledText(chunks);
+      this.line(prose('Nothing yet. Run `tuitor learn "<topic>"` to start.'));
+      return;
     }
-    const { start, end } = listWindow(this.tracks.length, this.selected, this.visibleRows);
-    if (start > 0) chunks.push(dim(`  ↑ ${start} more\n`));
-    for (let i = start; i < end; i++) {
-      const t = this.tracks[i];
-      if (!t) continue;
-      const sel = i === this.selected;
-      const style = sel ? fg(theme.accent) : fg(theme.text);
-      const due = `${t.complete ? "  ✓ complete" : ""}${t.due > 0 ? `  ${t.due} due` : ""}`;
-      const name = t.topic.length > 28 ? `${t.topic.slice(0, 27)}…` : t.topic;
-      const stat = t.overall !== undefined ? percentBar(t.overall) : "no skill map yet";
-      chunks.push(style(`${sel ? "▸ " : "  "}${name.padEnd(30)} ${stat}${due}\n`));
+    const nameWidth = Math.max(12, this.contentWidth - ROW_CHROME);
+    const { start, end } = listWindow(
+      this.tracks.length,
+      this.selected,
+      this.contentRows - LIST_CHROME,
+    );
+    if (start > 0) this.line(muted(`  ↑ ${start} more`));
+    for (const [i, t] of this.tracks.slice(start, end).entries()) {
+      const selected = start + i === this.selected;
+      this.line(courseRow(t, nameWidth, selected), { selected });
     }
-    if (end < this.tracks.length) chunks.push(dim(`  ↓ ${this.tracks.length - end} more\n`));
-    return new StyledText(chunks);
+    const below = this.tracks.length - end;
+    if (below > 0) this.line(muted(`  ↓ ${below} more`));
+    const due = this.tracks.reduce((n, t) => n + t.due, 0);
+    if (due === 0) return;
+    const cards = due === 1 ? "1 card is due." : `${due} cards are due.`;
+    this.line(muted(""));
+    this.line(prose(`  ${cards} Run \`tuitor review\` to review.`));
   }
 
   private handleKey(k: KeyEvent): void {
@@ -88,16 +72,28 @@ export class DashboardRenderable extends BoxRenderable {
     }
     if (k.name === "up") {
       this.selected = (this.selected - 1 + this.tracks.length) % this.tracks.length;
-      this.body.content = this.composeBody();
+      this.repaint();
     } else if (k.name === "down") {
       this.selected = (this.selected + 1) % this.tracks.length;
-      this.body.content = this.composeBody();
+      this.repaint();
     } else if (k.name === "return") {
       this.onSelect(this.tracks[this.selected]?.id ?? "");
     } else if (k.name === "q" || k.name === "escape") {
       this.onQuit();
     }
   }
+}
+
+function courseRow(t: TrackSummary, width: number, selected: boolean): StyledText {
+  const name = fg(theme.text)(fit(t.topic, width));
+  return new StyledText([
+    fg(theme.accent)(selected ? "▸ " : "  "),
+    selected ? bold(name) : name,
+    fg(theme.text)("  "),
+    ...(t.overall !== undefined ? shareBar(t.overall) : muted("no map yet     ").chunks),
+    fg(theme.correct)(t.complete ? "  ✓" : "   "),
+    ...(t.due > 0 ? [fg(theme.warn)(`  ${t.due} due`)] : []),
+  ]);
 }
 
 // Paint the home screen full-screen and resolve with the course the learner chose (enter) or undefined

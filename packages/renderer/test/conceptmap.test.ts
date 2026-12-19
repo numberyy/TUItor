@@ -50,11 +50,12 @@ describe("the skill map screen", () => {
     const { view, chosen } = screen(renderer, MAP);
     await renderOnce();
     const frame = captureCharFrame();
-    expect(frame).toContain("what you know: Binary search");
-    expect(frame).toContain("▓▓░░░ 38% · target 4");
-    expect(frame).toMatch(/rule out half\s+▓▓▓░░ 3\/5 {2}2 due/);
-    expect(frame).toMatch(/lo and hi updates\s+▓▓░░░ 2\?/);
-    expect(frame).toContain("⚠ you keep the checked midpoint in the range");
+    expect(frame).toContain("TUItor  │  Binary search");
+    expect(frame).toContain("━━━━──────  38%  of the way to level 4");
+    expect(frame).toMatch(/rule out half\s+━━━── 3\/5 {2}2 due/);
+    expect(frame).toMatch(/lo and hi updates\s+━━─── 2\?/);
+    expect(frame).toContain("you keep the checked midpoint in the range");
+    expect(frame).toContain("3  apply it to a new case");
     view.onKeyDown?.(key("return"));
     expect(chosen).toEqual(["continue"]);
   });
@@ -63,7 +64,7 @@ describe("the skill map screen", () => {
     const { renderer, renderOnce, captureCharFrame } = await setupRenderer(90, 16);
     const { view, chosen } = screen(renderer, { ...MAP, phase: "done", overall: 1 });
     await renderOnce();
-    expect(captureCharFrame()).toContain("▓▓▓▓▓ 100% · complete");
+    expect(captureCharFrame()).toContain("━━━━━━━━━━ 100%  complete");
     view.onKeyDown?.(key("q"));
     expect(chosen).toEqual(["quit"]);
   });

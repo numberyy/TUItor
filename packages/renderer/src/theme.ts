@@ -1,25 +1,87 @@
-// The theme is the only place the screen learns a color. The surface is plain by design
-// (ADR-0004): a few semantic roles, named by intent, never raw colors at the call site. Fixed hex
-// strings keep golden char frames deterministic — captureCharFrame records glyphs, but a stable
-// palette keeps any color-bearing assertion stable too.
+import {
+  type BorderCharacters,
+  BorderChars,
+  bold,
+  fg,
+  StyledText,
+  type TextChunk,
+} from "@opentui/core";
 
-export type ThemeRole = "text" | "muted" | "accent" | "correct" | "wrong" | "border" | "title";
+// The theme is the only place the screen learns a color: a few semantic roles, named by intent, never
+// raw colors at the call site. The screens paint `bg` themselves, so the text has the same contrast on
+// a light terminal and on a dark one.
+
+export type ThemeRole =
+  | "bg"
+  | "surface"
+  | "border"
+  | "text"
+  | "muted"
+  | "accent"
+  | "correct"
+  | "wrong"
+  | "warn";
 
 export const theme: Record<ThemeRole, string> = {
-  text: "#d4d4d4",
-  muted: "#808080",
-  accent: "#4ec9b0",
-  correct: "#6a9955",
-  wrong: "#f44747",
-  border: "#5a5a5a",
-  title: "#9cdcfe",
+  bg: "#15171c",
+  surface: "#20242d",
+  border: "#3d4454",
+  text: "#dfe3ea",
+  muted: "#8d96a8",
+  accent: "#8fb0ff",
+  correct: "#85cf95",
+  wrong: "#f28084",
+  warn: "#e8bd6d",
 };
 
-// A 5-cell bar with a percent, from a share in [0,1]: how far a Track's levels are toward the target —
-// shared by the home dashboard and the model screen.
-export function percentBar(share: number): string {
-  const filled = Math.max(0, Math.min(5, Math.round(share * 5)));
-  return `${"▓".repeat(filled)}${"░".repeat(5 - filled)} ${Math.round(share * 100)}%`;
+// The left bar of a tutor block: a heavy line, so it reads as a mark and not as a frame.
+export const BAR: BorderCharacters = { ...BorderChars.single, vertical: "┃" };
+
+export function muted(text: string): StyledText {
+  return new StyledText([fg(theme.muted)(text)]);
+}
+
+// Text with `code` spans: the code shows in the accent color, without its backticks.
+export function prose(text: string, strong = false, color = theme.text): StyledText {
+  return new StyledText(
+    text.split(/`([^`\n]+)`/).map((part, i) => {
+      const chunk = fg(i % 2 === 1 ? theme.accent : color)(part);
+      return strong ? bold(chunk) : chunk;
+    }),
+  );
+}
+
+// `filled` of `total` cells. Thin lines with space above and below, so the bars of a list stay apart;
+// the two halves differ in weight too, not only in color.
+export function bar(filled: number, total: number, color: string): TextChunk[] {
+  const n = Math.max(0, Math.min(total, Math.round(filled)));
+  return [fg(color)("━".repeat(n)), fg(theme.border)("─".repeat(total - n))];
+}
+
+// A 10-cell bar with a percent, from a share in [0,1]: how far a course's levels are toward the target.
+export function shareBar(share: number): TextChunk[] {
+  const color = share >= 1 ? theme.correct : theme.accent;
+  return [
+    ...bar(share * 10, 10, color),
+    fg(theme.text)(` ${`${Math.round(share * 100)}%`.padStart(4)}`),
+  ];
+}
+
+// `text` in exactly `width` cells, cut with an ellipsis if it is longer.
+export function fit(text: string, width: number): string {
+  return text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width);
+}
+
+// The key hints at the bottom of a screen: each key, then what it does.
+export type KeyHint = [key: string, does: string];
+
+export function keyHints(keys: KeyHint[]): StyledText {
+  return new StyledText(
+    keys.flatMap(([key, does], i) => [
+      fg(theme.text)(`${i === 0 ? "" : "   "}${key}`),
+      fg(theme.muted)(` ${does}`),
+    ]),
+  );
 }
 
 // The visible window over a scrollable selection list, shared by the home dashboard and the open

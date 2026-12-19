@@ -31,6 +31,12 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 - **The live screen is one lesson.** The daemon pushes the course state (`subscribe_live`, a `track`
   op) after each turn and answer; the screen paints the skill map, the history and the open question
   from it, so a resume or a daemon restart paints the same lesson.
+- **All screens have a new look.** One set of colors on a background of their own, so a light terminal
+  shows them the same. In a lesson each question says its concept and what its level asks, only the
+  open question is bright, and `code` in a sentence has its own color. From 108 columns the skill map
+  stands beside the lesson; a smaller window shows one line of it. The status bar names the keys that
+  work where the focus is, and Page Up and Page Down scroll the lesson. Home and the skill map fill
+  the window; home says how many cards are due and the skill map says what each level means.
 - **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 2.
 - **A database from before this version is archived on start.** `tuitord` renames it to
   `tuitor-2026-07.db` beside the new one and starts fresh; if that file already exists it stops and

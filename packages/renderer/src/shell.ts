@@ -1,5 +1,6 @@
 import {
   BoxRenderable,
+  CliRenderEvents,
   type CliRenderer,
   fg,
   InputRenderable,
@@ -7,38 +8,54 @@ import {
   type Renderable,
   ScrollBoxRenderable,
   StyledText,
+  type TextChunk,
   TextRenderable,
 } from "@opentui/core";
-import { theme } from "./theme";
+import { BAR, type KeyHint, keyHints, muted, prose, theme } from "./theme";
 
-// The app shell: a transcript-shaped floor with a pinned footer.
-// opentui's split-footer screen mode keeps real terminal scrollback above a pinned region
-// — the conversation scrolls in native scrollback while the status bar stays put. That API
-// is weeks old upstream, so the shell takes one flag (`screenMode`) that drops to the
-// boring, robust alternate-screen mode (the whole UI in one buffer, no native scrollback),
-// keeping the fallback one config flag away (a standing watch item, cross-cutting §watch).
+// The app shell: the screen frame of a lesson, an `ask` sitting and a review.
 //
-// Inside either mode the layout is one column: a pinned PANEL on TOP (the lesson's skill map, set by
-// the Lesson through setPanel), then a BOTTOM-ANCHORED ScrollBox TRANSCRIPT (the lesson's lines), then
-// a bounded STAGE that holds a code question's editor (fitted to its content, clamped to a fraction of
-// the viewport and scrolling within if taller), then the always-visible learner-message INPUT, then the
-// pinned FOOTER (the status bar).
+// Everything sits in one centered frame. The MAIN column holds, from the top: the HEADER line, a
+// BOTTOM-ANCHORED ScrollBox TRANSCRIPT, a bounded STAGE that holds a code question's editor (fitted to
+// its content, clamped to a share of the window and scrolling within if taller), and the COMPOSER. On a
+// wide window the SIDEBAR (the skill map) stands beside the main column and replaces the header. The
+// STATUS BAR is the last row: the keys that work now on the left, the host's status on the right.
 //
-// The column reads BOTTOM-UP, like a chat: transcript lines hug the bottom of their region (directly
-// above the stage and input) and the stage hugs its editor's real height, so the lesson, the editor
-// and the input form ONE connected block at the bottom of the screen, and the free space of a young
-// session collects in ONE place — under the panel.
+// The main column reads BOTTOM-UP, like a chat: transcript lines hug the bottom of their region
+// (directly above the stage and the composer), so the question, the editor and the composer form ONE
+// connected block, and the free space of a young session collects in ONE place, on top.
+//
+// opentui's split-footer screen mode keeps the terminal's own scrollback above a pinned region. The
+// shell takes one flag (`mode`) that drops to alternate-screen, where the whole UI is in one buffer.
 
 export type ShellMode = "split-footer" | "alternate-screen";
 
-// The share of the screen the bounded stage may occupy. A taller stage activity scrolls WITHIN the
-// stage — so a tall editor never eats the whole screen, and the transcript + panel + input stay on
-// screen.
-const STAGE_MAX_HEIGHT = "55%";
+// The rows the bounded stage may take of a window this high. A taller activity scrolls WITHIN the
+// stage, so an editor never eats the whole screen, and the transcript and the composer stay on it.
+export function stageRows(windowRows: number): number {
+  return Math.floor(windowRows * 0.55);
+}
 
-// The pinned PANEL on top is bounded too, and scrolls within if its content is taller, so a long skill
-// map never pushes the transcript off the screen.
-const PANEL_MAX_HEIGHT = "34%";
+// The frame is never wider than this, and the main column's text never wider than a comfortable line.
+const FRAME_WIDTH = 142;
+const TEXT_WIDTH = 92;
+// The sidebar, and the window width from which it fits beside the main column.
+const SIDEBAR_WIDTH = 46;
+const SIDEBAR_FROM = 108;
+// The sidebar's inner width: without its border and its padding.
+export const SIDEBAR_TEXT_WIDTH = SIDEBAR_WIDTH - 4;
+
+// A scrollbar that stays in the background.
+const SCROLLBAR = { trackOptions: { foregroundColor: theme.border, backgroundColor: theme.bg } };
+
+// The keys while the composer has focus. The bare-letter keys work only when nothing has focus, so the
+// status bar never shows a key that would be typed into the answer.
+const COMPOSER_KEYS: KeyHint[] = [
+  ["enter", "send"],
+  ["tab", "shortcuts"],
+  ["ctrl-c", "quit"],
+  ["pgup", "scroll"],
+];
 
 // A ScrollBox's content is at least as tall as its viewport, so a box of height "auto" opens at its
 // maxHeight. Without that minimum the box is as tall as its content.
@@ -46,7 +63,6 @@ const FIT_CONTENT = { minHeight: 0 };
 
 export type ShellOptions = {
   mode?: ShellMode;
-  footerHeight?: number;
   // The learner's composer. When provided, the Shell adds a single-line input below the stage; on Enter
   // it clears and hands the trimmed text to `submit` (the live session sends it through the Lesson).
   // Absent → no input is wired (a test Shell with no learner present).
@@ -56,13 +72,13 @@ export type ShellOptions = {
   // the seam stays injected so the elapsed-time indicator is unit-testable (a test advances a fake
   // clock and re-renders). Defaults to Date.now at runtime.
   clock?: () => number;
-  // The ~1s ticker that refreshes the elapsed-thinking count. Injected so a test fires the
-  // tick on demand (deterministic, no real sleep) and asserts no leaked interval; defaults to a real
+  // The ticker that turns the spinner and refreshes the elapsed-thinking count. Injected so a test fires
+  // the tick on demand (deterministic, no real sleep) and asserts no leaked interval; defaults to a real
   // setInterval/clearInterval pair at runtime. `start` returns an opaque handle `stop` later clears.
   ticker?: ShellTicker;
 };
 
-// The injectable ~1s ticker for the elapsed-thinking line. `start` schedules `fn` to run
+// The injectable ticker for the thinking line. `start` schedules `fn` to run
 // every `ms` and returns a handle; `stop` cancels it. The runtime default wraps setInterval; a test
 // stands in a controllable one (capture `fn`, fire it by hand, assert `stop` was called → no leak).
 export type ShellTicker = {
@@ -75,8 +91,8 @@ const REAL_TICKER: ShellTicker = {
   stop: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
 };
 
-// The braille spinner on the thinking line. Advanced one frame per ~1s ticker tick (the same injected
-// ticker that re-stamps the elapsed clock) — no side timer (the tick-driven-repaint rule, ADR-0010).
+// The braille spinner on the thinking line: one frame per tick.
+const TICK_MS = 100;
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 // The no-progress watchdog (closes the HANG case the error line misses): a failed model call reaches the
@@ -86,36 +102,35 @@ const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 const NO_PROGRESS_SECONDS =
   Number.parseInt(process.env.TUITOR_NO_PROGRESS_SECONDS ?? "60", 10) || 60;
 const NO_PROGRESS_MESSAGE =
-  "⚠ No response from the tutor yet — usually a connection or sign-in problem. Press Ctrl-C, then run `tuitor doctor`.";
+  "No response from the tutor yet — usually a connection or sign-in problem. Press Ctrl-C, then run `tuitor doctor`.";
 
 export class Shell {
   readonly transcript: ScrollBoxRenderable;
-  readonly footer: BoxRenderable;
   // The learner-message input, present only when `options.input` was given (the live Shell). Public
   // so a test can drive it (focus + submit) and assert the emitted event.
-  readonly input?: InputRenderable;
-  // The pinned PANEL region at the TOP of the column: empty (zero-height) until setPanel gives it
-  // content, then as tall as that content up to its share of the screen (scrolling within if
-  // taller), so it never pushes the transcript off the screen and the transcript never bleeds up into it.
-  private readonly panel: ScrollBoxRenderable;
+  input?: InputRenderable;
+  // The header line above the transcript, and the sidebar that replaces it on a wide window.
+  private readonly header: BoxRenderable;
+  private readonly sidebar: ScrollBoxRenderable;
+  // The composer's frame, the status bar's two cells, and the keys of the neutral state.
+  private composer?: BoxRenderable;
+  private readonly keys: TextRenderable;
+  private readonly status: TextRenderable;
+  private neutralKeys: KeyHint[] = [["q", "quit"]];
   // The bounded STAGE region: a code question's editor mounts HERE — a clamped region inside the
   // column, ABOVE the input. One activity at a time. `stageActivity` holds the current renderable so
   // unmount(id) finds and clears it; the stage box scrolls within if the activity is taller than its
   // clamped height.
   private readonly stage: ScrollBoxRenderable;
-  private stageActivity?: { id: string; renderable: Renderable };
-  // The thinking line: ONE BoxRenderable in the transcript floor with the elapsed clock + spinner (left)
-  // and the live usage (right). Built by setThinking(true), destroyed by setThinking(false).
-  private progressTree?: BoxRenderable;
-  private headerClock?: TextRenderable;
-  private headerUsage?: TextRenderable;
-  // The latest live usage, restamped per `usage` op and re-applied on each tick.
-  private liveUsage?: { totalTokens: number; costUsd?: number };
-  // The spinner frame index, advanced one step per ~1s tick.
+  private stageActivity?: { id: string; renderable: Renderable; keys: KeyHint[] };
+  // The thinking line in the transcript: the spinner and the elapsed clock. Built by setThinking(true),
+  // destroyed by setThinking(false).
+  private thinking?: BoxRenderable;
+  private thinkingClock?: TextRenderable;
+  // The spinner frame index, advanced one step per tick.
   private spinnerFrame = 0;
-  // The wall-clock reading when setThinking(true) was called, so the header can show elapsed
-  // seconds, and the ~1s ticker that refreshes it. Both cleared by setThinking(false) AND destroy()
-  // so the interval never leaks past the tree it updates.
+  // The wall-clock reading when setThinking(true) was called, so the line can show elapsed
+  // seconds, and the ticker that refreshes it.
   private thinkingSince = 0;
   private thinkingTimer?: unknown;
   // The watchdog adds its warning row at most once per thinking line.
@@ -123,7 +138,7 @@ export class Shell {
   // The injected wall clock for the elapsed-thinking indicator (ADR-0010: a client may read a wall
   // clock for a transient UI indicator; the seam stays injected so a test drives a fake clock).
   private readonly clock: () => number;
-  // The injected ~1s ticker that refreshes the elapsed count (default: real setInterval).
+  // The injected ticker that refreshes the thinking line (default: real setInterval).
   private readonly ticker: ShellTicker;
 
   constructor(
@@ -133,28 +148,51 @@ export class Shell {
     this.clock = options.clock ?? Date.now;
     this.ticker = options.ticker ?? REAL_TICKER;
     const mode: ShellMode = options.mode ?? "split-footer";
-    const footerHeight = options.footerHeight ?? 1;
-    // Drive the real renderer into the chosen mode. In split-footer the footer height is the
-    // pinned region the daemon-attached renderer reserves; in alternate-screen everything
-    // lives in one buffer and the footer is just the bottom row of our own column.
-    renderer.screenMode = mode === "split-footer" ? "split-footer" : "alternate-screen";
-    if (mode === "split-footer") renderer.footerHeight = footerHeight;
+    renderer.screenMode = mode;
+    if (mode === "split-footer") renderer.footerHeight = 1;
 
     const root = new BoxRenderable(renderer, {
       id: "shell-root",
-      flexDirection: "column",
       width: "100%",
       height: "100%",
+      alignItems: "center",
+      backgroundColor: theme.bg,
     });
-    // The pinned PANEL at the very top. Starts COLLAPSED (height 0); setPanel opens it.
-    this.panel = new ScrollBoxRenderable(renderer, {
-      id: "panel",
+    const frame = new BoxRenderable(renderer, {
+      flexDirection: "column",
       width: "100%",
-      height: 0,
-      maxHeight: PANEL_MAX_HEIGHT,
+      maxWidth: FRAME_WIDTH,
+      height: "100%",
+      paddingX: 1,
+    });
+    const columns = new BoxRenderable(renderer, {
+      flexDirection: "row",
+      justifyContent: "center",
+      width: "100%",
+      flexGrow: 1,
+      flexShrink: 1,
+    });
+    const main = new BoxRenderable(renderer, {
+      flexDirection: "column",
+      flexGrow: 1,
+      flexShrink: 1,
+      maxWidth: TEXT_WIDTH,
+      height: "100%",
+    });
+    this.header = new BoxRenderable(renderer, { width: "100%", flexShrink: 0 });
+    this.sidebar = new ScrollBoxRenderable(renderer, {
+      id: "sidebar",
+      width: SIDEBAR_WIDTH,
+      height: "100%",
       flexShrink: 0,
+      border: ["left"],
+      borderColor: theme.border,
+      paddingLeft: 2,
+      paddingTop: 1,
+      marginLeft: 2,
       scrollY: true,
-      contentOptions: FIT_CONTENT,
+      verticalScrollbarOptions: SCROLLBAR,
+      visible: false,
     });
     // BOTTOM-ANCHORED with sticky scroll (the lesson-layout fix): blocks hug the bottom of the
     // transcript region — directly above the stage/input — so the narration reads connected to the
@@ -173,7 +211,8 @@ export class Shell {
       stickyScroll: true,
       stickyStart: "bottom",
       scrollY: true,
-      contentOptions: { justifyContent: "flex-end" },
+      verticalScrollbarOptions: SCROLLBAR,
+      contentOptions: { justifyContent: "flex-end", paddingRight: 1 },
     });
     // The bounded STAGE: the editor lands here. flexShrink:0 so its height holds. It starts COLLAPSED
     // (height 0); only mountFocus expands it, and clearStage collapses it back. Sits BELOW the transcript
@@ -182,68 +221,174 @@ export class Shell {
       id: "stage",
       width: "100%",
       height: 0,
-      maxHeight: STAGE_MAX_HEIGHT,
+      maxHeight: stageRows(renderer.height),
       flexShrink: 0,
       scrollY: true,
+      verticalScrollbarOptions: SCROLLBAR,
       contentOptions: FIT_CONTENT,
     });
-    this.footer = new BoxRenderable(renderer, {
-      id: "footer",
+    main.add(this.header);
+    main.add(this.transcript);
+    main.add(this.stage);
+    // The composer sits under the stage: the learner types here, and it is ALWAYS visible.
+    if (options.input) main.add(this.buildComposer(options.input.submit));
+    columns.add(main);
+    columns.add(this.sidebar);
+
+    const statusBar = new BoxRenderable(renderer, {
+      id: "status-bar",
+      flexDirection: "row",
+      justifyContent: "space-between",
       width: "100%",
-      height: footerHeight,
+      height: 1,
       flexShrink: 0,
+      paddingX: 1,
     });
-    root.add(this.panel);
-    root.add(this.transcript);
-    root.add(this.stage);
-    // The composer sits between the bounded stage and the pinned footer (the status bar): the learner
-    // types here, the status bar stays put below, and the input is ALWAYS visible.
-    if (options.input) {
-      const submit = options.input.submit;
-      this.input = new InputRenderable(renderer, {
-        id: "learner-input",
-        width: "100%",
-        flexShrink: 0,
-        placeholder: "type your answer…",
-        textColor: theme.text,
-        focusedBackgroundColor: "#252526",
-      });
-      this.input.on(InputRenderableEvents.ENTER, (value: string) => {
-        const text = value.trim();
-        if (text.length === 0 || !this.input) return;
-        this.input.value = "";
-        submit(text);
-      });
-      root.add(this.input);
-    }
-    root.add(this.footer);
+    this.keys = new TextRenderable(renderer, { wrapMode: "none" });
+    this.status = new TextRenderable(renderer, { wrapMode: "none" });
+    statusBar.add(this.keys);
+    statusBar.add(this.status);
+
+    frame.add(columns);
+    frame.add(statusBar);
+    root.add(frame);
     renderer.root.add(root);
+    renderer.on(CliRenderEvents.FOCUSED_RENDERABLE, this.showFocus);
+    renderer.on(CliRenderEvents.RESIZE, this.arrange);
+    renderer.keyInput.on("keypress", this.scrollKeys);
+    this.showFocus();
   }
 
-  // Replace the pinned footer's content (the status bar).
-  setStatusBar(bar: Renderable): void {
-    for (const child of this.footer.getChildren()) {
-      this.footer.remove(child);
-      child.destroyRecursively();
+  // Page Up and Page Down scroll the transcript, wherever the focus is: on a small window a code
+  // question's editor leaves only a few rows for the question above it.
+  private readonly scrollKeys = (key: { name: string }): void => {
+    const step = Math.max(1, this.transcript.viewport.height - 2);
+    if (key.name === "pageup") this.transcript.scrollBy(-step);
+    else if (key.name === "pagedown") this.transcript.scrollBy(step);
+  };
+
+  private buildComposer(submit: (text: string) => void): BoxRenderable {
+    const composer = new BoxRenderable(this.renderer, {
+      id: "composer",
+      flexDirection: "row",
+      width: "100%",
+      flexShrink: 0,
+      marginTop: 1,
+      border: true,
+      borderStyle: "rounded",
+      borderColor: theme.border,
+      paddingX: 1,
+    });
+    const input = new InputRenderable(this.renderer, {
+      id: "learner-input",
+      width: 0,
+      flexGrow: 1,
+      placeholder: "type your answer…",
+      placeholderColor: theme.muted,
+      textColor: theme.text,
+      focusedTextColor: theme.text,
+      backgroundColor: "transparent",
+      focusedBackgroundColor: "transparent",
+      cursorColor: theme.accent,
+    });
+    input.on(InputRenderableEvents.ENTER, (value: string) => {
+      const text = value.trim();
+      if (text.length === 0) return;
+      input.value = "";
+      submit(text);
+    });
+    composer.add(
+      new TextRenderable(this.renderer, {
+        width: 2,
+        flexShrink: 0,
+        content: new StyledText([fg(theme.accent)("❯")]),
+      }),
+    );
+    composer.add(input);
+    this.composer = composer;
+    this.input = input;
+    return composer;
+  }
+
+  // Show where typed keys go: the composer's frame lights up while it has focus, and the status bar names
+  // the keys that work now.
+  private readonly showFocus = (): void => {
+    const typing = this.input?.focused === true;
+    if (this.composer) this.composer.borderColor = typing ? theme.accent : theme.border;
+    const stage = this.stageActivity;
+    const keys = typing
+      ? COMPOSER_KEYS
+      : stage && holds(stage.renderable, this.renderer.currentFocusedRenderable)
+        ? stage.keys
+        : this.neutralKeys;
+    this.keys.content = keyHints(this.fitting(keys));
+  };
+
+  // The hints that fit beside the status, most useful first: a small window drops the last ones.
+  private fitting(keys: KeyHint[]): KeyHint[] {
+    const room = Math.min(this.renderer.width, FRAME_WIDTH) - 6 - this.status.plainText.length;
+    let used = 0;
+    return keys.filter(([key, does]) => {
+      used += key.length + does.length + 4;
+      return used <= room + 3;
+    });
+  }
+
+  // Fit the window: the sidebar shows when there is one and it has room, else the header shows; the
+  // stage keeps its share of the rows.
+  private readonly arrange = (): void => {
+    const wide = this.renderer.width >= SIDEBAR_FROM && this.sidebar.getChildren().length > 0;
+    this.sidebar.visible = wide;
+    this.header.visible = !wide;
+    this.stage.maxHeight = stageRows(this.renderer.height);
+    this.showFocus();
+  };
+
+  // The keys that work while neither the composer nor an editor has focus.
+  setKeys(keys: KeyHint[]): void {
+    this.neutralKeys = keys;
+    this.showFocus();
+  }
+
+  // The right end of the status bar (the session's tokens, or the cards left).
+  setStatus(text: string): void {
+    this.status.content = muted(text);
+    this.showFocus();
+  }
+
+  // What the sitting is about: a header line, and a sidebar that replaces it on a wide window.
+  setHeading(header: Renderable, sidebar?: Renderable): void {
+    for (const [region, content] of [
+      [this.header, header],
+      [this.sidebar, sidebar],
+    ] as const) {
+      for (const child of region.getChildren()) {
+        region.remove(child);
+        child.destroyRecursively();
+      }
+      if (content) region.add(content);
     }
-    this.footer.add(bar);
+    this.arrange();
+    this.renderer.requestRender();
   }
 
-  // Mount an activity (a code question's editor) into the bounded STAGE region inside the column. The
-  // input bar (and the panel, transcript, footer) stay visible. The stage is as tall as the activity and
-  // follows it as it grows, up to its share of the screen; a taller activity scrolls within. One activity
-  // at a time: a second mount replaces the first, and the prior renderable is destroyed.
-  mountFocus(renderable: Renderable): { id: string; renderable: Renderable } {
+  // Mount an activity (a code question's editor) into the bounded STAGE region inside the column, with
+  // the keys that work in it. The composer (and the transcript and status bar) stay visible. The stage
+  // is as tall as the activity and follows it as it grows, up to its share of the screen; a taller
+  // activity scrolls within. One activity at a time: a second mount replaces the first, and the prior
+  // renderable is destroyed.
+  mountFocus(renderable: Renderable, keys: KeyHint[] = []): { id: string; renderable: Renderable } {
     this.clearStage();
     this.stage.height = "auto";
     this.stage.add(renderable);
-    this.stageActivity = { id: renderable.id, renderable };
+    if (this.composer) this.composer.marginTop = 0;
+    this.stageActivity = { id: renderable.id, renderable, keys };
     renderable.focus();
     return { id: renderable.id, renderable };
   }
 
   // Tear down the active stage activity. Destroys the activity renderable and empties the
-  // stage (which collapses back to zero height), leaving the transcript/panel/input/footer untouched —
+  // stage (which collapses back to zero height), leaving the transcript, the composer and the status bar untouched —
   // the learner is back where they left off, the input still typeable. Idempotent; a no-op when the
   // stage is empty.
   private clearStage(): void {
@@ -255,9 +400,10 @@ export class Shell {
     // Collapse the empty stage back to zero height so the transcript reclaims the space (the flow-only
     // layout returns exactly).
     this.stage.height = 0;
+    if (this.composer) this.composer.marginTop = 1;
   }
 
-  // Focus the learner-message footer input so a keyboard learner can type to the tutor without a
+  // Focus the composer so a keyboard learner can type to the tutor without a
   // mouse click — opentui autofocuses only on a mouse click. The host focuses it on startup and
   // cycles back to it with Tab. A no-op on a Shell with no input (a test Shell).
   focusInput(): void {
@@ -269,43 +415,69 @@ export class Shell {
     if (this.stageActivity?.id === id) this.clearStage();
   }
 
-  // Append the learner's words to the transcript floor as a chat line ("you   › …").
+  // Append the learner's words to the transcript, after the mark the composer shows.
   echoLearnerMessage(text: string): void {
     this.printLine(new StyledText([fg(theme.text)(text)]), {
-      text: new StyledText([fg(theme.accent)("you   › ")]),
-      width: 8,
+      mark: fg(theme.accent)("❯"),
+      gap: true,
     });
   }
 
-  // Append one line of local chrome to the transcript floor (not a daemon mount: no handle, no
-  // round-trip). With a `prefix` of `width` cells, the text wraps under itself, not under the prefix.
-  printLine(content: StyledText, prefix?: { text: StyledText; width: number }): void {
-    if (!prefix) {
-      this.transcript.add(
+  // Append one line to the transcript. The text wraps in its own column, two cells in, after an
+  // optional one-cell `mark`; `gap` puts an empty row above it.
+  printLine(content: StyledText, options: { mark?: TextChunk; gap?: boolean } = {}): void {
+    const row = new BoxRenderable(this.renderer, {
+      flexDirection: "row",
+      width: "100%",
+      flexShrink: 0,
+      marginTop: options.gap ? 1 : 0,
+    });
+    row.add(
+      new TextRenderable(this.renderer, {
+        width: 2,
+        flexShrink: 0,
+        content: new StyledText(options.mark ? [options.mark] : []),
+      }),
+    );
+    row.add(new TextRenderable(this.renderer, { wrapMode: "word", flexGrow: 1, content }));
+    this.transcript.add(row);
+    this.renderer.requestRender();
+  }
+
+  // Append a tutor block to the transcript: paragraphs beside a bar. The bar of an `open` block is
+  // bright, for the question the learner must answer now; `settle` dims it and takes the bold off its
+  // text, so only the open question stands out.
+  printBlock(parts: StyledText[], open = false): { settle: () => void } {
+    const block = new BoxRenderable(this.renderer, {
+      flexDirection: "column",
+      width: "100%",
+      flexShrink: 0,
+      marginTop: 1,
+      border: ["left"],
+      customBorderChars: BAR,
+      borderColor: open ? theme.accent : theme.border,
+      paddingLeft: 1,
+    });
+    const texts = parts.map(
+      (content) =>
         new TextRenderable(this.renderer, {
           wrapMode: "word",
           width: "100%",
           flexShrink: 0,
           content,
         }),
-      );
-    } else {
-      const row = new BoxRenderable(this.renderer, {
-        flexDirection: "row",
-        width: "100%",
-        flexShrink: 0,
-      });
-      row.add(
-        new TextRenderable(this.renderer, {
-          width: prefix.width,
-          flexShrink: 0,
-          content: prefix.text,
-        }),
-      );
-      row.add(new TextRenderable(this.renderer, { wrapMode: "word", flexGrow: 1, content }));
-      this.transcript.add(row);
-    }
+    );
+    for (const text of texts) block.add(text);
+    this.transcript.add(block);
     this.renderer.requestRender();
+    return {
+      settle: () => {
+        block.borderColor = theme.border;
+        texts.forEach((text, i) => {
+          text.content = plain(parts[i] as StyledText);
+        });
+      },
+    };
   }
 
   // The composer's hint text (what kind of answer the open question wants).
@@ -313,115 +485,62 @@ export class Shell {
     if (this.input) this.input.placeholder = text;
   }
 
-  // Show `content` in the pinned panel on top, or collapse the panel with none. The panel is as tall as
-  // its content, up to its share of the screen; taller content scrolls within it.
-  setPanel(content: Renderable | undefined): void {
-    for (const child of this.panel.getChildren()) {
-      this.panel.remove(child);
-      child.destroyRecursively();
-    }
-    this.panel.height = content ? "auto" : 0;
-    if (content) this.panel.add(content);
-    this.renderer.requestRender();
-  }
-
-  // Show / remove the thinking line: "⠋ tutor is thinking… (Ns)" with the live usage on the right, so a
-  // wait is legible. One ~1s ticker advances the clock and the spinner. Idempotent: (true) twice keeps
-  // the one line and its running clock; (false) with none is a no-op. Local chrome, never a daemon mount.
+  // Show / remove the thinking line: the spinner and how long the wait is. One ticker turns the spinner
+  // and advances the clock. Idempotent: (true) twice keeps the one line and its running clock; (false)
+  // with none is a no-op.
   setThinking(on: boolean): void {
     if (on) {
-      if (this.progressTree) return;
+      if (this.thinking) return;
       this.thinkingSince = this.clock();
       this.spinnerFrame = 0;
       this.noProgressWarned = false;
-      const tree = new BoxRenderable(this.renderer, {
-        id: "progress-tree",
+      this.thinking = new BoxRenderable(this.renderer, {
         flexDirection: "column",
         width: "100%",
         flexShrink: 0,
+        marginTop: 1,
       });
-      this.progressTree = tree;
-      const header = new BoxRenderable(this.renderer, {
-        id: "progress-header",
-        flexDirection: "row",
-        width: "100%",
-        justifyContent: "space-between",
+      this.thinkingClock = new TextRenderable(this.renderer, {
         flexShrink: 0,
+        content: this.thinkingContent(),
       });
-      this.headerClock = new TextRenderable(this.renderer, {
-        flexShrink: 0,
-        content: this.headerClockContent(),
-      });
-      this.headerUsage = new TextRenderable(this.renderer, {
-        flexShrink: 0,
-        content: this.headerUsageContent(),
-      });
-      header.add(this.headerClock);
-      header.add(this.headerUsage);
-      tree.add(header);
-      this.transcript.add(tree);
-      this.thinkingTimer = this.ticker.start(() => this.refreshThinking(), 1000);
+      this.thinking.add(this.thinkingClock);
+      this.transcript.add(this.thinking);
+      this.thinkingTimer = this.ticker.start(() => this.refreshThinking(), TICK_MS);
       this.renderer.requestRender();
-    } else {
-      if (this.thinkingTimer !== undefined) {
-        this.ticker.stop(this.thinkingTimer);
-        this.thinkingTimer = undefined;
-      }
-      if (this.progressTree) {
-        this.transcript.remove(this.progressTree);
-        this.progressTree.destroyRecursively();
-        this.progressTree = undefined;
-        this.renderer.requestRender();
-      }
-      this.headerClock = undefined;
-      this.headerUsage = undefined;
-      this.liveUsage = undefined;
+      return;
     }
-  }
-
-  // Restamp the thinking line's live usage cell: a compact right-aligned `↑ Nk tok · $X`, cost shown only
-  // when the adapter priced the turn. The durable cumulative number stays in the footer status bar.
-  // Dropped if the thinking line is not up.
-  setLiveUsage(totalTokens: number, costUsd?: number): void {
-    if (!this.progressTree || !this.headerUsage) return;
-    this.liveUsage = { totalTokens, costUsd };
-    this.headerUsage.content = this.headerUsageContent();
+    this.stopTicker();
+    if (!this.thinking) return;
+    this.transcript.remove(this.thinking);
+    this.thinking.destroyRecursively();
+    this.thinking = undefined;
+    this.thinkingClock = undefined;
     this.renderer.requestRender();
   }
 
-  private headerClockContent(): StyledText {
+  private thinkingContent(): StyledText {
     const seconds = Math.max(0, Math.floor((this.clock() - this.thinkingSince) / 1000));
     return new StyledText([
-      fg(theme.muted)(`${SPINNER_FRAMES[this.spinnerFrame]} tutor is thinking… (${seconds}s)`),
+      fg(theme.accent)(`${SPINNER_FRAMES[this.spinnerFrame]} `),
+      fg(theme.muted)(`The tutor is thinking… ${seconds}s`),
     ]);
   }
 
-  private headerUsageContent(): StyledText {
-    if (!this.liveUsage) return new StyledText([fg(theme.muted)("")]);
-    const tok =
-      this.liveUsage.totalTokens >= 1000
-        ? `${(this.liveUsage.totalTokens / 1000).toFixed(1)}k`
-        : `${this.liveUsage.totalTokens}`;
-    const cost =
-      this.liveUsage.costUsd !== undefined ? ` · $${this.liveUsage.costUsd.toFixed(2)}` : "";
-    return new StyledText([fg(theme.muted)(`↑ ${tok} tok${cost}`)]);
-  }
-
-  // The ~1s ticker body: advance the spinner, restamp the clock and the usage, and add the watchdog line
-  // once if the wait has run past NO_PROGRESS_SECONDS. A no-op if the line is already gone.
+  // The ticker body: advance the spinner, restamp the clock, and add the watchdog line once if the wait
+  // has run past NO_PROGRESS_SECONDS. A no-op if the line is already gone.
   private refreshThinking(): void {
-    if (!this.progressTree) return;
+    if (!this.thinking || !this.thinkingClock) return;
     this.spinnerFrame = (this.spinnerFrame + 1) % SPINNER_FRAMES.length;
-    if (this.headerClock) this.headerClock.content = this.headerClockContent();
-    if (this.headerUsage) this.headerUsage.content = this.headerUsageContent();
+    this.thinkingClock.content = this.thinkingContent();
     if (!this.noProgressWarned && this.clock() - this.thinkingSince >= NO_PROGRESS_SECONDS * 1000) {
       this.noProgressWarned = true;
-      this.progressTree.add(
+      this.thinking.add(
         new TextRenderable(this.renderer, {
           wrapMode: "word",
           width: "100%",
           flexShrink: 0,
-          content: new StyledText([fg(theme.wrong)(NO_PROGRESS_MESSAGE)]),
+          content: prose(NO_PROGRESS_MESSAGE, false, theme.warn),
         }),
       );
     }
@@ -434,17 +553,34 @@ export class Shell {
   // line: red (theme.wrong) for an error, dim (theme.muted) for info.
   showNotice(text: string, level: "error" | "info"): void {
     this.setThinking(false);
-    const color = level === "error" ? theme.wrong : theme.muted;
-    this.printLine(new StyledText([fg(color)(text)]));
+    const error = level === "error";
+    this.printLine(prose(text, false, error ? theme.wrong : theme.muted), {
+      mark: error ? fg(theme.wrong)("!") : fg(theme.muted)("·"),
+      gap: true,
+    });
   }
 
-  // Release the Shell's standing timers (the thinking ticker) on session teardown, so the
-  // interval never outlives the renderer (no leaked interval). Idempotent — setThinking(false) already
-  // clears the ticker on the happy path; this is the belt-and-braces clear the host calls on stop().
+  // Release the thinking ticker and the renderer listeners on session teardown, so neither outlives the
+  // screen. Idempotent.
   destroy(): void {
-    if (this.thinkingTimer !== undefined) {
-      this.ticker.stop(this.thinkingTimer);
-      this.thinkingTimer = undefined;
-    }
+    this.stopTicker();
+    this.renderer.off(CliRenderEvents.FOCUSED_RENDERABLE, this.showFocus);
+    this.renderer.off(CliRenderEvents.RESIZE, this.arrange);
+    this.renderer.keyInput.off("keypress", this.scrollKeys);
   }
+
+  private stopTicker(): void {
+    if (this.thinkingTimer === undefined) return;
+    this.ticker.stop(this.thinkingTimer);
+    this.thinkingTimer = undefined;
+  }
+}
+
+function plain(text: StyledText): StyledText {
+  return new StyledText(text.chunks.map((chunk) => ({ ...chunk, attributes: 0 })));
+}
+
+function holds(ancestor: Renderable, node: Renderable | null): boolean {
+  for (let n: Renderable | null = node; n !== null; n = n.parent) if (n === ancestor) return true;
+  return false;
 }
