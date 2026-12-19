@@ -47,9 +47,18 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
   "good to go". pi now reads its config only from the data dir and in-memory settings (never
   `~/.pi/agent`), and its idle cache warming is off, so every model call is one the tutor loop
   made. The stored `auth.json` format is unchanged.
+- **opentui 0.4.1 → 0.9.19** (pinned; `bun.lock` updated), which needs Bun 1.3.14 or newer. The editor and the skill map take exactly
+  the rows they need from the first frame, and a scrollbar shows only when there is more to see. A
+  screen is now finished when the terminal is restored, so the next screen or the shell prompt never
+  starts before that.
 
 ### Fixed
 
+- **Backspace in the code editor keeps the line.** Emptying the last line of the starter code also
+  deleted its line break.
+- **A lesson and a review follow the size of the terminal window.** They kept the size they started
+  with. The recording notes each new size.
+- **Closing the terminal window ends `tuitor`.** The process stayed alive with no terminal.
 - **A daemon that does not start says why.** The CLI used to spawn `tuitord` with its output
   thrown away, so every start failure read "tuitord did not become ready". The daemon's stderr now
   goes to `run/tuitord.log` in the data dir, and the CLI shows it when the daemon does not start.

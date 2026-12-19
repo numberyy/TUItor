@@ -15,6 +15,7 @@
 - **live.ts** — the live session: the screen in this process, subscribed to the daemon's live
   pushes; Tab moves focus between the composer, the code editor and the bare-key state.
 - **review.ts** — `tuitor review`, offline and zero-token.
+- **screen.ts** — the renderers that own the terminal, one at a time, and the recording of a session.
 - **mcp.ts** — the learner-model MCP server over stdio: `get_due_reviews` and `get_learner_profile`,
   read-only, as the `mcp` caller.
 - **auth.ts / doctor.ts / stop.ts** — sign-in, the health report, and stopping the daemon.

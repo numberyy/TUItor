@@ -30,7 +30,7 @@ machine except the model call itself.
 
 ## Install
 
-Requires [Bun](https://bun.sh). Clone the repo, then from its root:
+Requires [Bun](https://bun.sh) 1.3.14 or newer. Clone the repo, then from its root:
 
 ```sh
 ./install.sh        # bun install + bun link → puts `tuitor` on your PATH

@@ -6,9 +6,7 @@ import { setupRenderer } from "./helpers";
 
 // Shell tests: the screen modes, the status bar, the panel on top, the bounded stage for the code
 // editor, the bottom-up transcript, the thinking line and the notice line. Layout assertions read
-// row indexes out of captureCharFrame (geometry is the point here). Two renderOnce passes before a
-// stage capture: the stage opens at its clamp on the mount frame and fits to the activity's measured
-// height on the next layout pass (the onSizeChange wire in mountFocus).
+// row indexes out of captureCharFrame (geometry is the point here).
 
 const disposers: (() => void)[] = [];
 afterEach(() => {
@@ -22,8 +20,8 @@ async function shellOf(width: number, height: number, options: ShellOptions = {}
     shell.destroy();
     setup.renderer.destroy();
   });
-  const frame = async (passes = 1) => {
-    for (let i = 0; i < passes; i++) await setup.renderOnce();
+  const frame = async () => {
+    await setup.renderOnce();
     return setup.captureCharFrame();
   };
   return { ...setup, shell, frame };
@@ -75,7 +73,7 @@ test("setStatusBar replaces the footer's content", async () => {
 test("setPanel shows its content on top, above the transcript", async () => {
   const { renderer, shell, frame } = await shellOf(70, 20);
   shell.printLine(plain("lesson body"));
-  shell.setPanel(panelBox(renderer, ["ROW-ONE", "ROW-TWO"]), 4);
+  shell.setPanel(panelBox(renderer, ["ROW-ONE", "ROW-TWO"]));
   const f = await frame();
   expect(f.indexOf("ROW-ONE")).toBeLessThan(f.indexOf("lesson body"));
   expect(f).toContain("ROW-TWO");
@@ -83,9 +81,9 @@ test("setPanel shows its content on top, above the transcript", async () => {
 
 test("a later setPanel replaces the content in place; setPanel(undefined) collapses it", async () => {
   const { renderer, shell, frame } = await shellOf(70, 20);
-  shell.setPanel(panelBox(renderer, ["OLD-ROW"]), 3);
+  shell.setPanel(panelBox(renderer, ["OLD-ROW"]));
   await frame();
-  shell.setPanel(panelBox(renderer, ["NEW-ROW"]), 3);
+  shell.setPanel(panelBox(renderer, ["NEW-ROW"]));
   const f = await frame();
   expect(f).not.toContain("OLD-ROW");
   expect(f.match(/NEW-ROW/g)?.length).toBe(1);
@@ -99,7 +97,7 @@ test("a stage activity shows without hiding the transcript or the input", async 
   const { renderer, shell, frame } = await shellOf(50, 16, withInput);
   shell.printLine(plain("TRANSCRIPT-LINE"));
   shell.mountFocus(lines(renderer, ["STAGE-ACTIVITY"]));
-  const f = await frame(2);
+  const f = await frame();
   expect(f).toContain("STAGE-ACTIVITY");
   expect(f).toContain("TRANSCRIPT-LINE");
   expect(f).toContain("type your answer");
@@ -108,9 +106,9 @@ test("a stage activity shows without hiding the transcript or the input", async 
 test("unmount clears the stage; a second mount replaces the first (a takeover, not a stack)", async () => {
   const { renderer, shell, frame } = await shellOf(50, 16);
   shell.mountFocus(lines(renderer, ["FIRST-SIM"]));
-  expect(await frame(2)).toContain("FIRST-SIM");
+  expect(await frame()).toContain("FIRST-SIM");
   const second = shell.mountFocus(lines(renderer, ["SECOND-SIM"]));
-  let f = await frame(2);
+  let f = await frame();
   expect(f).toContain("SECOND-SIM");
   expect(f).not.toContain("FIRST-SIM");
   shell.unmount("not-the-stage-activity");
@@ -128,24 +126,28 @@ test("a tall activity is bounded to the stage — it does not fill the whole scr
       Array.from({ length: 60 }, (_, i) => `line-${i}`),
     ),
   );
-  const f = await frame(2);
+  const f = await frame();
   // The stage is clamped to ≈13 of the 24 rows and scrolls within: the top shows, the far end is
   // scrolled off, and the always-visible input survives below the bounded stage.
   expect(f).toContain("line-0");
   expect(f).not.toContain("line-59");
   expect(f).toContain("type your answer");
+  expect(f.match(/line-\d+/g)).toHaveLength(13);
+  // The bound follows the terminal's size while the activity is open.
+  renderer.resize(60, 16);
+  expect((await frame()).match(/line-\d+/g)).toHaveLength(9);
 });
 
 test("the stage fits its activity's height, and re-fits as it grows", async () => {
   const { renderer, shell, frame } = await shellOf(60, 24, withInput);
   const activity = lines(renderer, ["STEP-1"]);
   shell.mountFocus(activity);
-  let f = await frame(2);
+  let f = await frame();
   // A 1-row activity gets a 1-row stage, not the clamp with a dead void under it.
   expect(rowOf(f, "type your answer")).toBe(rowOf(f, "STEP-1") + 1);
   activity.add(new TextRenderable(renderer, { content: "STEP-2", flexShrink: 0 }));
   activity.add(new TextRenderable(renderer, { content: "STEP-3", flexShrink: 0 }));
-  f = await frame(2);
+  f = await frame();
   expect(rowOf(f, "STEP-3")).toBe(rowOf(f, "STEP-1") + 2);
   expect(rowOf(f, "type your answer")).toBe(rowOf(f, "STEP-3") + 1);
 });
@@ -154,11 +156,11 @@ test("the stage fits its activity's height, and re-fits as it grows", async () =
 
 test("the lesson column is one connected block at the bottom (golden frame)", async () => {
   const { renderer, shell, frame } = await shellOf(80, 24, withInput);
-  shell.setPanel(panelBox(renderer, ["Anchor idea", "Worked example", "Retrieval"]), 5);
+  shell.setPanel(panelBox(renderer, ["Anchor idea", "Worked example", "Retrieval"]));
   shell.printLine(plain("NARRATION: write the function below."));
   shell.echoLearnerMessage("a learner line");
   shell.mountFocus(lines(renderer, ["ACTIVE-CARD-TOP", "card middle row", "ACTIVE-CARD-BOTTOM"]));
-  const f = await frame(2);
+  const f = await frame();
   // Narration → learner line → card → input are ADJACENT rows: no void inside the reading block.
   const narration = rowOf(f, "NARRATION");
   const you = rowOf(f, "a learner line");
@@ -178,10 +180,26 @@ test("the lesson column is one connected block at the bottom (golden frame)", as
 test("an overflowing transcript follows the newest line (sticky bottom)", async () => {
   const { shell, frame } = await shellOf(60, 12, withInput);
   for (let i = 0; i < 30; i++) shell.printLine(plain(`chat-line-${i}`));
-  const f = await frame(2);
+  const f = await frame();
   expect(f).toContain("chat-line-29");
   expect(f).not.toContain("chat-line-0\n");
   expect(rowOf(f, "type your answer")).toBe(rowOf(f, "chat-line-29") + 1);
+});
+
+test("the mouse wheel scrolls the transcript back, and the bottom follows new lines again", async () => {
+  const { shell, frame, mockMouse } = await shellOf(60, 12, withInput);
+  for (let i = 0; i < 30; i++) shell.printLine(plain(`chat-line-${i}.`));
+  await frame();
+  for (let i = 0; i < 5; i++) await mockMouse.scroll(5, 5, "up");
+  const back = await frame();
+  expect(back).not.toContain("chat-line-29.");
+  // A line that arrives while the learner reads back does not move the view.
+  shell.printLine(plain("chat-line-30."));
+  expect(rowOf(await frame(), "chat-line-20.")).toBe(rowOf(back, "chat-line-20."));
+  for (let i = 0; i < 20; i++) await mockMouse.scroll(5, 5, "down");
+  expect(await frame()).toContain("chat-line-30.");
+  shell.printLine(plain("chat-line-31."));
+  expect(await frame()).toContain("chat-line-31.");
 });
 
 // --- the thinking line counts elapsed seconds (legible wait) -----------------------------------

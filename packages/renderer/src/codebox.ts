@@ -4,7 +4,7 @@ import {
   fg,
   type KeyEvent,
   type RenderContext,
-  type StyledText,
+  StyledText,
   TextareaRenderable,
   type TextChunk,
   TextRenderable,
@@ -83,9 +83,9 @@ export class CodeBox extends BoxRenderable {
     try {
       await action();
     } catch (e) {
-      this.status.content = {
-        chunks: [fg(theme.wrong)(`action failed: ${(e as Error).message}`)],
-      } as StyledText;
+      this.status.content = new StyledText([
+        fg(theme.wrong)(`action failed: ${(e as Error).message}`),
+      ]);
     } finally {
       this.busy = false;
     }
@@ -102,7 +102,7 @@ export class CodeBox extends BoxRenderable {
       const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
       throw new Error(why);
     }
-    if (this.output) this.remove(this.output.id);
+    if (this.output) this.remove(this.output);
     this.output = outputBlock(this.ctx, res.value as RunResult);
     this.add(this.output);
   }
@@ -125,5 +125,5 @@ function outputBlock(ctx: RenderContext, result: RunResult): TextRenderable {
     chunks.push(fg(theme.accent)("=> "), fg(theme.text)(result.value), fg(theme.text)("\n"));
   }
   if (chunks.length === 0) chunks.push(dim("(no output)"));
-  return new TextRenderable(ctx, { wrapMode: "none", content: { chunks } as StyledText });
+  return new TextRenderable(ctx, { wrapMode: "none", content: new StyledText(chunks) });
 }

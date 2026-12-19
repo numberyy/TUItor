@@ -4,7 +4,7 @@ import {
   dim,
   fg,
   type KeyEvent,
-  type StyledText,
+  StyledText,
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
@@ -40,7 +40,7 @@ export class ConceptMapRenderable extends BoxRenderable {
     this.add(new TextRenderable(ctx, { content: body(map) }));
     this.add(
       new TextRenderable(ctx, {
-        content: { chunks: [dim("[enter] continue this course   [q] quit")] } as StyledText,
+        content: new StyledText([dim("[enter] continue this course   [q] quit")]),
       }),
     );
     this.onKeyDown = (k) => this.handleKey(k);
@@ -55,9 +55,9 @@ export class ConceptMapRenderable extends BoxRenderable {
 function body(map: SkillMap): StyledText {
   const muted = (text: string) => fg(theme.muted)(text);
   if (map.overall === undefined) {
-    return {
-      chunks: [muted("\nNo skill map yet: the tutor sets the plan on the first turn.\n")],
-    } as StyledText;
+    return new StyledText([
+      muted("\nNo skill map yet: the tutor sets the plan on the first turn.\n"),
+    ]);
   }
   const head = map.phase === "done" ? "complete" : `target ${map.targetLevel}`;
   const chunks: TextChunk[] = [muted(`\n${percentBar(map.overall)} · ${head}\n\n`)];
@@ -68,7 +68,7 @@ function body(map: SkillMap): StyledText {
     chunks.push(fg(theme.text)("\n"));
     for (const m of c.misconceptions) chunks.push(fg(theme.wrong)(`    ⚠ ${m}\n`));
   }
-  return { chunks } as StyledText;
+  return new StyledText(chunks);
 }
 
 // Paint the skill map full-screen and resolve true when the learner chose to continue the course

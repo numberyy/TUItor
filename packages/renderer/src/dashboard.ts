@@ -4,7 +4,7 @@ import {
   dim,
   fg,
   type KeyEvent,
-  type StyledText,
+  StyledText,
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
@@ -47,15 +47,13 @@ export class DashboardRenderable extends BoxRenderable {
     this.add(this.body);
     this.add(
       new TextRenderable(ctx, {
-        content: {
-          chunks: [
-            dim(
-              tracks.length > 0
-                ? "[↑↓] move   [enter] continue   [q] quit"
-                : '[q] quit   —   run: tuitor learn "<topic>"',
-            ),
-          ],
-        } as StyledText,
+        content: new StyledText([
+          dim(
+            tracks.length > 0
+              ? "[↑↓] move   [enter] continue   [q] quit"
+              : '[q] quit   —   run: tuitor learn "<topic>"',
+          ),
+        ]),
       }),
     );
     this.onKeyDown = (k) => this.handleKey(k);
@@ -65,7 +63,7 @@ export class DashboardRenderable extends BoxRenderable {
     const chunks: TextChunk[] = [fg(theme.text)("\n")];
     if (this.tracks.length === 0) {
       chunks.push(fg(theme.muted)('Nothing yet — run  tuitor learn "<topic>"  to start.\n'));
-      return { chunks } as StyledText;
+      return new StyledText(chunks);
     }
     const { start, end } = listWindow(this.tracks.length, this.selected, this.visibleRows);
     if (start > 0) chunks.push(dim(`  ↑ ${start} more\n`));
@@ -80,7 +78,7 @@ export class DashboardRenderable extends BoxRenderable {
       chunks.push(style(`${sel ? "▸ " : "  "}${name.padEnd(30)} ${stat}${due}\n`));
     }
     if (end < this.tracks.length) chunks.push(dim(`  ↓ ${this.tracks.length - end} more\n`));
-    return { chunks } as StyledText;
+    return new StyledText(chunks);
   }
 
   private handleKey(k: KeyEvent): void {

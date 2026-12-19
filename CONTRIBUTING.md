@@ -6,7 +6,7 @@ concrete issue without expanding scope.
 
 ## Setup
 
-Requires [Bun](https://bun.sh) (the repo pins versions — opentui and pi are 0.x with a fast cadence).
+Requires [Bun](https://bun.sh) 1.3.14 or newer (the repo pins versions — opentui and pi are 0.x with a fast cadence).
 
 ```sh
 bun install

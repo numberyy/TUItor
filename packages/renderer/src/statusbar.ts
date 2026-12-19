@@ -2,7 +2,7 @@ import {
   BoxRenderable,
   fg,
   type RenderContext,
-  type StyledText,
+  StyledText,
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
@@ -46,6 +46,6 @@ export function statusBar(ctx: RenderContext, props: StatusBarProps): BoxRendera
       fg(theme.text)(`▸ ${tokens(props.usage.totalTokens)} tok${cost}`),
     );
   }
-  root.add(new TextRenderable(ctx, { content: { chunks } as StyledText }));
+  root.add(new TextRenderable(ctx, { content: new StyledText(chunks) }));
   return root;
 }

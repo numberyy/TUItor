@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,7 +46,7 @@ test("a live session writes a <session>.cast under recordings/ via the attached 
   let recT = 1_700_000_000_000;
   const recordingClock = () => recT;
   const forwarded: string[] = [];
-  const out = {
+  const out = Object.assign(new EventEmitter(), {
     write: (chunk: string | Uint8Array) => {
       forwarded.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
       return true;
@@ -53,7 +54,7 @@ test("a live session writes a <session>.cast under recordings/ via the attached 
     columns: 70,
     rows: 22,
     isTTY: true,
-  } as unknown as NodeJS.WriteStream;
+  }) as unknown as NodeJS.WriteStream;
 
   const setup = await createTestRenderer({ width: 70, height: 22 });
   const live = await startLiveSession(conn, SESSION, {
@@ -76,8 +77,16 @@ test("a live session writes a <session>.cast under recordings/ via the attached 
   // The tee forwarded the bytes to the real stream unchanged (it is invisible to the renderer's output).
   expect(forwarded).toEqual(["\x1b[Hframe-1", "frame-2"]);
 
+  // The terminal's resize reaches the renderer, which sees only the tee, and the cast.
+  const resized = new Promise((resolve) => setup.renderer.once("resize", resolve));
+  Object.assign(out, { columns: 100, rows: 30 });
+  out.emit("resize");
+  await resized;
+  expect([setup.renderer.width, setup.renderer.height]).toEqual([100, 30]);
+
   live.stop();
   await live.done;
+  expect(out.listenerCount("resize")).toBe(0);
   disconnect(conn);
 
   // The cast file exists under recordings/ and carries the asciicast v3 header + one [interval,"o",data]
@@ -96,4 +105,5 @@ test("a live session writes a <session>.cast under recordings/ via the attached 
   expect(header.term).toEqual({ cols: 70, rows: 22 });
   expect(JSON.parse(lines[1] ?? "")).toEqual([0, "o", "\x1b[Hframe-1"]);
   expect(JSON.parse(lines[2] ?? "")).toEqual([1, "o", "frame-2"]);
+  expect(JSON.parse(lines[3] ?? "")).toEqual([0, "r", "100x30"]);
 });

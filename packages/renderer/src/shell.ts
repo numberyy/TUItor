@@ -6,7 +6,7 @@ import {
   InputRenderableEvents,
   type Renderable,
   ScrollBoxRenderable,
-  type StyledText,
+  StyledText,
   TextRenderable,
 } from "@opentui/core";
 import { theme } from "./theme";
@@ -31,17 +31,18 @@ import { theme } from "./theme";
 
 export type ShellMode = "split-footer" | "alternate-screen";
 
-// The fraction of the viewport the bounded stage may occupy. A stage activity is clamped to this many
-// rows (with a small floor for tiny terminals) and scrolls WITHIN the stage if its content is taller —
-// so a tall editor never eats the whole screen, and the transcript + panel + input stay on screen.
-const STAGE_VIEWPORT_FRACTION = 0.55;
-const MIN_STAGE_ROWS = 6;
+// The share of the screen the bounded stage may occupy. A taller stage activity scrolls WITHIN the
+// stage — so a tall editor never eats the whole screen, and the transcript + panel + input stay on
+// screen.
+const STAGE_MAX_HEIGHT = "55%";
 
-// The pinned PANEL on top is bounded too: it may take at most this fraction of the viewport (floored
-// for tiny terminals) and scrolls within if its content is taller, so a long skill map never pushes
-// the transcript off the screen.
-const PANEL_VIEWPORT_FRACTION = 0.34;
-const MIN_PANEL_ROWS = 5;
+// The pinned PANEL on top is bounded too, and scrolls within if its content is taller, so a long skill
+// map never pushes the transcript off the screen.
+const PANEL_MAX_HEIGHT = "34%";
+
+// A ScrollBox's content is at least as tall as its viewport, so a box of height "auto" opens at its
+// maxHeight. Without that minimum the box is as tall as its content.
+const FIT_CONTENT = { minHeight: 0 };
 
 export type ShellOptions = {
   mode?: ShellMode;
@@ -94,7 +95,7 @@ export class Shell {
   // so a test can drive it (focus + submit) and assert the emitted event.
   readonly input?: InputRenderable;
   // The pinned PANEL region at the TOP of the column: empty (zero-height) until setPanel gives it
-  // content, then held to a FIXED height clamped to a fraction of the viewport (scrolling within if
+  // content, then as tall as that content up to its share of the screen (scrolling within if
   // taller), so it never pushes the transcript off the screen and the transcript never bleeds up into it.
   private readonly panel: ScrollBoxRenderable;
   // The bounded STAGE region: a code question's editor mounts HERE — a clamped region inside the
@@ -150,8 +151,10 @@ export class Shell {
       id: "panel",
       width: "100%",
       height: 0,
+      maxHeight: PANEL_MAX_HEIGHT,
       flexShrink: 0,
       scrollY: true,
+      contentOptions: FIT_CONTENT,
     });
     // BOTTOM-ANCHORED with sticky scroll (the lesson-layout fix): blocks hug the bottom of the
     // transcript region — directly above the stage/input — so the narration reads connected to the
@@ -162,7 +165,7 @@ export class Shell {
     // view) because the ScrollBox's scroll content is min-height 100% of the viewport with children
     // TOP-aligned inside it — `contentOptions.justifyContent: "flex-end"` is what pins a short
     // session's blocks to the visible bottom edge while the sticky half owns the overflow case
-    // (verified empirically against opentui 0.4.1; lesson-layout tests lock the pairing).
+    // (the shell tests lock the pairing).
     this.transcript = new ScrollBoxRenderable(renderer, {
       id: "transcript",
       flexGrow: 1,
@@ -172,16 +175,17 @@ export class Shell {
       scrollY: true,
       contentOptions: { justifyContent: "flex-end" },
     });
-    // The bounded STAGE: the editor lands here, clamped to a fraction of the viewport (set per-mount)
-    // and scrolling within if taller. flexShrink:0 so the clamp holds. It starts COLLAPSED (height 0);
-    // only mountFocus expands it, and clearStage collapses it back. Sits BELOW the transcript and ABOVE
-    // the input, so the input bar is always visible.
+    // The bounded STAGE: the editor lands here. flexShrink:0 so its height holds. It starts COLLAPSED
+    // (height 0); only mountFocus expands it, and clearStage collapses it back. Sits BELOW the transcript
+    // and ABOVE the input, so the input bar is always visible.
     this.stage = new ScrollBoxRenderable(renderer, {
       id: "stage",
       width: "100%",
       height: 0,
+      maxHeight: STAGE_MAX_HEIGHT,
       flexShrink: 0,
       scrollY: true,
+      contentOptions: FIT_CONTENT,
     });
     this.footer = new BoxRenderable(renderer, {
       id: "footer",
@@ -219,62 +223,23 @@ export class Shell {
   // Replace the pinned footer's content (the status bar).
   setStatusBar(bar: Renderable): void {
     for (const child of this.footer.getChildren()) {
-      this.footer.remove(child.id);
+      this.footer.remove(child);
       child.destroyRecursively();
     }
     this.footer.add(bar);
   }
 
   // Mount an activity (a code question's editor) into the bounded STAGE region inside the column. The
-  // input bar (and the panel, transcript, footer) stay visible — the activity lands in a clamped region
-  // above the input that scrolls within if the activity is taller than the clamp. One activity at a time:
-  // a second mount replaces the first, and the prior renderable is destroyed.
+  // input bar (and the panel, transcript, footer) stay visible. The stage is as tall as the activity and
+  // follows it as it grows, up to its share of the screen; a taller activity scrolls within. One activity
+  // at a time: a second mount replaces the first, and the prior renderable is destroyed.
   mountFocus(renderable: Renderable): { id: string; renderable: Renderable } {
-    // A prior stage activity yields first — focus is a takeover, not a stack. Clear (and destroy) it so
-    // only the freshest activity is on the stage.
     this.clearStage();
-    // Open the stage for its activity, CLAMPED to a fraction of the live viewport (read per-mount so a
-    // resized terminal adapts), with a floor for tiny terminals; the ScrollBox scrolls within if the
-    // activity is taller than the clamp. The ScrollBox cannot content-size itself — its scroll content
-    // is min-height 100% of the viewport, so `height: "auto"` resolves to the maxHeight clamp, not the
-    // activity (the live "small card lost in a 22-row void" gap) — so the stage opens AT the clamp for
-    // this first frame and FITS to the activity's measured rows on the first layout pass below.
     this.stage.height = "auto";
-    this.stage.maxHeight = this.stageMaxRows();
     this.stage.add(renderable);
     this.stageActivity = { id: renderable.id, renderable };
-    // Fit the stage to the activity's real height (Phase 3b sharpened: content-height, not clamp-height).
-    // The activity's own laid-out height IS its natural content height — the stage's scroll content never
-    // constrains children — so the measure is honest, and onSizeChange re-fires on every later size change:
-    // a growing editor grows the stage back (still clamped), a shrinking one gives the rows straight back
-    // to the transcript. Chained after any handler the activity already owns.
-    const priorOnSizeChange = renderable.onSizeChange;
-    renderable.onSizeChange = () => {
-      priorOnSizeChange?.call(renderable);
-      this.fitStage();
-    };
     renderable.focus();
     return { id: renderable.id, renderable };
-  }
-
-  // Fit the open stage to its activity's measured rows, clamped (the content-height stage). Reads the
-  // activity's LAID-OUT height, so a pre-layout call (no measure yet) is a no-op — the onSizeChange wire
-  // in mountFocus re-invokes it the moment the real measure lands, and again whenever it changes. Fixed
-  // (numeric) height, so the transcript above can never bleed into a fitted stage, and a short card
-  // reserves exactly its own rows instead of the whole clamp as dead padding below it.
-  private fitStage(): void {
-    const t = this.stageActivity;
-    if (!t) return;
-    const rows = t.renderable.height;
-    if (typeof rows !== "number" || rows <= 0) return;
-    this.stage.height = Math.min(rows, this.stageMaxRows());
-    this.renderer.requestRender();
-  }
-
-  // The clamped stage height in rows: a fraction of the live viewport, floored for tiny
-  // terminals. Read per-mount (off renderer.height) so the bound tracks a resized terminal.
-  private stageMaxRows(): number {
-    return Math.max(MIN_STAGE_ROWS, Math.floor(this.renderer.height * STAGE_VIEWPORT_FRACTION));
   }
 
   // Tear down the active stage activity. Destroys the activity renderable and empties the
@@ -285,16 +250,15 @@ export class Shell {
     const t = this.stageActivity;
     if (!t) return;
     this.stageActivity = undefined;
-    this.stage.remove(t.renderable.id);
+    this.stage.remove(t.renderable);
     t.renderable.destroyRecursively();
     // Collapse the empty stage back to zero height so the transcript reclaims the space (the flow-only
     // layout returns exactly).
     this.stage.height = 0;
-    this.stage.maxHeight = undefined;
   }
 
   // Focus the learner-message footer input so a keyboard learner can type to the tutor without a
-  // mouse click — opentui 0.4.1 autofocuses only on mouse-click. The host focuses it on startup and
+  // mouse click — opentui autofocuses only on a mouse click. The host focuses it on startup and
   // cycles back to it with Tab. A no-op on a Shell with no input (a test Shell).
   focusInput(): void {
     this.input?.focus();
@@ -307,8 +271,8 @@ export class Shell {
 
   // Append the learner's words to the transcript floor as a chat line ("you   › …").
   echoLearnerMessage(text: string): void {
-    this.printLine({ chunks: [fg(theme.text)(text)] } as StyledText, {
-      text: { chunks: [fg(theme.accent)("you   › ")] } as StyledText,
+    this.printLine(new StyledText([fg(theme.text)(text)]), {
+      text: new StyledText([fg(theme.accent)("you   › ")]),
       width: 8,
     });
   }
@@ -349,18 +313,14 @@ export class Shell {
     if (this.input) this.input.placeholder = text;
   }
 
-  // Show `content` (`rows` tall) in the pinned panel on top, or collapse the panel with none. The panel
-  // height is clamped to a fraction of the viewport; taller content scrolls within it.
-  setPanel(content: Renderable | undefined, rows = 0): void {
+  // Show `content` in the pinned panel on top, or collapse the panel with none. The panel is as tall as
+  // its content, up to its share of the screen; taller content scrolls within it.
+  setPanel(content: Renderable | undefined): void {
     for (const child of this.panel.getChildren()) {
-      this.panel.remove(child.id);
+      this.panel.remove(child);
       child.destroyRecursively();
     }
-    const max = Math.max(
-      MIN_PANEL_ROWS,
-      Math.floor(this.renderer.height * PANEL_VIEWPORT_FRACTION),
-    );
-    this.panel.height = content ? Math.min(rows, max) : 0;
+    this.panel.height = content ? "auto" : 0;
     if (content) this.panel.add(content);
     this.renderer.requestRender();
   }
@@ -408,7 +368,7 @@ export class Shell {
         this.thinkingTimer = undefined;
       }
       if (this.progressTree) {
-        this.transcript.remove(this.progressTree.id);
+        this.transcript.remove(this.progressTree);
         this.progressTree.destroyRecursively();
         this.progressTree = undefined;
         this.renderer.requestRender();
@@ -431,22 +391,20 @@ export class Shell {
 
   private headerClockContent(): StyledText {
     const seconds = Math.max(0, Math.floor((this.clock() - this.thinkingSince) / 1000));
-    return {
-      chunks: [
-        fg(theme.muted)(`${SPINNER_FRAMES[this.spinnerFrame]} tutor is thinking… (${seconds}s)`),
-      ],
-    } as StyledText;
+    return new StyledText([
+      fg(theme.muted)(`${SPINNER_FRAMES[this.spinnerFrame]} tutor is thinking… (${seconds}s)`),
+    ]);
   }
 
   private headerUsageContent(): StyledText {
-    if (!this.liveUsage) return { chunks: [fg(theme.muted)("")] } as StyledText;
+    if (!this.liveUsage) return new StyledText([fg(theme.muted)("")]);
     const tok =
       this.liveUsage.totalTokens >= 1000
         ? `${(this.liveUsage.totalTokens / 1000).toFixed(1)}k`
         : `${this.liveUsage.totalTokens}`;
     const cost =
       this.liveUsage.costUsd !== undefined ? ` · $${this.liveUsage.costUsd.toFixed(2)}` : "";
-    return { chunks: [fg(theme.muted)(`↑ ${tok} tok${cost}`)] } as StyledText;
+    return new StyledText([fg(theme.muted)(`↑ ${tok} tok${cost}`)]);
   }
 
   // The ~1s ticker body: advance the spinner, restamp the clock and the usage, and add the watchdog line
@@ -463,7 +421,7 @@ export class Shell {
           wrapMode: "word",
           width: "100%",
           flexShrink: 0,
-          content: { chunks: [fg(theme.wrong)(NO_PROGRESS_MESSAGE)] } as StyledText,
+          content: new StyledText([fg(theme.wrong)(NO_PROGRESS_MESSAGE)]),
         }),
       );
     }
@@ -477,7 +435,7 @@ export class Shell {
   showNotice(text: string, level: "error" | "info"): void {
     this.setThinking(false);
     const color = level === "error" ? theme.wrong : theme.muted;
-    this.printLine({ chunks: [fg(color)(text)] } as StyledText);
+    this.printLine(new StyledText([fg(color)(text)]));
   }
 
   // Release the Shell's standing timers (the thinking ticker) on session teardown, so the

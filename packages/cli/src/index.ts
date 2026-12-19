@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { createCliRenderer } from "@opentui/core";
 import { runConceptMap, runDashboard } from "@tuitor/renderer";
 import { type DispatchResponse, PROTOCOL_VERSION, SkillMap, TrackSummary } from "@tuitor/schemas";
 import { runLogin, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
@@ -18,6 +17,7 @@ import {
 import { type LiveDeps, startLiveSession } from "./live";
 import { runMcp } from "./mcp";
 import { type ReviewDeps, startReviewSession } from "./review";
+import { onScreen } from "./screen";
 import { runStop } from "./stop";
 
 // The tuitor CLI: the command surface, a Dispatch client over the daemon socket. The connect-or-spawn
@@ -223,8 +223,7 @@ async function resumeTrackLive(
 
 // Bare `tuitor`: the home screen. Paint the learner's courses (overall level + due cards), let them
 // pick one, and re-enter it. With nothing learned yet, print the one-liner to start rather than an
-// empty screen. The home renderer is fully destroyed (even if the picker throws) before the live
-// Session opens its own — one renderer owns the terminal at a time.
+// empty screen.
 export async function runHome(
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
@@ -235,13 +234,7 @@ export async function runHome(
       process.stdout.write('Nothing yet — run  tuitor learn "<topic>"  to start.\n');
       return;
     }
-    const renderer = await createCliRenderer({ exitOnCtrlC: false });
-    let track: string | undefined;
-    try {
-      track = await runDashboard(renderer, tracks);
-    } finally {
-      renderer.destroy();
-    }
+    const track = await onScreen((renderer) => runDashboard(renderer, tracks));
     if (track !== undefined) await resumeTrackLive(conn, env, track);
   } catch (e) {
     process.stderr.write(`couldn't open home: ${(e as Error).message}\n`);
@@ -281,8 +274,7 @@ export function trackNamed(
 
 // `tuitor model [topic]`: a course's skill map (spec 12 §6.4) — levels 0–5, due cards, misconceptions.
 // The argument is a topic or a Track id; with none, the most recent Track. A course with no plan yet
-// prints one line and boots no screen. Enter continues the course (the screen renderer is fully
-// destroyed before the live Session opens its own).
+// prints one line and boots no screen. Enter continues the course.
 export async function runModel(
   arg: string | undefined,
   env: Record<string, string | undefined> = process.env,
@@ -325,13 +317,7 @@ export async function runModel(
       );
       return;
     }
-    const renderer = await createCliRenderer({ exitOnCtrlC: false });
-    let resume = false;
-    try {
-      resume = await runConceptMap(renderer, map);
-    } finally {
-      renderer.destroy();
-    }
+    const resume = await onScreen((renderer) => runConceptMap(renderer, map));
     if (resume) await resumeTrackLive(conn, env, track);
   } catch (e) {
     process.stderr.write(`couldn't open model: ${(e as Error).message}\n`);

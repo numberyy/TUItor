@@ -220,6 +220,18 @@ const CODE_Q: Exchange = {
   },
 };
 
+test("Backspace that empties the last line of the starter keeps the line", async () => {
+  const { driver, frame, input } = await lesson(new ScriptedClient());
+  driver.apply({ type: "track", state: state([CODE_Q], { phase: "teach" }), changes: [] });
+  await frame();
+  input.pressArrow("down");
+  input.pressArrow("down");
+  input.pressKey("END");
+  input.pressBackspace();
+  expect(driver.lesson.codeEditor?.plainText).toBe("function sum(xs) {\n  // your code\n");
+  expect(driver.lesson.codeEditor?.logicalCursor).toMatchObject({ row: 2, col: 0 });
+});
+
 test("a code question opens its editor: ctrl-r runs the code, ctrl-s sends it, the reply shows the tests", async () => {
   const client = new ScriptedClient([
     {

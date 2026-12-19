@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { TrackSummary } from "@tuitor/schemas";
-import { DashboardRenderable } from "../src/dashboard";
+import { DashboardRenderable, runDashboard } from "../src/dashboard";
 import { setupRenderer } from "./helpers";
 
 // The home screen: bare `tuitor` lists the courses, newest first, with how far the levels are toward
@@ -84,4 +84,11 @@ describe("the home screen lists the courses and selects on enter", () => {
     expect(picked.quit).toBe(true);
     expect(picked.selected).toBeUndefined();
   });
+});
+
+test("a destroyed renderer (the terminal window closed) ends the screen with no choice", async () => {
+  const { renderer } = await setupRenderer();
+  const picked = runDashboard(renderer, TRACKS);
+  renderer.destroy();
+  expect(await picked).toBeUndefined();
 });

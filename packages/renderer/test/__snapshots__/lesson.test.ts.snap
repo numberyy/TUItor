@@ -1,12 +1,12 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`an attach paints the map, the history and the open question, and ends the thinking line 1`] = `
-"┌─Binary search · placement 2/4 · target 4────────────────────────────────────┐█
-│ rule out half          ▓▓░░░ 2?                                             │█
-│ target stays in range  ░░░░░ 0/5  ◀ now                                     │█
-│ lo and hi updates      ░░░░░ 0/5                                            │ 
-│ why log n              ░░░░░ 0/5                                            │ 
-└─────────────────────────────────────────────────────────────────────────────┘ 
+"┌─Binary search · placement 2/4 · target 4─────────────────────────────────────┐
+│ rule out half          ▓▓░░░ 2?                                              │
+│ target stays in range  ░░░░░ 0/5  ◀ now                                      │
+│ lo and hi updates      ░░░░░ 0/5                                             │
+│ why log n              ░░░░░ 0/5                                             │
+└──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
                                                                                 
@@ -18,17 +18,17 @@ exports[`an attach paints the map, the history and the open question, and ends t
                                                                                 
                                                                                 
                                                                                 
-                                                                               █
-                                                                               █
-                                                                               █
-                                                                               █
-tutor › What does one comparison rule out?                                     █
-you   › half of it                                                             █
-✓ right                                                                        █
-tutor › Where can the target be?                                               █
-        A) in lo..hi                                                           █
-        B) anywhere                                                            █
-                                                                               █
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+tutor › What does one comparison rule out?                                      
+you   › half of it                                                              
+✓ right                                                                         
+tutor › Where can the target be?                                                
+        A) in lo..hi                                                            
+        B) anywhere                                                             
 type A–B, or say what you think · "just tell me"                                
                                                                                 
 "

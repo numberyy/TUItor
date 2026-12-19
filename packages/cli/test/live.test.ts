@@ -175,7 +175,7 @@ test("a scripted-agent live session: a message wakes the agent, its turns render
 
   try {
     // The composer is focused on startup, so a keyboard learner can type to the tutor at once
-    // (opentui 0.4.1 autofocuses on mouse-click only).
+    // (opentui autofocuses on a mouse click only).
     expect(live.shell.input?.focused).toBe(true);
 
     // The learner's first message: the Track owes the tutor its first turn, so `answer` records
@@ -201,7 +201,7 @@ test("a scripted-agent live session: a message wakes the agent, its turns render
     setup.mockInput.pressKey("q");
     await setup.renderOnce();
     expect(editor?.focused).toBe(true);
-    // Tab moves focus (opentui 0.4.1 has no Tab traversal — live.ts drives it on the renderer's
+    // Tab moves focus (opentui has no Tab traversal — live.ts drives it on the renderer's
     // keyInput): the editor → the neutral state → the composer → the editor.
     setup.mockInput.pressTab();
     await setup.renderOnce();
@@ -311,8 +311,9 @@ test("a lesson paints from the record after a daemon restart, and an answer roun
     expect(after.match(/✓ right/g)?.length).toBe(2);
     expect(after).toContain("tutor is thinking");
   } finally {
-    live.stop();
-    disconnect(conn2);
+    // What a signal does (the terminal window closed): the session must end, not outlive its screen.
+    setup.renderer.destroy();
     await live.done;
+    disconnect(conn2);
   }
 }, 60_000);

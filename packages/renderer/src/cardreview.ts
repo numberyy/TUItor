@@ -1,4 +1,4 @@
-import { fg, type StyledText, type TextareaRenderable } from "@opentui/core";
+import { fg, StyledText, type TextareaRenderable } from "@opentui/core";
 import type { DueCard, ReviewCardParams, ReviewCardResult, Verdict } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { CodeBox } from "./codebox";
@@ -21,11 +21,11 @@ import { theme } from "./theme";
 // runs: zero tokens. After the last card the screen stays, with its result, until the learner quits.
 
 const CARD: LinePrefix = {
-  text: { chunks: [fg(theme.title)("card  › ")] } as StyledText,
+  text: new StyledText([fg(theme.title)("card  › ")]),
   width: 8,
 };
 const MODEL: LinePrefix = {
-  text: { chunks: [fg(theme.muted)("answer › ")] } as StyledText,
+  text: new StyledText([fg(theme.muted)("answer › ")]),
   width: 9,
 };
 const SELF_GRADE: Record<string, Verdict> = { y: "correct", p: "partial", n: "wrong" };
@@ -74,10 +74,7 @@ export class CardReview {
     if (card.question.kind === "free" && this.typed === undefined) {
       this.shell.echoLearnerMessage(text);
       this.typed = text;
-      this.shell.printLine(
-        { chunks: [fg(theme.text)(card.question.modelAnswer)] } as StyledText,
-        MODEL,
-      );
+      this.shell.printLine(new StyledText([fg(theme.text)(card.question.modelAnswer)]), MODEL);
       this.shell.printLine(muted("Were you right? y yes · p partly · n no"));
       this.shell.setPlaceholder("y / p / n");
       return;

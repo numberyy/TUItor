@@ -2,7 +2,7 @@ import {
   BoxRenderable,
   bold,
   fg,
-  type StyledText,
+  StyledText,
   type TextareaRenderable,
   TextRenderable,
 } from "@opentui/core";
@@ -36,11 +36,11 @@ export const OPTION_LETTERS = "ABCDE";
 // A line prefix: the tutor's lines carry one, and their text wraps under itself.
 export type LinePrefix = { text: StyledText; width: number };
 const TUTOR: LinePrefix = {
-  text: { chunks: [fg(theme.title)("tutor › ")] } as StyledText,
+  text: new StyledText([fg(theme.title)("tutor › ")]),
   width: 8,
 };
 export const INDENT: LinePrefix = {
-  text: { chunks: [fg(theme.text)("")] } as StyledText,
+  text: new StyledText([fg(theme.text)("")]),
   width: 8,
 };
 
@@ -82,7 +82,7 @@ export class Lesson {
     if (state.phase === "done" && this.phaseShown !== "done") this.printPhase(state, "done");
     const teach = state.posture === "teach";
     if (teach && state.concepts.length > 0) {
-      this.shell.setPanel(this.panel(state), state.concepts.length + 2);
+      this.shell.setPanel(this.panel(state));
     } else {
       this.shell.setPanel(undefined);
     }
@@ -186,10 +186,7 @@ export class Lesson {
       );
       return;
     }
-    this.shell.printLine(
-      { chunks: [bold(fg(theme.correct)("Course complete."))] } as StyledText,
-      TUTOR,
-    );
+    this.shell.printLine(new StyledText([bold(fg(theme.correct)("Course complete."))]), TUTOR);
     this.showProgress();
     for (const w of state.weakest) {
       const seen = w.misconceptions.length > 0 ? ` (${w.misconceptions.join("; ")})` : "";
@@ -213,7 +210,7 @@ export class Lesson {
   }
 
   private tutorSays(text: string): void {
-    this.shell.printLine({ chunks: [fg(theme.text)(text)] } as StyledText, TUTOR);
+    this.shell.printLine(new StyledText([fg(theme.text)(text)]), TUTOR);
   }
 
   private printAnswer(e: Exchange): void {
@@ -258,12 +255,9 @@ export class Lesson {
 // A question as transcript lines: its text after `prefix`, then its options lettered A–E, or the tests
 // a code answer must pass.
 export function printQuestion(shell: Shell, q: Question, prefix: LinePrefix): void {
-  shell.printLine({ chunks: [bold(fg(theme.text)(q.text))] } as StyledText, prefix);
+  shell.printLine(new StyledText([bold(fg(theme.text)(q.text))]), prefix);
   (q.options ?? []).forEach((option, i) => {
-    shell.printLine(
-      { chunks: [fg(theme.text)(`${OPTION_LETTERS[i]}) ${option}`)] } as StyledText,
-      INDENT,
-    );
+    shell.printLine(new StyledText([fg(theme.text)(`${OPTION_LETTERS[i]}) ${option}`)]), INDENT);
   });
   if (q.code === undefined) return;
   shell.printLine(muted("tests the app runs on your code:"), INDENT);
@@ -345,18 +339,16 @@ export function mapRow(c: ConceptLevel, width: number, current?: string): Styled
   const bar = `${"▓".repeat(shown)}${"░".repeat(5 - shown)}`;
   const level = c.provisional !== undefined ? `${c.provisional}?  ` : `${c.level}/5`;
   const here = c.id === current;
-  return {
-    chunks: [
-      here ? bold(fg(theme.text)(label)) : fg(theme.text)(label),
-      fg(theme.accent)(`  ${bar} `),
-      fg(c.provisional !== undefined ? theme.muted : theme.text)(level),
-      ...(here ? [fg(theme.accent)("  ◀ now")] : []),
-    ],
-  } as StyledText;
+  return new StyledText([
+    here ? bold(fg(theme.text)(label)) : fg(theme.text)(label),
+    fg(theme.accent)(`  ${bar} `),
+    fg(c.provisional !== undefined ? theme.muted : theme.text)(level),
+    ...(here ? [fg(theme.accent)("  ◀ now")] : []),
+  ]);
 }
 
 export function muted(text: string): StyledText {
-  return { chunks: [fg(theme.muted)(text)] } as StyledText;
+  return new StyledText([fg(theme.muted)(text)]);
 }
 
 export function verdictLine(verdict: Exchange["verdict"], misconception?: string): StyledText {
@@ -366,9 +358,7 @@ export function verdictLine(verdict: Exchange["verdict"], misconception?: string
       : verdict === "partial"
         ? fg(theme.accent)("~ partly right")
         : fg(theme.wrong)("✗ not right");
-  return {
-    chunks: [head, ...(misconception ? [fg(theme.muted)(` · ${misconception}`)] : [])],
-  } as StyledText;
+  return new StyledText([head, ...(misconception ? [fg(theme.muted)(` · ${misconception}`)] : [])]);
 }
 
 export function changeLine(c: LevelChange): StyledText {

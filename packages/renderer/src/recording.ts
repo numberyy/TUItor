@@ -11,9 +11,8 @@ import { join } from "node:path";
 // asciicast v3 (the format essentials we emit): a header line — a JSON object
 //   { "version": 3, "term": { "cols", "rows" }, "timestamp" } — followed by one JSON array per
 // event: [interval, code, data]. `interval` is the time in SECONDS since the PREVIOUS event (a
-// delta, not an absolute offset — the v3 change from v2); `code` is "o" for terminal output;
-// `data` is the raw bytes the terminal received. We only ever emit "o" events (a passive output
-// tee captures nothing else).
+// delta, not an absolute offset — the v3 change from v2); `code` is "o" for terminal output,
+// with the raw bytes the terminal received as `data`, or "r" for a resize, with "COLSxROWS".
 
 export type CastHeader = {
   version: 3;
@@ -57,10 +56,19 @@ export class AsciicastWriter {
   // interval (it would corrupt the cast). The data is the raw chunk; JSON.stringify handles the
   // control-byte and unicode escaping the format requires.
   output(data: string, nowMs: number): void {
+    this.event("o", data, nowMs);
+  }
+
+  // Record the terminal's new size, so a player lays out the output after it the same way.
+  resize(cols: number, rows: number, nowMs: number): void {
+    this.event("r", `${cols}x${rows}`, nowMs);
+  }
+
+  private event(code: "o" | "r", data: string, nowMs: number): void {
     this.ensureHeader();
     const interval = Math.max(0, (nowMs - this.lastMs) / 1000);
     this.lastMs = nowMs;
-    this.emit(JSON.stringify([interval, "o", data]));
+    this.emit(JSON.stringify([interval, code, data]));
   }
 
   // Flush a header-only cast even if no output was ever recorded (a session that drew nothing).
@@ -110,6 +118,10 @@ export class SessionRecorder {
     this.writer.output(data, this.clock());
   }
 
+  resize(cols: number, rows: number): void {
+    this.writer.resize(cols, rows, this.clock());
+  }
+
   // Flush the buffered cast to disk and rotate the directory. Rotation keeps the last `keep` casts
   // (mirrors the Journal's keep-last-N posture, journal.ts rotate()); the asymmetry the brief
   // names: the daemon's Journal rotation thins ROWS it owns, but the renderer owns these FILES, so
@@ -150,8 +162,7 @@ export const KEEP_RECORDINGS = 20;
 // hook into the output path: opentui's CliRenderer takes its `stdout` stream at construction
 // (CliRendererConfig.stdout), so wrapping the stream here is the clean, honest tee — the renderer
 // writes exactly as before and the recorder observes the same bytes, never altering them. opentui
-// 0.4.1 exposes no per-write output event, so wrapping the stream at construction is the seam (the
-// brief's "wrap the stream/fd at shell construction" path; reported in the step notes).
+// exposes no per-write output event, so wrapping the stream at construction is the seam.
 //
 // Only the methods CliRenderer uses are implemented (write/end + the WriteStream fields it reads:
 // columns/rows/isTTY); the cast object is the structural WriteStream the renderer constructor

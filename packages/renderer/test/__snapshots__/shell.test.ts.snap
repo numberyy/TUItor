@@ -1,11 +1,11 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`the lesson column is one connected block at the bottom (golden frame) 1`] = `
-"┌─map─────────────────────────────────────────────────────────────────────────┐ 
-│Anchor idea                                                                  │ 
-│Worked example                                                               │ 
-│Retrieval                                                                    │ 
-└─────────────────────────────────────────────────────────────────────────────┘ 
+"┌─map──────────────────────────────────────────────────────────────────────────┐
+│Anchor idea                                                                   │
+│Worked example                                                                │
+│Retrieval                                                                     │
+└──────────────────────────────────────────────────────────────────────────────┘
                                                                                 
                                                                                 
                                                                                 

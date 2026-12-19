@@ -1,19 +1,8 @@
-import { createCliRenderer } from "@opentui/core";
-import {
-  CardReview,
-  KEEP_RECORDINGS,
-  type RecorderClock,
-  type ReviewTally,
-  recordingsDir,
-  SessionRecorder,
-  Shell,
-  type ShellMode,
-  statusBar,
-  teeStream,
-} from "@tuitor/renderer";
+import { CardReview, type ReviewTally, Shell, type ShellMode, statusBar } from "@tuitor/renderer";
 import { type DispatchResponse, DueCard, PROTOCOL_VERSION } from "@tuitor/schemas";
 import { type Conn, call } from "./client";
 import { SocketDispatchClient } from "./live";
+import { type ScreenDeps, sessionScreen } from "./screen";
 
 // `tuitor review`: the due cards, offline (spec 12 §6.5). No agent and no model run: zero tokens. A
 // card is a question from a lesson; the daemon grades a multiple-choice answer, the learner grades a
@@ -22,18 +11,12 @@ import { SocketDispatchClient } from "./live";
 // is rescheduled.
 
 // The deterministic seams a review session needs. The clock rides the Dispatch context (ADR-0010);
-// makeRenderer/mode/recording mirror live.ts so the integration test stands a test renderer in for the
-// real terminal (no real terminal, no API).
-export type ReviewDeps = {
+// the screen seams are the lesson's (screen.ts), so the integration test stands a test renderer in for
+// the real terminal (no real terminal, no API).
+export type ReviewDeps = ScreenDeps & {
   clock?: () => number;
   sessionId?: () => string;
-  makeRenderer?: typeof createCliRenderer;
   mode?: ShellMode;
-  // The asciinema recording seam, same shape as live.ts: the cast is teed off the renderer's stdout.
-  record?: boolean;
-  out?: NodeJS.WriteStream;
-  recordingClock?: RecorderClock;
-  recordingsRoot?: string;
 };
 
 export type ReviewSession = {
@@ -85,20 +68,7 @@ export async function startReviewSession(
     okValue(await client.call({ method: "dueCards", params: {} }), "dueCards"),
   );
 
-  const out = deps.out ?? process.stdout;
-  const recorder =
-    deps.record === false
-      ? undefined
-      : new SessionRecorder(
-          deps.recordingsRoot ?? recordingsDir(conn.paths.dataDir),
-          session,
-          out.columns ?? 80,
-          out.rows ?? 24,
-          deps.recordingClock ?? Date.now,
-          KEEP_RECORDINGS,
-        );
-  const stdout = recorder ? teeStream(out, recorder) : out;
-  const renderer = await (deps.makeRenderer ?? createCliRenderer)({ exitOnCtrlC: false, stdout });
+  const { renderer, closed } = await sessionScreen(conn, session, deps);
   // The status bar's "due" counts down as cards are answered.
   const showDue = (tally: ReviewTally): void => {
     const due = cards.length - tally.reviewed;
@@ -112,17 +82,11 @@ export async function startReviewSession(
   showDue(review.tally);
 
   let stopped = false;
-  let quit: (tally: ReviewTally) => void = () => {};
-  const quitted = new Promise<ReviewTally>((resolve) => {
-    quit = resolve;
-  });
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
-    quit(review.tally);
     shell.destroy();
     renderer.destroy();
-    recorder?.close();
   };
   // Ctrl-C quits. `q` quits only when neither the composer nor a code card's editor has focus (a
   // letter typed there is an answer). Tab moves focus from the composer to the open code editor if
@@ -154,10 +118,7 @@ export async function startReviewSession(
       params: { session },
       context: { nowMs: clock(), session },
     });
-  const done = quitted.then(async (tally) => {
-    await closeSession();
-    return tally;
-  });
+  const done = closed.finally(closeSession).then(() => review.tally);
   review.start();
   return { shell, review, queued: cards.length, done, stop };
 }
