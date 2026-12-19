@@ -30,9 +30,10 @@ import { muted, prose, theme } from "./theme";
 // an answer from `tuitor review` shows as one line. The start of the final test and the end of the
 // course show once. Everything comes from the daemon's TrackState: the one pull when the screen opens
 // and the `track` op each tutorTurn or answer pushes. The composer sends the learner's text through
-// the `answer` route; an open code question has its editor on the stage, which sends the code. An
-// `ask` sitting has no exchanges: its lines are the learner's questions (echoed here) and the tutor's
-// `text` answers.
+// the `answer` route; an open code question has its editor on the stage, which sends the code. A
+// message during a code question takes the unfinished code with it, because the editor closes with the
+// question. An `ask` sitting has no exchanges: its lines are the learner's questions (echoed here) and
+// the tutor's `text` answers.
 
 export const OPTION_LETTERS = "ABCDE";
 
@@ -169,7 +170,9 @@ export class Lesson {
       this.shell.echoLearnerMessage(typed);
       this.shell.setThinking(true);
     }
-    const res = (await this.client.call({ method: "answer", params: answer })).result;
+    const draft = answer.kind === "code" ? undefined : this.code?.draft;
+    const params = draft === undefined ? answer : { ...answer, draft };
+    const res = (await this.client.call({ method: "answer", params })).result;
     if (res.outcome === "refusal") {
       this.shell.showNotice(`Not sent: ${res.refusal.reason}`, "error");
       return;
@@ -242,6 +245,10 @@ export class Lesson {
     if (e.reply && e.turn > this.shown.reply) {
       this.block?.settle();
       this.shell.echoLearnerMessage(replyText(e.reply));
+      if (e.reply.kind !== "code" && e.reply.draft !== undefined) {
+        this.shell.printLine(muted("Your code (not submitted, so not graded):"));
+        this.shell.printLine(new StyledText([fg(theme.text)(e.reply.draft)]));
+      }
       this.shown.reply = e.turn;
     }
     if (e.verdict && e.turn > this.shown.verdict) {

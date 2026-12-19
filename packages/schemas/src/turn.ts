@@ -116,15 +116,21 @@ export type TestRun = z.infer<typeof TestRun>;
 
 // The learner's code, sent from the code editor (never from the composer, so a typed message is never
 // run as code).
-const CodeAnswer = z.object({ kind: z.literal("code"), code: z.string().min(1).max(4000) });
+const Code = z.string().min(1).max(4000);
+const CodeAnswer = z.object({ kind: z.literal("code"), code: Code });
+
+// Typed text, and "just tell me". Either one closes the open question, so on a code question the code
+// the learner has not submitted goes with it as the `draft`: recorded and shown to the tutor, not graded.
+const TextAnswer = z.object({
+  kind: z.literal("text"),
+  text: z.string().min(1),
+  draft: Code.optional(),
+});
+const TellMe = z.object({ kind: z.literal("tellMe"), draft: Code.optional() });
 
 // One learner action in the loop: typed text (an answer, or a message to the tutor), "just tell me" on
 // the open question, or code for a code question.
-export const AnswerParams = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("text"), text: z.string().min(1) }),
-  z.object({ kind: z.literal("tellMe") }),
-  CodeAnswer,
-]);
+export const AnswerParams = z.discriminatedUnion("kind", [TextAnswer, TellMe, CodeAnswer]);
 export type AnswerParams = z.infer<typeof AnswerParams>;
 
 // The phase the next question is asked in: no plan yet, the placement test, the teach loop, the final
@@ -148,8 +154,8 @@ export type ConceptLevel = z.infer<typeof ConceptLevel>;
 
 // A recorded reply. Code is kept with the app's run of its tests.
 export const Reply = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("text"), text: z.string() }),
-  z.object({ kind: z.literal("tellMe") }),
+  TextAnswer.extend({ text: z.string() }),
+  TellMe,
   CodeAnswer.extend({ run: TestRun }),
 ]);
 export type Reply = z.infer<typeof Reply>;

@@ -60,6 +60,10 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 
 ### Fixed
 
+- **A message during a code question keeps your unfinished code.** The editor closes with the question,
+  and the code in it was lost. Now it goes with the message (or with "just tell me"): the lesson shows
+  it, the record keeps it, and the tutor reads it and can put it back in the editor with its next
+  question. It is not graded.
 - **Backspace in the code editor keeps the line.** Emptying the last line of the starter code also
   deleted its line break.
 - **A lesson and a review follow the size of the terminal window.** They kept the size they started

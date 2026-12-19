@@ -105,6 +105,12 @@ export class CodeBox extends BoxRenderable {
     this.editor.focus();
   }
 
+  // The learner's code while it is not submitted; undefined when they wrote nothing yet.
+  get draft(): string | undefined {
+    const code = this.editor.plainText;
+    return code === this.task.starter || code.trim() === "" ? undefined : code;
+  }
+
   private key(k: KeyEvent): void {
     if (!k.ctrl || (k.name !== "s" && k.name !== "r")) return;
     k.preventDefault();

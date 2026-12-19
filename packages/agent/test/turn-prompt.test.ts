@@ -51,7 +51,7 @@ test("the last answer of the final test: a correct grade alone completes the cou
   );
 });
 
-test("a code exchange shows the starter, the tests, and which tests the learner's code failed", () => {
+test("a code exchange shows the starter, the tests, and which tests the learner's code failed, and unfinished code", () => {
   const codeQuestion = {
     ...question("halving"),
     kind: "code" as const,
@@ -87,8 +87,26 @@ test("a code exchange shows the starter, the tests, and which tests the learner'
         },
         verdict: "wrong",
       },
+      {
+        turn: 14,
+        phase: "teach",
+        question: codeQuestion,
+        reply: { kind: "text", text: "what is xs?", draft: "function sum(xs) { let t = 0; }" },
+      },
+      {
+        turn: 15,
+        phase: "teach",
+        question: codeQuestion,
+        reply: { kind: "tellMe", draft: "function sum(xs) { xs; }" },
+      },
     ],
   });
+  expect(block).toContain(
+    'learner: "what is xs?", with their unfinished code "function sum(xs) { let t = 0; }" (not graded)\n',
+  );
+  expect(block).toContain(
+    '"just tell me"), with their unfinished code "function sum(xs) { xs; }" (not graded)\n',
+  );
   expect(block).toContain('js starter: "function sum(xs) {}"');
   expect(block).toContain("tests: sum([1, 2]) === 3 | sum([]) === 0");
   expect(block).toContain("(1 of 2 tests pass; fails: sum([]) === 0)  -> partial");

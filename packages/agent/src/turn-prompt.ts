@@ -45,21 +45,31 @@ Teaching rules
 - Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code. The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (1-6 expressions, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions.
 - A side question from the learner: answer it in explain only if explain is allowed for that concept; else ask a question that leads the learner to the answer.
 - "harder" or "easier" from the learner: change targetLevel by one.
-- "just tell me" from the learner: the app then allows explain for that concept. Explain briefly, then ask a new question on it from a different angle.`;
+- "just tell me" from the learner: the app then allows explain for that concept. Explain briefly, then ask a new question on it from a different angle.
+- A message or "just tell me" on a code question can come with the learner's unfinished code. It is not an answer: use it to see where they are stuck. When you ask for that program again, send their code as code.starter, so they continue from it.`;
 
 const EXCHANGE_WINDOW = 12;
 
 // Code in the state block is cut to this many characters, to keep each call small.
 const CODE_SHOWN = 600;
+// Unfinished code is shown up to the longest starter, so the tutor can give it back as one.
+const DRAFT_SHOWN = 2000;
 
-function codeText(code: string): string {
-  return JSON.stringify(code.length > CODE_SHOWN ? `${code.slice(0, CODE_SHOWN)} …` : code);
+function codeText(code: string, shown = CODE_SHOWN): string {
+  return JSON.stringify(code.length > shown ? `${code.slice(0, shown)} …` : code);
 }
 
 function replyText(e: Exchange): string {
   if (!e.reply) return "(no reply yet)";
-  if (e.reply.kind === "tellMe") return '(the learner asked: "just tell me")';
-  if (e.reply.kind === "text") return JSON.stringify(e.reply.text);
+  if (e.reply.kind !== "code") {
+    const said =
+      e.reply.kind === "text"
+        ? JSON.stringify(e.reply.text)
+        : '(the learner asked: "just tell me")';
+    return e.reply.draft === undefined
+      ? said
+      : `${said}, with their unfinished code ${codeText(e.reply.draft, DRAFT_SHOWN)} (not graded)`;
+  }
   const { passed, error } = e.reply.run;
   const failing = (e.question.code?.tests ?? []).filter((_, i) => passed[i] !== true);
   const result = error

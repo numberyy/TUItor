@@ -448,10 +448,13 @@ describe("code questions and code cards: the app runs the tests, no model", () =
     const { call, state } = setup();
     okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: code("halving") }));
     // A message on a placement code question goes to the tutor ungraded.
-    const message = okValue(call("answer", { kind: "text", text: "what is xs?" }, "renderer"));
+    const asked = { kind: "text" as const, text: "what is xs?", draft: HALF };
+    const message = okValue(call("answer", asked, "renderer"));
     expect(message).toMatchObject({ recorded: true });
     expect(message).not.toHaveProperty("verdict");
     expect(state().owed).toBe(true);
+    // The unfinished code is recorded with the message, and the app does not run it.
+    expect(state().exchanges.at(-1)?.reply).toEqual(asked);
     okValue(call("tutorTurn", { turn: 2, question: code("halving") }));
     const graded = okValue(call("answer", { kind: "code", code: HALF }, "renderer"));
     expect(graded).toMatchObject({ recorded: true, verdict: "partial" });

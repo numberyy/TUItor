@@ -348,3 +348,38 @@ test("a code question opens its editor: ctrl-r runs the code, ctrl-s sends it, t
   expect(f).not.toContain("ctrl-s submit");
   expect(driver.lesson.codeEditor).toBeUndefined();
 });
+
+test("a message during a code question takes the unfinished code with it, and the code stays on screen", async () => {
+  const client = new ScriptedClient([
+    { method: "answer", reply: { ok: { recorded: true } } },
+    { method: "answer", reply: { ok: { recorded: true } } },
+    { method: "answer", reply: { ok: { recorded: true } } },
+  ]);
+  const { driver, frame, input } = await lesson(client);
+  driver.apply({ type: "track", state: state([CODE_Q], { phase: "teach" }), changes: [] });
+  await frame();
+  // Nothing written yet: the message goes alone.
+  await driver.lesson.submit("what is xs?");
+  expect(client.last("answer")?.params).toEqual({ kind: "text", text: "what is xs?" });
+  input.pressKey("END");
+  await input.typeText(" let t = 0;");
+  const draft = "function sum(xs) { let t = 0;\n  // your code\n}";
+  await driver.lesson.tellMe();
+  expect(client.last("answer")?.params).toEqual({ kind: "tellMe", draft });
+  await driver.lesson.submit("how do I loop?");
+  expect(client.last("answer")?.params).toEqual({ kind: "text", text: "how do I loop?", draft });
+
+  const asked: Exchange = { ...CODE_Q, reply: { kind: "text", text: "how do I loop?", draft } };
+  driver.apply({ type: "track", state: state([asked], { phase: "teach" }), changes: [] });
+  expect(driver.lesson.codeEditor).toBeUndefined();
+  const shown = (await frame()).split("\n").map((row) => row.slice(1).trimEnd());
+  expect(shown.join("\n")).toContain(
+    [
+      "❯ how do I loop?",
+      "  Your code (not submitted, so not graded):",
+      "  function sum(xs) { let t = 0;",
+      "    // your code",
+      "  }",
+    ].join("\n"),
+  );
+});
