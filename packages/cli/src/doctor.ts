@@ -20,8 +20,7 @@ import { UsageReport } from "@tuitor/schemas";
 // set TUITOR_AGENT_PROVIDER used to hit an infinite "tutor is thinking" frame; doctor names the fix.
 //
 // Two halves, both honest:
-//   TERMINAL — truecolor, TERM, multiplexer, and the screen-mode note (alt-screen default; split-footer
-//     via TUITOR_SCREEN_MODE). Reads env only, so it runs on a dumb terminal.
+//   TERMINAL — truecolor, TERM and multiplexer. Reads env only, so it runs on a dumb terminal.
 //   TUTOR — which provider and model resolve (or the actionable error), a live check that the model
 //     answers, the Codex credential presence + the non-secret accountId (NEVER the token), whether
 //     ANTHROPIC_API_KEY is set.
@@ -172,11 +171,6 @@ export function buildDoctorReport(
   lines.push(`  TERM: ${env.TERM ?? "unset"}`);
   const mux = multiplexer(env);
   lines.push(`  multiplexer: ${mux ?? "none"}`);
-  const mode = env.TUITOR_SCREEN_MODE === "split-footer" ? "split-footer" : "alternate-screen";
-  lines.push(`  screen mode: ${mode}`);
-  lines.push(
-    "  note: alt-screen is the default; opt into split-footer with TUITOR_SCREEN_MODE=split-footer.",
-  );
 
   lines.push("", "TUTOR");
   if (status.provider !== undefined) {

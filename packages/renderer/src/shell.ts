@@ -24,11 +24,6 @@ import { BAR, type KeyHint, keyHints, muted, prose, theme } from "./theme";
 // The main column reads BOTTOM-UP, like a chat: transcript lines hug the bottom of their region
 // (directly above the stage and the composer), so the question, the editor and the composer form ONE
 // connected block, and the free space of a young session collects in ONE place, on top.
-//
-// opentui's split-footer screen mode keeps the terminal's own scrollback above a pinned region. The
-// shell takes one flag (`mode`) that drops to alternate-screen, where the whole UI is in one buffer.
-
-export type ShellMode = "split-footer" | "alternate-screen";
 
 // The rows the bounded stage may take of a window this high. A taller activity scrolls WITHIN the
 // stage, so an editor never eats the whole screen, and the transcript and the composer stay on it.
@@ -64,7 +59,6 @@ const COMPOSER_KEYS: KeyHint[] = [
 export const FIT_CONTENT = { minHeight: 0 };
 
 export type ShellOptions = {
-  mode?: ShellMode;
   // The learner's composer. When provided, the Shell adds a single-line input below the stage; on Enter
   // it clears and hands the trimmed text to `submit` (the live session sends it through the Lesson).
   // Absent → no input is wired (a test Shell with no learner present).
@@ -151,10 +145,6 @@ export class Shell {
   ) {
     this.clock = options.clock ?? Date.now;
     this.ticker = options.ticker ?? REAL_TICKER;
-    const mode: ShellMode = options.mode ?? "split-footer";
-    renderer.screenMode = mode;
-    if (mode === "split-footer") renderer.footerHeight = 1;
-
     const root = new BoxRenderable(renderer, {
       id: "shell-root",
       width: "100%",

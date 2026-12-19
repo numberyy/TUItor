@@ -58,20 +58,6 @@ describe("buildDoctorReport — TERMINAL section", () => {
       "multiplexer: none",
     );
   });
-
-  test("the screen-mode note is always present", () => {
-    const r = buildDoctorReport({}, { provider: "anthropic", codex: UNCONFIGURED });
-    expect(r).toContain("alt-screen is the default");
-    expect(r).toContain("TUITOR_SCREEN_MODE=split-footer");
-  });
-
-  test("split-footer screen mode is reflected from env", () => {
-    const r = buildDoctorReport(
-      { TUITOR_SCREEN_MODE: "split-footer" },
-      { provider: "anthropic", codex: UNCONFIGURED },
-    );
-    expect(r).toContain("screen mode: split-footer");
-  });
 });
 
 describe("buildDoctorReport — TUTOR section + next step", () => {

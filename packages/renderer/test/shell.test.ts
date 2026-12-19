@@ -4,7 +4,7 @@ import { Shell, type ShellOptions, type ShellTicker } from "../src/shell";
 import { muted as plain, prose, theme } from "../src/theme";
 import { setupRenderer } from "./helpers";
 
-// Shell tests: the screen modes, the status bar, the header and the sidebar, the bounded stage for the
+// Shell tests: the status bar, the header and the sidebar, the bounded stage for the
 // code editor, the bottom-up transcript, the thinking line and the notice line. Layout assertions read
 // row indexes out of captureCharFrame (geometry is the point here).
 
@@ -15,7 +15,7 @@ afterEach(() => {
 
 async function shellOf(width: number, height: number, options: ShellOptions = {}) {
   const setup = await setupRenderer(width, height);
-  const shell = new Shell(setup.renderer, { mode: "alternate-screen", ...options });
+  const shell = new Shell(setup.renderer, options);
   disposers.push(() => {
     shell.destroy();
     setup.renderer.destroy();
@@ -41,19 +41,6 @@ function lines(renderer: ConstructorParameters<typeof BoxRenderable>[0], rows: s
 function rowOf(frame: string, needle: string): number {
   return frame.split("\n").findIndex((l) => l.includes(needle));
 }
-
-test("split-footer is the default screen mode; alternate-screen is one flag away", async () => {
-  const a = await setupRenderer(40, 12);
-  const b = await setupRenderer(40, 12);
-  disposers.push(
-    () => a.renderer.destroy(),
-    () => b.renderer.destroy(),
-  );
-  new Shell(a.renderer);
-  new Shell(b.renderer, { mode: "alternate-screen" });
-  expect(a.renderer.screenMode).toBe("split-footer");
-  expect(b.renderer.screenMode).toBe("alternate-screen");
-});
 
 test("the status bar names the keys that work where the focus is, and the status beside them", async () => {
   const { renderer, shell, frame } = await shellOf(70, 16, withInput);

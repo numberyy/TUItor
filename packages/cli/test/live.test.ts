@@ -167,9 +167,6 @@ test("a scripted-agent live session: a message wakes the agent, its turns render
   const live = await startLiveSession(conn, SESSION, {
     clock,
     makeRenderer: async () => setup.renderer,
-    // alternate-screen: a test renderer cannot capture native scrollback (split-footer's transcript),
-    // so the integration test uses the robust one-buffer fallback where the whole UI is in the frame.
-    mode: "alternate-screen",
     record: false,
   });
 
@@ -290,7 +287,6 @@ test("a lesson paints from the record after a daemon restart, and an answer roun
   const live = await startLiveSession(conn2, S2, {
     clock,
     makeRenderer: async () => setup.renderer,
-    mode: "alternate-screen",
   });
   try {
     const frame = await waitForFrame(setup, "A  in lo..hi");

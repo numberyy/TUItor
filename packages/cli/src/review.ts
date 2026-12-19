@@ -1,4 +1,4 @@
-import { CardReview, type ReviewTally, Shell, type ShellMode } from "@tuitor/renderer";
+import { CardReview, type ReviewTally, Shell } from "@tuitor/renderer";
 import { type DispatchResponse, DueCard, PROTOCOL_VERSION } from "@tuitor/schemas";
 import { type Conn, call } from "./client";
 import { SocketDispatchClient } from "./live";
@@ -16,7 +16,6 @@ import { type ScreenDeps, sessionScreen } from "./screen";
 export type ReviewDeps = ScreenDeps & {
   clock?: () => number;
   sessionId?: () => string;
-  mode?: ShellMode;
 };
 
 export type ReviewSession = {
@@ -74,7 +73,7 @@ export async function startReviewSession(
   const submit = (text: string): void => {
     review.submit(text).catch((e) => shell.showNotice(`Not taken: ${String(e)}`, "error"));
   };
-  const shell = new Shell(renderer, { input: { submit }, clock, mode: deps.mode });
+  const shell = new Shell(renderer, { input: { submit }, clock });
   const review = new CardReview(shell, client, cards, showDue);
   shell.setKeys([
     ["q", "quit"],

@@ -83,6 +83,8 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 - `tuitor learn <file>` (teaching from a local file), `tuitor stats`, `tuitor export`,
   `tuitor login --from-codex`, and the MCP write tools (`record_outcome`, `create_review_item`,
   `create_lesson_handoff`).
+- Split-footer screen mode (`TUITOR_SCREEN_MODE`), which showed only one row of the app. TUItor always
+  takes the full window, and `tuitor doctor` no longer prints a screen mode.
 - The persona eval harness (`bun run eval`) and `docs/roadmap/` (both measured or planned the
   widget tutor; git history keeps them).
 

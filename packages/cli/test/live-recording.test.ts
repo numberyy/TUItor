@@ -68,7 +68,6 @@ test("a live session writes a <session>.cast under recordings/ via the attached 
       config?.stdout?.write("frame-2");
       return setup.renderer;
     },
-    mode: "alternate-screen",
     out,
     recordingClock,
     recordingsRoot: recordingsDir(dir),

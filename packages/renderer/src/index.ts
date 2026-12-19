@@ -22,5 +22,5 @@ export {
   SessionRecorder,
   teeStream,
 } from "./recording";
-export { Shell, type ShellMode, type ShellOptions } from "./shell";
+export { Shell, type ShellOptions } from "./shell";
 export { type KeyHint, type ThemeRole, theme } from "./theme";

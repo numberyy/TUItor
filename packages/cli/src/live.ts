@@ -7,7 +7,6 @@ import {
   type LiveSource,
   rendererRequest,
   Shell,
-  type ShellMode,
 } from "@tuitor/renderer";
 import { type DispatchContext, type DispatchResponse, TrackState } from "@tuitor/schemas";
 import { type Conn, call, nextLiveOp, subscribeLive } from "./client";
@@ -46,10 +45,6 @@ export class SocketDispatchClient implements DispatchClient {
 // determinism rides the daemon's own journaled nowMs), injected so a recorded session is testable.
 export type LiveDeps = ScreenDeps & {
   clock?: () => number;
-  // The Shell screen mode. split-footer is the native-scrollback default a real terminal wants;
-  // alternate-screen is the robust fallback (one buffer, everything captured in the frame) — what the
-  // integration test uses, since a test renderer cannot capture native scrollback.
-  mode?: ShellMode;
 };
 
 export type LiveSession = {
@@ -80,7 +75,7 @@ export async function startLiveSession(
   const submit = (text: string): void => {
     driver.lesson.submit(text).catch((e) => shell.showNotice(`Not sent: ${String(e)}`, "error"));
   };
-  const shell = new Shell(renderer, { input: { submit }, clock, mode: deps.mode });
+  const shell = new Shell(renderer, { input: { submit }, clock });
   const source: LiveSource = { next: () => nextLiveOp(conn) };
   const driver = driveLive(shell, client, source);
   subscribeLive(conn, session);

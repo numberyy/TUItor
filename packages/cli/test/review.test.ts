@@ -121,7 +121,6 @@ test("tuitor review runs the due cards: the app grades a multiple-choice card, t
     clock,
     sessionId: () => "review:it",
     makeRenderer: async () => setup.renderer,
-    mode: "alternate-screen",
     record: false,
   });
   try {
@@ -279,7 +278,6 @@ test("a code card opens its editor: q typed there is code, Tab cycles, ctrl-s ru
     clock,
     sessionId: () => "review:code",
     makeRenderer: async () => setup.renderer,
-    mode: "alternate-screen",
     record: false,
   });
   try {

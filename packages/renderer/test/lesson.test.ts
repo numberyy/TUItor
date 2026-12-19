@@ -74,7 +74,6 @@ afterEach(() => {
 async function lesson(client = new ScriptedClient(), width = 80) {
   const setup = await setupRenderer(width, 30);
   const shell = new Shell(setup.renderer, {
-    mode: "alternate-screen",
     input: { submit: () => {} },
     ticker: NO_TICKS,
   });

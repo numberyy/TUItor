@@ -10,7 +10,6 @@ async function liveShell() {
   const setup = await setupRenderer(64, 18);
   const sent: string[] = [];
   const shell = new Shell(setup.renderer, {
-    mode: "alternate-screen",
     input: { submit: (text) => sent.push(text) },
   });
   return { setup, shell, sent, dispose: () => setup.renderer.destroy() };
@@ -19,7 +18,7 @@ async function liveShell() {
 test("the input is present only when the input option is given", async () => {
   const setup = await setupRenderer(64, 18);
   try {
-    const plain = new Shell(setup.renderer, { mode: "alternate-screen" });
+    const plain = new Shell(setup.renderer);
     expect(plain.input).toBeUndefined();
   } finally {
     setup.renderer.destroy();

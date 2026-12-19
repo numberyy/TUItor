@@ -8,7 +8,6 @@ through **Dispatch**, and what to show comes back as the course state.
 - **Shell (shell.ts)** — the screen frame: a header line, the transcript that reads bottom-up like a
   chat, a bounded stage for the code editor, the composer, the thinking line and the status bar,
   which names the keys that work where the focus is. From 108 columns a sidebar replaces the header.
-  Split-footer screen mode, with alternate-screen one flag away.
 - **Lesson (lesson.ts)** — paints a `TrackState`: the history, the open question (multiple-choice
   options as lettered lines), the verdicts and the level changes; sends the learner's answer, "just
   tell me" and code.

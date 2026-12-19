@@ -14,7 +14,7 @@ import {
   slugTrack,
   titleTrack,
 } from "./flow";
-import { type LiveDeps, startLiveSession } from "./live";
+import { startLiveSession } from "./live";
 import { runMcp } from "./mcp";
 import { type ReviewDeps, startReviewSession } from "./review";
 import { onScreen } from "./screen";
@@ -77,15 +77,6 @@ function liveDeps(now: () => number = Date.now): FlowDeps {
   };
 }
 
-// Screen mode for a live session. Default is alternate-screen: the whole tutoring UI (transcript,
-// code editor, input, status footer) lives in one managed buffer. Opt into split-footer (real
-// terminal scrollback above a thin pinned footer) with TUITOR_SCREEN_MODE=split-footer.
-function screenModeFromEnv(
-  env: Record<string, string | undefined>,
-): "alternate-screen" | "split-footer" {
-  return env.TUITOR_SCREEN_MODE === "split-footer" ? "split-footer" : "alternate-screen";
-}
-
 // Spawn the per-session agent and run the live renderer in THIS process until the learner quits.
 // Idempotent agent spawn (a no-op if one is already attached), then the live session: a renderer +
 // Shell + the live driver subscribed to the session's pushes. A `teach` sitting needs no opening
@@ -97,7 +88,6 @@ async function runLiveSession(
   session: string,
   opening: string | undefined,
   env: Record<string, string | undefined>,
-  deps: LiveDeps = {},
   // Honest one-liners shown in the opening frame — the near-duplicate steering notice ("matches your
   // existing track … resuming it"), so a steered learn never silently lands the learner somewhere they
   // didn't ask for. Transient transcript lines (Shell.showNotice).
@@ -117,9 +107,9 @@ async function runLiveSession(
     caller: "renderer",
     method: "startAgent",
     params: { adapter: "model" },
-    context: { nowMs: (deps.clock ?? Date.now)(), session },
+    context: { nowMs: Date.now(), session },
   });
-  const live = await startLiveSession(conn, session, deps);
+  const live = await startLiveSession(conn, session);
   for (const notice of notices) live.shell.showNotice(notice, "info");
   if (opening !== undefined) await live.lesson.submit(opening);
   await live.done;
@@ -151,7 +141,6 @@ export async function runLearn(
     session,
     undefined,
     env,
-    { mode: screenModeFromEnv(env) },
     opened.steered ? [steeringNotice(opened.steered)] : [],
   );
   disconnect(conn);
@@ -187,7 +176,6 @@ export async function runAsk(
     session,
     question,
     env,
-    { mode: screenModeFromEnv(env) },
     opened.steered ? [steeringNotice(opened.steered)] : [],
   );
   // The "records nothing" promise, kept structurally: a quick ask that stayed a quick answer leaves NO
@@ -218,7 +206,7 @@ async function resumeTrackLive(
     context: { nowMs: Date.now(), session },
   });
   if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
-  await runLiveSession(conn, session, undefined, env, { mode: screenModeFromEnv(env) });
+  await runLiveSession(conn, session, undefined, env);
 }
 
 // Bare `tuitor`: the home screen. Paint the learner's courses (overall level + due cards), let them
@@ -383,10 +371,7 @@ export async function runReview(
       process.stdout.write(`${NOTHING_DUE}\n`);
       return;
     }
-    const review = await startReviewSession(conn, track, {
-      mode: screenModeFromEnv(env),
-      ...deps,
-    });
+    const review = await startReviewSession(conn, track, deps);
     const tally = await review.done;
     process.stdout.write(
       `Review done: ${tally.reviewed} of ${review.queued} card(s), ${tally.right} right — zero tokens.\n`,
