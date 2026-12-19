@@ -1,6 +1,6 @@
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { type Digest, type DispatchResponse, TrackState } from "@tuitor/schemas";
-import { type ModelCall, usageOf } from "./model";
+import { type ModelCall, SignInRejected, usageOf } from "./model";
 import type { AgentPort, EmitTurnMove } from "./port";
 import { stateBlock, TUTOR_SYSTEM_PROMPT, TUTOR_TOOL, TUTOR_TOOL_NAME } from "./turn-prompt";
 
@@ -8,7 +8,8 @@ import { stateBlock, TUTOR_SYSTEM_PROMPT, TUTOR_TOOL, TUTOR_TOOL_NAME } from "./
 // (and once at start) it reads the Track's state from the daemon, and if the tutor owes a turn it asks
 // the model for exactly one `tutor_turn` call and sends it to the daemon. The daemon checks the turn
 // against the teaching rules; a refused or unusable reply is tried once more with the reason, then the
-// learner is told, and their next message wakes the tutor again.
+// learner is told, and their next message wakes the tutor again. A rejected sign-in is not tried again:
+// the learner is told to run `tuitor login`, and the next request reads the new login.
 //
 // An `ask` sitting (posture "answer") is the exception: a plain question-and-answer chat. Its history
 // lives in this process only, and the daemon records nothing of it.
@@ -22,7 +23,12 @@ export type TutorDeps = {
   now: () => number;
 };
 
-type Attempt = { ok: true } | { ok: false; problem: string };
+type Failure = { ok: false; problem: string; signInRejected?: boolean };
+type Attempt = { ok: true } | Failure;
+
+function loginStep(failure: Failure): string {
+  return failure.signInRejected ? "Run `tuitor login` in another terminal first. " : "";
+}
 
 export class TutorAgent implements AgentPort {
   private readonly askHistory: Message[] = [];
@@ -49,12 +55,13 @@ export class TutorAgent implements AgentPort {
   private async teachIfOwed(emit: EmitTurnMove, known?: TrackState): Promise<void> {
     const state = known ?? (await this.readState(emit));
     if (state.posture !== "teach" || !state.owed) return;
-    const first = await this.attempt(emit, state);
-    if (first.ok) return;
-    const second = await this.attempt(emit, state, first.problem);
-    if (second.ok) return;
+    let attempt = await this.attempt(emit, state);
+    if (!attempt.ok && !attempt.signInRejected) {
+      attempt = await this.attempt(emit, state, attempt.problem);
+    }
+    if (attempt.ok) return;
     await this.call(emit, "agentText", {
-      text: `The tutor could not make its next question (${second.problem}). Send any message to try again.`,
+      text: `The tutor could not make its next question (${attempt.problem}). ${loginStep(attempt)}Send any message to try again.`,
     });
   }
 
@@ -96,7 +103,7 @@ export class TutorAgent implements AgentPort {
     if (!reply.ok) {
       this.askHistory.pop();
       await this.call(emit, "agentText", {
-        text: `The tutor could not answer (${reply.problem}). Send the question again.`,
+        text: `The tutor could not answer (${reply.problem}). ${loginStep(reply)}Send the question again.`,
       });
       return;
     }
@@ -112,12 +119,16 @@ export class TutorAgent implements AgentPort {
   private async ask(
     emit: EmitTurnMove,
     context: Parameters<ModelCall>[0],
-  ): Promise<{ ok: true; message: AssistantMessage } | { ok: false; problem: string }> {
+  ): Promise<{ ok: true; message: AssistantMessage } | Failure> {
     let message: AssistantMessage;
     try {
       message = await this.deps.model(context);
     } catch (e) {
-      return { ok: false, problem: e instanceof Error ? e.message : String(e) };
+      return {
+        ok: false,
+        problem: e instanceof Error ? e.message : String(e),
+        signInRejected: e instanceof SignInRejected,
+      };
     }
     await this.call(emit, "reportUsage", usageOf(message));
     if (message.stopReason === "error" || message.stopReason === "aborted") {

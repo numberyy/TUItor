@@ -59,6 +59,9 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 - **A lesson and a review follow the size of the terminal window.** They kept the size they started
   with. The recording notes each new size.
 - **Closing the terminal window ends `tuitor`.** The process stayed alive with no terminal.
+- **A rejected ChatGPT sign-in says to run `tuitor login`.** The server can reject a token before its
+  stored expiry. A lesson and `tuitor ask` then said only to try again, and `tuitor doctor` said to
+  change the model. After the login, the next message continues the same lesson.
 - **A daemon that does not start says why.** The CLI used to spawn `tuitord` with its output
   thrown away, so every start failure read "tuitord did not become ready". The daemon's stderr now
   goes to `run/tuitord.log` in the data dir, and the CLI shows it when the daemon does not start.

@@ -12,6 +12,7 @@ import {
 import {
   ASK_SYSTEM_PROMPT,
   type EmitTurnMove,
+  SignInRejected,
   TUTOR_SYSTEM_PROMPT,
   TUTOR_TOOL_NAME,
   TutorAgent,
@@ -69,7 +70,7 @@ const toolCall = (args: object, name = TUTOR_TOOL_NAME): ToolCall => ({
 
 const digest = (text: string): Digest => ({ version: DIGEST_VERSION, session: S, text });
 
-function setup(posture: "teach" | "answer", replies: AssistantMessage[]) {
+function setup(posture: "teach" | "answer", replies: (AssistantMessage | Error)[]) {
   const d = new Dispatch(openDb(":memory:"));
   let n = 0;
   const send = (method: string, params: unknown, caller: "agent" | "renderer"): DispatchResponse =>
@@ -100,6 +101,7 @@ function setup(posture: "teach" | "answer", replies: AssistantMessage[]) {
       contexts.push(structuredClone(context));
       const next = queue.shift();
       if (!next) throw new Error("the test model has no reply left");
+      if (next instanceof Error) throw next;
       return next;
     },
     now: () => 5000,
@@ -170,6 +172,24 @@ describe("TutorAgent — one model call per owed turn", () => {
     expect(JSON.stringify(t.contexts[1]?.messages)).toContain("HTTP 500");
   });
 
+  test("a rejected sign-in: one model call, the learner is told to log in, and a message continues", async () => {
+    const t = setup("teach", [
+      new SignInRejected("Your token has expired."),
+      message([toolCall({ plan: PLAN, question: QUESTION })]),
+    ]);
+    await t.agent.start(t.emit);
+    expect(t.contexts).toHaveLength(1);
+    expect(t.ops.filter((op) => op.type === "text")).toEqual([
+      {
+        type: "text",
+        text: "The tutor could not make its next question (Your token has expired.). Run `tuitor login` in another terminal first. Send any message to try again.",
+      },
+    ]);
+    t.answer("done");
+    await t.agent.turn(digest("done"), t.emit);
+    expect(t.state().turns).toBe(1);
+  });
+
   test("the learner's reply reaches the next prompt, and the model's grade is recorded", async () => {
     const t = setup("teach", [
       message([toolCall({ plan: PLAN, question: QUESTION })]),
@@ -211,6 +231,22 @@ describe("TutorAgent — an ask sitting is a plain chat", () => {
       JSON.stringify({ type: "text", text: "For example, Promise.then." }),
     ]);
     expect(t.state().turns).toBe(0);
+  });
+
+  test("a rejected sign-in says to log in, and the question sent again is in the chat once", async () => {
+    const t = setup("answer", [
+      new SignInRejected("Your token has expired."),
+      message([{ type: "text", text: "A pattern." }], { stopReason: "stop" }),
+    ]);
+    await t.agent.turn(digest("what is a monad?"), t.emit);
+    expect(t.ops.filter((op) => op.type === "text")).toEqual([
+      {
+        type: "text",
+        text: "The tutor could not answer (Your token has expired.). Run `tuitor login` in another terminal first. Send the question again.",
+      },
+    ]);
+    await t.agent.turn(digest("what is a monad?"), t.emit);
+    expect(t.contexts[1]?.messages).toHaveLength(1);
   });
 });
 

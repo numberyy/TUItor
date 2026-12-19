@@ -5,6 +5,7 @@ import {
   type CodexAuthStatus,
   codexAuthStatus,
   DEFAULT_PROVIDER,
+  type ModelCheck,
   type ProviderModelConfig,
   probeModel,
   readProviderConfig,
@@ -51,8 +52,9 @@ export type DoctorStatus = {
   liveCheck?: { ok: boolean; detail: string };
   // A LIVE model check: one tiny request to that model. Undefined when it did not run (no provider, or
   // the credential check failed first). `ok:false` means the tutor cannot answer — the account may not
-  // use the model, or pi's catalog does not list it — so the verdict is NOT "good to go".
-  modelCheck?: { ok: boolean; detail: string };
+  // use the model, pi's catalog does not list it, or the server rejected a sign-in that has not
+  // expired yet — so the verdict is NOT "good to go".
+  modelCheck?: ModelCheck;
   // The prompt-cache health read off the journal (ADR-0011 economics made measurable). Optional so
   // the pure formatter stays callable without it (and older callers change nothing — additive);
   // runDoctor always supplies it. Telemetry only: it never gates the "good to go" verdict.
@@ -225,24 +227,24 @@ export function buildDoctorReport(
   // "Good to go" requires that a provider resolves AND that every live check that ran passed —
   // presence alone is what made doctor say "good to go" over a dead OAuth token and over a model the
   // account may not use. A failed check gets its actionable step, not the green light.
-  const liveOk = status.liveCheck?.ok ?? true;
-  if (status.provider !== undefined && status.modelCheck && !status.modelCheck.ok) {
+  const signInCheck = status.modelCheck?.signInRejected ? status.modelCheck : status.liveCheck;
+  if (status.provider !== undefined && signInCheck && !signInCheck.ok) {
+    lines.push(
+      `Your ${status.provider} sign-in needs attention — ${signInCheck.detail}.`,
+      "Run `tuitor login` to re-authenticate (ChatGPT/Codex), then `tuitor doctor` again.",
+    );
+  } else if (status.provider !== undefined && status.modelCheck && !status.modelCheck.ok) {
     lines.push(
       `The tutor cannot use the model ${status.model?.id ?? ""} on ${status.provider} — ${status.modelCheck.detail}.`,
       (env.TUITOR_AGENT_MODEL?.length ?? 0) > 0
         ? "Unset TUITOR_AGENT_MODEL to use the default, or set it to a model your account can use."
         : "Set TUITOR_AGENT_MODEL to a model your account can use.",
     );
-  } else if (status.provider !== undefined && liveOk) {
+  } else if (status.provider !== undefined) {
     lines.push(
       `You are good to go — the tutor will run on ${status.provider}${
         status.model ? ` with ${status.model.id}` : ""
       }.`,
-    );
-  } else if (status.provider !== undefined && status.liveCheck && !status.liveCheck.ok) {
-    lines.push(
-      `Your ${status.provider} sign-in needs attention — ${status.liveCheck.detail}.`,
-      "Run `tuitor login` to re-authenticate (ChatGPT/Codex), then `tuitor doctor` again.",
     );
   } else {
     lines.push(
@@ -306,10 +308,7 @@ export async function runDoctor(
   verify: (dataDir: string) => Promise<{ ok: boolean; detail: string }> = verifyCodexCredential,
   // The live model check, injectable for the same reason (the default sends one tiny request). Runs
   // only after the credential check passed, so a dead token is reported as a sign-in problem.
-  probe: (
-    config: ProviderModelConfig,
-    dataDir: string,
-  ) => Promise<{ ok: boolean; detail: string }> = probeModel,
+  probe: (config: ProviderModelConfig, dataDir: string) => Promise<ModelCheck> = probeModel,
 ): Promise<void> {
   const { dataDir, dbPath } = resolvePaths(env);
   const envWithDir = { ...env, TUITOR_DATA_DIR: dataDir };

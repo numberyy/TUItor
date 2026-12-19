@@ -26,7 +26,14 @@ export {
   readProviderConfig,
 } from "./config";
 export { loadScript, readConfig, runAgent } from "./main";
-export { type ModelCall, modelCallFor, probeModel, usageOf } from "./model";
+export {
+  type ModelCall,
+  type ModelCheck,
+  modelCallFor,
+  probeModel,
+  SignInRejected,
+  usageOf,
+} from "./model";
 export type { AgentMove, AgentPort, DispatchCall, DispatchMove, EmitTurnMove } from "./port";
 export {
   type DigestPattern,

@@ -217,6 +217,20 @@ describe("runDoctor — thin command, never throws, token-free", () => {
     expect(text).not.toContain("Unset TUITOR_AGENT_MODEL");
   });
 
+  test("a sign-in rejected before its expiry says to log in, not to change the model", async () => {
+    plantCodexCredential();
+    await runDoctor({ TUITOR_DATA_DIR: dir }, out, verifyOk, async () => ({
+      ok: false,
+      detail: "Your token has expired",
+      signInRejected: true,
+    }));
+    const text = lines.join("");
+    expect(text).toContain("model check: FAILED — Your token has expired");
+    expect(text).toContain("Run `tuitor login` to re-authenticate");
+    expect(text).not.toContain("TUITOR_AGENT_MODEL");
+    expect(text).not.toContain("You are good to go");
+  });
+
   test("a refused override model says to unset the override", async () => {
     plantCodexCredential();
     await runDoctor(

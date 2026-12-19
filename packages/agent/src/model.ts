@@ -1,7 +1,10 @@
 import {
+  type Api,
   type AssistantMessage,
   type Context,
   InMemoryCredentialStore,
+  type Model,
+  type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { UsageReport } from "@tuitor/schemas";
@@ -14,7 +17,17 @@ import type { ProviderModelConfig } from "./config";
 
 // One model request: the turn's whole context in, the model's reply out. The tutor depends on this
 // shape only, so tests replace the model with a function.
+// It throws SignInRejected when only a new `tuitor login` can help.
 export type ModelCall = (context: Context) => Promise<AssistantMessage>;
+
+// The ChatGPT server rejected the stored sign-in; the message is the server's reason. A token can be
+// rejected before its stored expiry (seen live), and pi refreshes only on that expiry, so a second
+// request fails the same way.
+export class SignInRejected extends Error {}
+
+// pi's own text for a refresh the server rejected. It carries no status or code on the reply, and a
+// refresh that failed on the network ("token refresh error") is not a rejection.
+const REFRESH_REJECTED = /token refresh failed \(40[013]\)/;
 
 // The model runtime for the configured provider, branched on the config's discriminant (config.ts).
 // An `oauth` provider (openai-codex) reads its token from the persistent auth.json that `tuitor login`
@@ -50,19 +63,43 @@ export async function modelCallFor(
   if (!model) throw new Error(`${config.provider}/${config.model} is not in pi's model catalog`);
   const effort = config.reasoningEffort;
   return (context) =>
-    runtime.completeSimple(model, context, {
+    request(config, runtime, model, context, {
       signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
       ...(effort && effort !== "off" ? { reasoning: effort } : {}),
     });
 }
 
+async function request(
+  config: ProviderModelConfig,
+  runtime: ModelRuntime,
+  model: Model<Api>,
+  context: Context,
+  options: SimpleStreamOptions,
+): Promise<AssistantMessage> {
+  let status: number | undefined;
+  const reply = await runtime.completeSimple(model, context, {
+    ...options,
+    onResponse: (response) => {
+      status = response.status;
+    },
+  });
+  const problem = reply.errorMessage ?? "";
+  if (config.auth === "oauth" && (status === 401 || REFRESH_REJECTED.test(problem))) {
+    throw new SignInRejected(problem);
+  }
+  return reply;
+}
+
+export type ModelCheck = { ok: boolean; detail: string; signInRejected?: boolean };
+
 // One tiny live request to the configured model: `tuitor doctor`'s proof that this account may use it.
 // The catalog alone is not enough — a ChatGPT account refused gpt-5.5 (HTTP 400) while it was in the
-// catalog and doctor said "good to go". Reports ok + a short detail, never a token.
+// catalog and doctor said "good to go". Reports ok + a short detail, never a token, and whether the
+// server rejected the sign-in rather than the model.
 export async function probeModel(
   config: ProviderModelConfig,
   dataDir: string,
-): Promise<{ ok: boolean; detail: string }> {
+): Promise<ModelCheck> {
   try {
     const runtime = await modelRuntimeFor(config, dataDir);
     const model = runtime.getModel(config.provider, config.model);
@@ -73,7 +110,9 @@ export async function probeModel(
       };
     }
     const started = Date.now();
-    const reply = await runtime.completeSimple(
+    const reply = await request(
+      config,
+      runtime,
       model,
       { messages: [{ role: "user", content: "Reply with the word OK.", timestamp: started }] },
       { maxTokens: 64, reasoning: "minimal" },
@@ -83,7 +122,11 @@ export async function probeModel(
     }
     return { ok: true, detail: `answered in ${((Date.now() - started) / 1000).toFixed(1)} s` };
   } catch (e) {
-    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+    return {
+      ok: false,
+      detail: e instanceof Error ? e.message : String(e),
+      signInRejected: e instanceof SignInRejected,
+    };
   }
 }
 
