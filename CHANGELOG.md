@@ -40,6 +40,8 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 - **The next question comes faster.** The tutor uses low reasoning effort by default
   (`TUITOR_AGENT_REASONING_EFFORT` changes it), and it writes smaller programs and shorter tests for a
   code question.
+- **Level 4 asks more code questions.** On a JavaScript or TypeScript topic, the tutor more often gives
+  a program with a bug to find and fix, and the app's tests grade it.
 - **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 2.
 - **A database from before this version is archived on start.** `tuitord` renames it to
   `tuitor-2026-07.db` beside the new one and starts fresh; if that file already exists it stops and
