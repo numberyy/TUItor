@@ -41,13 +41,17 @@ export function muted(text: string): StyledText {
   return new StyledText([fg(theme.muted)(text)]);
 }
 
-// Text with `code` spans: the code shows in the accent color, without its backticks.
+// Text with its `code` spans in the accent color. The backticks stay, dimmed: in a lesson on JavaScript
+// they can be the code itself (a template literal).
 export function prose(text: string, strong = false, color = theme.text): StyledText {
   return new StyledText(
-    text.split(/`([^`\n]+)`/).map((part, i) => {
-      const chunk = fg(i % 2 === 1 ? theme.accent : color)(part);
-      return strong ? bold(chunk) : chunk;
-    }),
+    text
+      .split(/(`)([^`\n]+)(`)/)
+      .map((part, i) => {
+        const chunk = fg([color, theme.muted, theme.accent, theme.muted][i % 4] as string)(part);
+        return strong ? bold(chunk) : chunk;
+      })
+      .filter((chunk) => chunk.text.length > 0),
   );
 }
 

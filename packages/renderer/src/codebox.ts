@@ -5,6 +5,7 @@ import {
   type KeyEvent,
   RenderableEvents,
   type RenderContext,
+  ScrollBoxRenderable,
   StyledText,
   TextareaRenderable,
   type TextChunk,
@@ -12,7 +13,7 @@ import {
 } from "@opentui/core";
 import type { CodeTask, RunResult } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
-import { stageRows } from "./shell";
+import { FIT_CONTENT, SCROLLBAR, stageRows } from "./shell";
 import { type KeyHint, theme } from "./theme";
 
 // The editor of a code question (spec 12 §6.6), on the stage under the transcript: the starter code in
@@ -20,12 +21,12 @@ import { type KeyHint, theme } from "./theme";
 // runs the code with no grade and shows what it printed; it does not run the tests, so the first
 // submit is the answer.
 
-// The textarea grows with the code between these two, then scrolls. On a small window it stops
-// earlier, so that its whole frame fits the stage.
+// The textarea grows with the code between these two, then scrolls. The whole box fits the stage: on a
+// small window, or when there is a result to show, the textarea gets fewer rows.
 const MIN_ROWS = 3;
 const MAX_ROWS = 14;
-// The rows of the box that are not code: the frame and the gap above it.
-const CHROME_ROWS = 3;
+// A longer result scrolls within these rows.
+const MAX_RESULT_ROWS = 5;
 
 export const CODE_KEYS: KeyHint[] = [
   ["ctrl-s", "submit"],
@@ -36,8 +37,8 @@ export const CODE_KEYS: KeyHint[] = [
 
 export class CodeBox extends BoxRenderable {
   readonly editor: TextareaRenderable;
-  private problem?: TextRenderable;
-  private output?: TextRenderable;
+  // Under the code: what the last run printed, or why an action failed.
+  private result?: ScrollBoxRenderable;
   private busy = false;
 
   constructor(
@@ -55,6 +56,7 @@ export class CodeBox extends BoxRenderable {
       title: ` ${task.language === "ts" ? "TypeScript" : "JavaScript"} `,
       titleColor: theme.text,
       marginTop: 1,
+      maxHeight: boxRows(ctx.height),
       flexDirection: "column",
       width: "100%",
       paddingLeft: 1,
@@ -63,6 +65,9 @@ export class CodeBox extends BoxRenderable {
     this.editor = new TextareaRenderable(ctx, {
       id: `${id}-editor`,
       width: "100%",
+      minHeight: MIN_ROWS,
+      maxHeight: MAX_ROWS,
+      flexShrink: 1,
       initialValue: task.starter,
       // opentui moves Home and End to the start and end of the whole text; in code they mean the line.
       // The visual-line actions stay put at the line edges; line-home and line-end move to the next line.
@@ -77,8 +82,6 @@ export class CodeBox extends BoxRenderable {
       cursorColor: theme.accent,
     });
     this.add(this.editor);
-    this.fit();
-    this.editor.onContentChange = this.fit;
     ctx.on(CliRenderEvents.RESIZE, this.fit);
     this.editor.onKeyDown = (k) => this.key(k);
     this.editor.on(RenderableEvents.FOCUSED, () => {
@@ -95,8 +98,7 @@ export class CodeBox extends BoxRenderable {
   }
 
   private readonly fit = (): void => {
-    const room = Math.min(MAX_ROWS, stageRows(this.ctx.height) - CHROME_ROWS);
-    this.editor.height = Math.max(MIN_ROWS, Math.min(room, this.editor.lineCount));
+    this.maxHeight = boxRows(this.ctx.height);
   };
 
   focus(): void {
@@ -113,15 +115,10 @@ export class CodeBox extends BoxRenderable {
   private async guarded(action: () => Promise<void>): Promise<void> {
     if (this.busy) return;
     this.busy = true;
-    this.problem = this.replace(this.problem);
     try {
       await action();
     } catch (e) {
-      const content = new StyledText([fg(theme.wrong)(`Not done: ${(e as Error).message}`)]);
-      this.problem = this.replace(
-        this.problem,
-        new TextRenderable(this.ctx, { wrapMode: "word", width: "100%", content }),
-      );
+      this.show(new StyledText([fg(theme.wrong)(`Not done: ${(e as Error).message}`)]));
     } finally {
       this.busy = false;
     }
@@ -138,35 +135,46 @@ export class CodeBox extends BoxRenderable {
       const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
       throw new Error(why);
     }
-    this.output = this.replace(this.output, outputBlock(this.ctx, res.value as RunResult));
+    this.show(outputOf(res.value as RunResult));
   }
 
-  private replace(old?: TextRenderable, next?: TextRenderable): TextRenderable | undefined {
-    if (old) {
-      this.remove(old);
-      old.destroy();
+  private show(content: StyledText): void {
+    if (this.result) {
+      this.remove(this.result);
+      this.result.destroyRecursively();
     }
-    if (next) this.add(next);
-    return next;
+    this.result = new ScrollBoxRenderable(this.ctx, {
+      width: "100%",
+      maxHeight: MAX_RESULT_ROWS,
+      flexShrink: 0,
+      verticalScrollbarOptions: SCROLLBAR,
+      contentOptions: FIT_CONTENT,
+    });
+    this.result.add(new TextRenderable(this.ctx, { wrapMode: "word", width: "100%", content }));
+    this.add(this.result);
   }
 }
 
-// What a run printed, its value or its error.
-function outputBlock(ctx: RenderContext, result: RunResult): TextRenderable {
-  const chunks: TextChunk[] = [];
+// The rows of the whole box: the stage, without the gap above the box.
+function boxRows(windowRows: number): number {
+  return stageRows(windowRows) - 1;
+}
+
+// What a run printed, its value or its error, one line each.
+function outputOf(result: RunResult): StyledText {
+  const lines: TextChunk[][] = [];
   if (result.output.length > 0) {
     for (const line of result.output.split("\n")) {
-      chunks.push(fg(theme.muted)("> "), fg(theme.text)(line), fg(theme.text)("\n"));
+      lines.push([fg(theme.muted)("> "), fg(theme.text)(line)]);
     }
   }
-  if (result.truncated) {
-    chunks.push(fg(theme.wrong)("… output truncated (cap reached)"), fg(theme.text)("\n"));
+  if (result.truncated) lines.push([fg(theme.wrong)("… output truncated (cap reached)")]);
+  if (result.error !== undefined) lines.push([fg(theme.wrong)(`error: ${result.error}`)]);
+  else if (result.value !== undefined) {
+    lines.push([fg(theme.accent)("=> "), fg(theme.text)(result.value)]);
   }
-  if (result.error !== undefined) {
-    chunks.push(fg(theme.wrong)(`error: ${result.error}`), fg(theme.text)("\n"));
-  } else if (result.value !== undefined) {
-    chunks.push(fg(theme.accent)("=> "), fg(theme.text)(result.value), fg(theme.text)("\n"));
-  }
-  if (chunks.length === 0) chunks.push(fg(theme.muted)("(no output)"));
-  return new TextRenderable(ctx, { wrapMode: "none", content: new StyledText(chunks) });
+  if (lines.length === 0) lines.push([fg(theme.muted)("(no output)")]);
+  return new StyledText(
+    lines.flatMap((line, i) => (i === 0 ? line : [fg(theme.text)("\n"), ...line])),
+  );
 }

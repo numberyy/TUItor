@@ -127,7 +127,7 @@ test("an answered question is no longer bright: its bar dims and its text is not
     return { bar: bar?.fg.toInts().join(), bold: text?.attributes };
   };
   expect(await look()).toEqual({ bar: RGBA.fromHex(theme.accent).toInts().join(), bold: 1 });
-  expect(await frame()).toContain("What is lo?");
+  expect(await frame()).toContain("What is `lo`?");
   block.settle();
   expect(await look()).toEqual({ bar: RGBA.fromHex(theme.border).toInts().join(), bold: 0 });
 });
@@ -255,6 +255,13 @@ test("Page Up and Page Down scroll the transcript while the composer keeps the f
   expect(shell.input?.focused).toBe(true);
   mockInput.pressKey("\x1b[6~");
   expect(await frame()).toContain("chat-line-29.");
+  // An answer sent while reading back brings the view to it, and the view follows new lines again.
+  mockInput.pressKey("\x1b[5~");
+  expect(await frame()).not.toContain("chat-line-29.");
+  shell.echoLearnerMessage("my answer");
+  expect(await frame()).toContain("❯ my answer");
+  for (let i = 30; i < 34; i++) shell.printLine(plain(`chat-line-${i}.`));
+  expect(await frame()).toContain("chat-line-33.");
 });
 
 // --- the thinking line counts elapsed seconds (legible wait) -----------------------------------

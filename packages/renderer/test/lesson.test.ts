@@ -96,7 +96,7 @@ test("a fresh Track says what comes next, with the thinking line: no map, no que
   const f = await frame();
   expect(f).toContain("tutor is thinking");
   expect(f).toContain("The tutor plans your course");
-  expect(f).toContain("type just tell me.");
+  expect(f).toContain("or type `just tell me` if you do not know.");
   expect(f).not.toContain("Placement test");
 });
 
@@ -138,7 +138,7 @@ test("a teaching question says its Concept and what its Level asks; a re-test sa
   const retest: Exchange = { ...Q2, phase: "teach", retestOf: 1 };
   driver.apply({ type: "track", state: state([teach], { phase: "teach" }), changes: [] });
   expect(await frame()).toContain("rule out half · level 2: explain it in your own words");
-  expect(await frame()).toContain("One step halves lo..hi.");
+  expect(await frame()).toContain("One step halves `lo..hi`.");
   const answered: Exchange = { ...teach, reply: { kind: "tellMe" } };
   driver.apply({
     type: "track",
@@ -258,6 +258,39 @@ test("Backspace that empties the last line of the starter keeps the line", async
   input.pressBackspace();
   expect(driver.lesson.codeEditor?.plainText).toBe("function sum(xs) {\n  // your code\n");
   expect(driver.lesson.codeEditor?.logicalCursor).toMatchObject({ row: 2, col: 0 });
+});
+
+test("the editor's whole frame shows on a small window, also when its code wraps or grows", async () => {
+  const starter = `function long(${"argument, ".repeat(12)}last) {\n  return 1;\n}`;
+  const wrapped: Exchange = {
+    ...CODE_Q,
+    question: { ...CODE_Q.question, code: { language: "js", starter, tests: ["long() === 2"] } },
+  };
+  const output = Array.from({ length: 9 }, (_, i) => `line ${i + 1}`).join("\n");
+  const client = new ScriptedClient([
+    { method: "runCode", reply: { ok: { version: 1, ok: true, output, truncated: false } } },
+  ]);
+  const { driver, frame, shell, input } = await lesson(client);
+  shell.renderer.resize(80, 24);
+  driver.apply({ type: "track", state: state([wrapped], { phase: "teach" }), changes: [] });
+  const editorRows = async () => {
+    const rows = (await frame()).split("\n");
+    const top = rows.findIndex((r) => r.includes("─ JavaScript ─"));
+    const bottom = rows.findIndex((r, i) => i > top && r.includes("╰"));
+    expect(top).toBeGreaterThan(-1);
+    expect(rows.findIndex((r) => r.includes("Write your code above"))).toBe(bottom + 2);
+    return bottom - top - 1;
+  };
+  expect(await editorRows()).toBe(4);
+  for (let i = 0; i < 20; i++) input.pressEnter();
+  expect(await editorRows()).toBe(10);
+  // The output of a run takes rows from the code, so it shows with no scrolling.
+  input.pressKey("r", { ctrl: true });
+  await settle();
+  expect(await editorRows()).toBe(10);
+  expect(await frame()).toContain("> line 5");
+  shell.renderer.resize(80, 40);
+  expect(await editorRows()).toBe(19);
 });
 
 test("a code question opens its editor: ctrl-r runs the code, ctrl-s sends it, the reply shows the tests", async () => {

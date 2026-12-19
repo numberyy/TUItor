@@ -12,8 +12,8 @@ exports[`an attach paints the map, the history and the open question, and ends t
  ┃ The tutor makes the plan of your course. Then a short placement test finds   
  ┃ your level.                                                                  
  ┃                                                                              
- ┃ Answer in your own words. If you do not know an answer, type just tell me.   
- ┃ The test only decides where the teaching starts.                             
+ ┃ Answer in your own words, or type \`just tell me\` if you do not know. The     
+ ┃ test only decides where the teaching starts.                                 
                                                                                 
  ┃ Placement test · rule out half                                               
  ┃ What does one comparison rule out?                                           

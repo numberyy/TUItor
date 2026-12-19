@@ -52,7 +52,7 @@ describe("the home screen lists the courses and selects on enter", () => {
     expect(f).toMatch(/▸ Rust ownership +━━━━━━──── {2}60% {5}2 due/);
     expect(f).toMatch(/Rust testing +no map yet/);
     expect(f).toMatch(/Linux basics +━━━━━━━━━━ 100% {2}✓ {2}1 due/);
-    expect(f).toContain("3 cards are due. Run tuitor review to review.");
+    expect(f).toContain("3 cards are due. Run `tuitor review` to review.");
     dash.onKeyDown?.(key("down"));
     dash.onKeyDown?.(key("return"));
     expect(picked.selected).toBe("track:rust-testing");
@@ -84,7 +84,7 @@ describe("the home screen lists the courses and selects on enter", () => {
   test("with no courses, the screen says how to start one, and enter quits", async () => {
     const { dash, picked, frame } = await dashboard([]);
     const f = await frame();
-    expect(f).toContain('Nothing yet. Run tuitor learn "<topic>" to start.');
+    expect(f).toContain('Nothing yet. Run `tuitor learn "<topic>"` to start.');
     dash.onKeyDown?.(key("return"));
     expect(picked.quit).toBe(true);
     expect(picked.selected).toBeUndefined();

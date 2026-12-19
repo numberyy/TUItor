@@ -154,10 +154,13 @@ export class Lesson {
       return;
     }
     this.shell.printLine(muted(phaseText(state)), { gap: true });
+    for (const row of this.mapRows(state)) this.shell.printLine(row);
+  }
+
+  // The whole skill map, for the transcript.
+  private mapRows(state: TrackState): StyledText[] {
     const width = labelWidth(state.concepts, Math.min(40, this.shell.renderer.width - 22));
-    for (const c of state.concepts) {
-      this.shell.printLine(mapRow(c, width, state.targetLevel, currentOf(state)));
-    }
+    return state.concepts.map((c) => mapRow(c, width, state.targetLevel, currentOf(state)));
   }
 
   private async send(answer: AnswerParams, typed: string): Promise<void> {
@@ -194,7 +197,7 @@ export class Lesson {
         ),
         muted(""),
         prose(
-          "Answer in your own words. If you do not know an answer, type `just tell me`. The test only decides where the teaching starts.",
+          "Answer in your own words, or type `just tell me` if you do not know. The test only decides where the teaching starts.",
         ),
       ]);
       return;
@@ -208,6 +211,7 @@ export class Lesson {
     }
     this.shell.printBlock([
       new StyledText([bold(fg(theme.correct)("Course complete."))]),
+      ...this.mapRows(state),
       ...state.weakest.map((w) => {
         const seen = w.misconceptions.length > 0 ? ` (${w.misconceptions.join("; ")})` : "";
         return new StyledText([

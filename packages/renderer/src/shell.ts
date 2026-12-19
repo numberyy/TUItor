@@ -46,7 +46,9 @@ const SIDEBAR_FROM = 108;
 export const SIDEBAR_TEXT_WIDTH = SIDEBAR_WIDTH - 4;
 
 // A scrollbar that stays in the background.
-const SCROLLBAR = { trackOptions: { foregroundColor: theme.border, backgroundColor: theme.bg } };
+export const SCROLLBAR = {
+  trackOptions: { foregroundColor: theme.border, backgroundColor: theme.bg },
+};
 
 // The keys while the composer has focus. The bare-letter keys work only when nothing has focus, so the
 // status bar never shows a key that would be typed into the answer.
@@ -59,7 +61,7 @@ const COMPOSER_KEYS: KeyHint[] = [
 
 // A ScrollBox's content is at least as tall as its viewport, so a box of height "auto" opens at its
 // maxHeight. Without that minimum the box is as tall as its content.
-const FIT_CONTENT = { minHeight: 0 };
+export const FIT_CONTENT = { minHeight: 0 };
 
 export type ShellOptions = {
   mode?: ShellMode;
@@ -109,6 +111,8 @@ export class Shell {
   // The learner-message input, present only when `options.input` was given (the live Shell). Public
   // so a test can drive it (focus + submit) and assert the emitted event.
   input?: InputRenderable;
+  // All that the shell shows, centered in the window.
+  private readonly frame: BoxRenderable;
   // The header line above the transcript, and the sidebar that replaces it on a wide window.
   private readonly header: BoxRenderable;
   private readonly sidebar: ScrollBoxRenderable;
@@ -158,10 +162,9 @@ export class Shell {
       alignItems: "center",
       backgroundColor: theme.bg,
     });
-    const frame = new BoxRenderable(renderer, {
+    this.frame = new BoxRenderable(renderer, {
       flexDirection: "column",
       width: "100%",
-      maxWidth: FRAME_WIDTH,
       height: "100%",
       paddingX: 1,
     });
@@ -249,9 +252,9 @@ export class Shell {
     statusBar.add(this.keys);
     statusBar.add(this.status);
 
-    frame.add(columns);
-    frame.add(statusBar);
-    root.add(frame);
+    this.frame.add(columns);
+    this.frame.add(statusBar);
+    root.add(this.frame);
     renderer.root.add(root);
     renderer.on(CliRenderEvents.FOCUSED_RENDERABLE, this.showFocus);
     renderer.on(CliRenderEvents.RESIZE, this.arrange);
@@ -326,7 +329,8 @@ export class Shell {
 
   // The hints that fit beside the status, most useful first: a small window drops the last ones.
   private fitting(keys: KeyHint[]): KeyHint[] {
-    const room = Math.min(this.renderer.width, FRAME_WIDTH) - 6 - this.status.plainText.length;
+    const frame = Math.min(this.renderer.width, this.sidebar.visible ? FRAME_WIDTH : TEXT_WIDTH);
+    const room = frame - 6 - this.status.plainText.length;
     let used = 0;
     return keys.filter(([key, does]) => {
       used += key.length + does.length + 4;
@@ -338,6 +342,7 @@ export class Shell {
   // stage keeps its share of the rows.
   private readonly arrange = (): void => {
     const wide = this.renderer.width >= SIDEBAR_FROM && this.sidebar.getChildren().length > 0;
+    this.frame.maxWidth = wide ? FRAME_WIDTH : TEXT_WIDTH;
     this.sidebar.visible = wide;
     this.header.visible = !wide;
     this.stage.maxHeight = stageRows(this.renderer.height);
@@ -415,12 +420,14 @@ export class Shell {
     if (this.stageActivity?.id === id) this.clearStage();
   }
 
-  // Append the learner's words to the transcript, after the mark the composer shows.
+  // Append the learner's words to the transcript, after the mark the composer shows. The learner may
+  // have scrolled back to read before the answer: the view goes to the end, where the reply comes.
   echoLearnerMessage(text: string): void {
     this.printLine(new StyledText([fg(theme.text)(text)]), {
       mark: fg(theme.accent)("❯"),
       gap: true,
     });
+    this.transcript.scrollTo(Number.POSITIVE_INFINITY);
   }
 
   // Append one line to the transcript. The text wraps in its own column, two cells in, after an
