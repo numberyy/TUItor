@@ -59,8 +59,8 @@ tuitor --help
 In a lesson, type your answer and press Enter (a letter picks a multiple-choice option). Tab moves
 focus out of the composer; then `p` shows your progress, `r` asks the tutor to just tell you, and `q`
 quits. Page Up and Page Down scroll the lesson. In a code question's editor, ctrl-s sends your code; a
-message to the tutor takes your unfinished code with it.
-The last row always names the keys that work now.
+message to the tutor takes your unfinished code with it, and if you quit, it is in the editor when you
+come back. The last row always names the keys that work now.
 
 ## How it works
 

@@ -1,0 +1,53 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TrackState } from "@tuitor/schemas";
+import { Dispatch, openDb } from "../src/index";
+import { req } from "./helpers";
+
+// Every other test opens a new database, where all migrations run at once. A learner's database has the
+// first one already, with their turns in it.
+
+test("a database from before migration 2 keeps its open question, and then keeps a draft on it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tuitor-migrate-"));
+  const path = join(dir, "tuitor.db");
+  const send = (d: Dispatch, method: string, params: unknown, caller: "agent" | "renderer") => {
+    const { result } = d.handle(req(method, params, 1_000, `c-${method}`, "sess:1", caller));
+    if (result.outcome !== "ok") throw new Error(JSON.stringify(result));
+    return result.value;
+  };
+  try {
+    const before = openDb(path);
+    const d1 = new Dispatch(before);
+    send(d1, "learnTrack", { track: "track:js", topic: "JS", session: "sess:1" }, "renderer");
+    const question = {
+      concept: "let",
+      targetLevel: 1,
+      form: "apply",
+      kind: "code",
+      text: "Set x to 1.",
+      code: { language: "js", starter: "let x;", tests: ["x === 1"] },
+      modelAnswer: "let x = 1;",
+    };
+    const plan = ["let", "const", "var", "scope"].map((id) => ({ id, label: id }));
+    send(d1, "tutorTurn", { turn: 1, plan, question }, "agent");
+    d1.disposeSandbox();
+    before.close();
+
+    const old = new Database(path);
+    old.exec("ALTER TABLE turns DROP COLUMN draft; DELETE FROM schema_migrations WHERE id = 2;");
+    old.close();
+
+    const after = openDb(path);
+    const d2 = new Dispatch(after);
+    const state = () => TrackState.parse(send(d2, "trackState", {}, "renderer"));
+    expect(state().exchanges).toMatchObject([{ turn: 1, question: { text: "Set x to 1." } }]);
+    send(d2, "saveDraft", { turn: 1, code: "let x = 2;" }, "renderer");
+    expect(state().exchanges[0]?.draft).toBe("let x = 2;");
+    after.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

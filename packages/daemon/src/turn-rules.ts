@@ -25,6 +25,8 @@ export type TurnRow = {
   phase: RowPhase;
   question: Question;
   explain?: string;
+  // On an open code question: the learner's code, kept when they quit.
+  draft?: string;
   reply?: Reply;
   verdict?: Verdict;
   misconception?: string;

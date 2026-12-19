@@ -89,6 +89,13 @@ const MIGRATIONS: { id: number; up: string }[] = [
       );
     `,
   },
+  {
+    id: 2,
+    up: `
+      -- The learner's code for an open code question, kept when they quit. Its reply clears it.
+      ALTER TABLE turns ADD COLUMN draft TEXT;
+    `,
+  },
 ];
 
 // If `path` holds an older-generation database, fold its WAL into the file and rename it to

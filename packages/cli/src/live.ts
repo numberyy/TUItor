@@ -95,9 +95,15 @@ export async function startLiveSession(
   if (driver.lesson.codeEditor === undefined) shell.focusInput();
 
   let stopped = false;
+  // Why the code in the editor could not be kept, if it could not.
+  let lost: Promise<string | undefined> = Promise.resolve(undefined);
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
+    lost = driver.lesson.keepDraft().then(
+      () => undefined,
+      (e) => (e as Error).message,
+    );
     driver.stop();
     shell.destroy();
     renderer.destroy();
@@ -139,10 +145,13 @@ export async function startLiveSession(
   });
 
   // `done` settles when the driver loop has ended (stop, or a lost connection rejecting the source) and
-  // the terminal is restored: the command may then print or exit.
-  const done = driver.done.finally(() => {
+  // the terminal is restored: the command may then print or exit. The daemon has the learner's code by
+  // then, or the terminal says why not.
+  const done = driver.done.finally(async () => {
     stop();
-    return closed;
+    await closed;
+    const why = await lost;
+    if (why !== undefined) process.stderr.write(`tuitor: your code was not kept: ${why}\n`);
   });
   return { shell, client, lesson: driver.lesson, done, stop };
 }

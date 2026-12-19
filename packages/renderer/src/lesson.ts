@@ -32,8 +32,8 @@ import { muted, prose, theme } from "./theme";
 // and the `track` op each tutorTurn or answer pushes. The composer sends the learner's text through
 // the `answer` route; an open code question has its editor on the stage, which sends the code. A
 // message during a code question takes the unfinished code with it, because the editor closes with the
-// question. An `ask` sitting has no exchanges: its lines are the learner's questions (echoed here) and
-// the tutor's `text` answers.
+// question; when the learner quits, the daemon keeps that code. An `ask` sitting has no exchanges: its
+// lines are the learner's questions (echoed here) and the tutor's `text` answers.
 
 export const OPTION_LETTERS = "ABCDE";
 
@@ -113,10 +113,27 @@ export class Lesson {
       this.shell.focusInput();
       return;
     }
-    this.code = new CodeBox(this.shell.renderer, `code-${open.turn}`, task, this.client, (code) =>
-      this.send({ kind: "code", code }, code),
+    this.code = new CodeBox(
+      this.shell.renderer,
+      `code-${open.turn}`,
+      task,
+      this.client,
+      (code) => this.send({ kind: "code", code }, code),
+      open.draft,
     );
     this.shell.mountFocus(this.code, CODE_KEYS);
+  }
+
+  // The learner quits: the daemon keeps the code in the editor with its open question, unless it holds
+  // that code already. Call it before the screen closes, because the editor goes with the screen.
+  async keepDraft(): Promise<void> {
+    const open = this.state && openOf(this.state);
+    const code = this.code?.draft;
+    if (this.code === undefined || open === undefined || code === open.draft) return;
+    const params = { turn: open.turn, ...(code === undefined ? {} : { code }) };
+    const { result } = await this.client.call({ method: "saveDraft", params });
+    if (result.outcome === "refusal") throw new Error(result.refusal.reason);
+    if (result.outcome === "error") throw new Error(result.error.message);
   }
 
   // False in an `ask` sitting: it has no plan, so the lesson keys (progress, just tell me) do nothing.

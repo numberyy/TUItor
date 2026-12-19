@@ -2,11 +2,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CliRenderer } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { type DaemonRunHandle, runDaemon } from "@tuitor/daemon";
 import { PROTOCOL_VERSION } from "@tuitor/schemas";
-import { call, connectOrSpawn, disconnect } from "../src/client";
-import { startLiveSession } from "../src/live";
+import { type Conn, call, connectOrSpawn, disconnect } from "../src/client";
+import { type LiveSession, startLiveSession } from "../src/live";
 import { reapDaemonsForDataDir } from "./daemon-reap";
 
 // The CLI live session end-to-end through the REAL socket with the SCRIPTED agent (the zero-token
@@ -211,14 +212,79 @@ test("a scripted-agent live session: a message wakes the agent, its turns render
     await setup.renderOnce();
     expect(editor?.focused).toBe(true);
   } finally {
-    live.stop();
-    disconnect(conn);
     // The live session ends cleanly on stop() — the driver loop resolves and the renderer is destroyed.
+    live.stop();
     await live.done;
+    disconnect(conn);
   }
   // Above the sum of the internal poll budgets (COLD + WARM ≈ 70s) so a load-starved subprocess trips
   // a clear per-wait error, never a bare test-timeout — and the happy path exits in ~seconds.
 }, 100_000);
+
+// One Dispatch call that must succeed, as the agent or the renderer: these tests play the tutor.
+function sender(conn: Conn, session: string, clock: () => number) {
+  return async (caller: "agent" | "renderer", method: string, params: object): Promise<void> => {
+    const nowMs = clock();
+    const res = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: `soc-${nowMs}`,
+      caller,
+      method,
+      params,
+      context: { nowMs, session },
+    });
+    expect(res.result.outcome).toBe("ok");
+  };
+}
+
+test("the code in the editor is there again after a quit and after a closed window", async () => {
+  let t = 3_000_000;
+  const clock = () => (t += 1000);
+  // One sitting on the same Track: open its screen, write at the end of the first line, leave.
+  const sitting = async (
+    id: string,
+    open: (send: ReturnType<typeof sender>) => Promise<void>,
+    typed: string,
+    leave: (live: LiveSession, renderer: CliRenderer) => void,
+  ): Promise<string | undefined> => {
+    const conn = await connectOrSpawn(env);
+    await open(sender(conn, id, clock));
+    const setup = await createTestRenderer({ width: 90, height: 30 });
+    const live = await startLiveSession(conn, id, {
+      clock,
+      makeRenderer: async () => setup.renderer,
+      record: false,
+    });
+    await waitForFrame(setup, "JavaScript");
+    const before = live.lesson.codeEditor?.plainText;
+    setup.mockInput.pressKey("END");
+    await setup.mockInput.typeText(typed);
+    leave(live, setup.renderer);
+    await live.done;
+    disconnect(conn);
+    return before;
+  };
+  const track = "track:live-draft";
+  const reopen = (id: string) => (send: ReturnType<typeof sender>) =>
+    send("renderer", "openSession", { id, track });
+
+  const first = await sitting(
+    "draft-1",
+    async (send) => {
+      await send("renderer", "learnTrack", { track, topic: "Strings", session: "draft-1" });
+      const question = SCRIPT[1]?.moves[0]?.call.params.question;
+      await send("agent", "tutorTurn", { turn: 1, plan: PLAN, question });
+    },
+    " // one",
+    (live) => live.stop(),
+  );
+  expect(first).toBe("function twice(s) {\n  // your code\n}");
+  // What a signal does (the terminal window closed): the renderer goes first.
+  const second = await sitting("draft-2", reopen("draft-2"), " two", (_, r) => r.destroy());
+  expect(second).toBe("function twice(s) { // one\n  // your code\n}");
+  const third = await sitting("draft-3", reopen("draft-3"), "", (live) => live.stop());
+  expect(third).toBe("function twice(s) { // one two\n  // your code\n}");
+}, 60_000);
 
 // The Socratic lesson paints from the record (spec 12 §6.6): the turns are written through the REAL
 // socket (the test stands in for the agent: no model), the daemon restarts on the same data dir, and a
@@ -229,17 +295,7 @@ test("a lesson paints from the record after a daemon restart, and an answer roun
   const conn = await connectOrSpawn(env);
   let t = 2_000_000;
   const clock = () => (t += 1000);
-  const send = async (caller: "agent" | "renderer", method: string, params: object) => {
-    const res = await call(conn, {
-      protocolVersion: PROTOCOL_VERSION,
-      callId: `soc-${t}`,
-      caller,
-      method,
-      params,
-      context: { nowMs: clock(), session: S2 },
-    });
-    expect(res.result.outcome).toBe("ok");
-  };
+  const send = sender(conn, S2, clock);
   await send("renderer", "learnTrack", {
     track: "track:live-soc",
     topic: "Binary search",

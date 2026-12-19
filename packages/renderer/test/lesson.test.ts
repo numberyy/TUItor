@@ -383,3 +383,43 @@ test("a message during a code question takes the unfinished code with it, and th
     ].join("\n"),
   );
 });
+
+test("a quit keeps the code that the daemon does not have yet; the editor opens with kept code", async () => {
+  const saved = { method: "saveDraft", reply: { ok: { turn: 1 } } };
+  const client = new ScriptedClient([saved, saved]);
+  const { driver, frame, input } = await lesson(client);
+  driver.apply({ type: "track", state: state([CODE_Q], { phase: "teach" }), changes: [] });
+  await frame();
+  await driver.lesson.keepDraft();
+  expect(client.count("saveDraft")).toBe(0);
+  input.pressKey("END");
+  await input.typeText(" let t = 0;");
+  const draft = "function sum(xs) { let t = 0;\n  // your code\n}";
+  await driver.lesson.keepDraft();
+  expect(client.last("saveDraft")?.params).toEqual({ turn: 1, code: draft });
+
+  const next = await lesson(client);
+  const kept: Exchange = { ...CODE_Q, draft };
+  next.driver.apply({ type: "track", state: state([kept], { phase: "teach" }), changes: [] });
+  expect(next.driver.lesson.codeEditor?.plainText).toBe(draft);
+  await next.driver.lesson.keepDraft();
+  expect(client.count("saveDraft")).toBe(1);
+  // Back at the starter there is nothing to keep, so the daemon drops what it had.
+  next.driver.lesson.codeEditor?.setText(STARTER);
+  await next.driver.lesson.keepDraft();
+  expect(client.last("saveDraft")?.params).toEqual({ turn: 1 });
+});
+
+test("a quit says why the code was not kept", async () => {
+  const refusal = {
+    refused: "saveDraft",
+    reason: "question 1 is not the open question",
+    permitted: [],
+  };
+  const client = new ScriptedClient([{ method: "saveDraft", reply: { refusal } }]);
+  const { driver, frame, input } = await lesson(client);
+  driver.apply({ type: "track", state: state([CODE_Q], { phase: "teach" }), changes: [] });
+  await frame();
+  await input.typeText("x");
+  await expect(driver.lesson.keepDraft()).rejects.toThrow("question 1 is not the open question");
+});

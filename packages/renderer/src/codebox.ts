@@ -47,6 +47,8 @@ export class CodeBox extends BoxRenderable {
     private readonly task: CodeTask,
     private readonly client: DispatchClient,
     private readonly submit: (code: string) => Promise<void>,
+    // The learner's code from an earlier sitting; the editor opens with it in place of the starter.
+    kept?: string,
   ) {
     super(ctx, {
       id,
@@ -68,7 +70,7 @@ export class CodeBox extends BoxRenderable {
       minHeight: MIN_ROWS,
       maxHeight: MAX_ROWS,
       flexShrink: 1,
-      initialValue: task.starter,
+      initialValue: kept ?? task.starter,
       // opentui moves Home and End to the start and end of the whole text; in code they mean the line.
       // The visual-line actions stay put at the line edges; line-home and line-end move to the next line.
       keyBindings: [

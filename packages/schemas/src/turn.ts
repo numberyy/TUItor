@@ -116,7 +116,7 @@ export type TestRun = z.infer<typeof TestRun>;
 
 // The learner's code, sent from the code editor (never from the composer, so a typed message is never
 // run as code).
-const Code = z.string().min(1).max(4000);
+const Code = z.string().min(1).max(4000, "longer than 4000 characters");
 const CodeAnswer = z.object({ kind: z.literal("code"), code: Code });
 
 // Typed text, and "just tell me". Either one closes the open question, so on a code question the code
@@ -132,6 +132,11 @@ const TellMe = z.object({ kind: z.literal("tellMe"), draft: Code.optional() });
 // the open question, or code for a code question.
 export const AnswerParams = z.discriminatedUnion("kind", [TextAnswer, TellMe, CodeAnswer]);
 export type AnswerParams = z.infer<typeof AnswerParams>;
+
+// The code in the editor of the open code question when the learner quits: the daemon keeps it with the
+// question of that turn, and the editor opens with it next time. No `code` means there is none to keep.
+export const SaveDraftParams = z.object({ turn: z.number().int().min(1), code: Code.optional() });
+export type SaveDraftParams = z.infer<typeof SaveDraftParams>;
 
 // The phase the next question is asked in: no plan yet, the placement test, the teach loop, the final
 // mixed test (every Concept at the target level), and done (the final test passed).
@@ -161,13 +166,15 @@ export const Reply = z.discriminatedUnion("kind", [
 export type Reply = z.infer<typeof Reply>;
 
 // One question and what the learner did with it. `retestOf` names the card (its turn) when the app
-// asked the question again from a card: a re-test in the lesson, or a review.
+// asked the question again from a card: a re-test in the lesson, or a review. `draft` is the code kept
+// from an earlier sitting while the question has no reply.
 export const Exchange = z.object({
   turn: z.number().int().min(1),
   phase: RowPhase,
   retestOf: z.number().int().min(1).optional(),
   explain: z.string().optional(),
   question: Question,
+  draft: Code.optional(),
   reply: Reply.optional(),
   verdict: Verdict.optional(),
   misconception: z.string().optional(),

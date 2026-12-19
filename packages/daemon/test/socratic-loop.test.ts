@@ -215,6 +215,41 @@ describe("the Socratic loop through Dispatch", () => {
     expect(state().turns).toBe(0);
   });
 
+  test("a draft stays with the open code question until its reply; it is no answer and wakes nobody", () => {
+    const { call, state, digests, ops } = setup();
+    const code = {
+      ...free("halving", 2),
+      kind: "code" as const,
+      code: { language: "js" as const, starter: "let x;", tests: ["x === 1"] },
+      modelAnswer: "let x = 1;",
+    };
+    okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: code }));
+    const pushed = ops.length;
+    const save = (params: object, caller: "agent" | "renderer" = "renderer") =>
+      call("saveDraft", params, caller);
+    okValue(save({ turn: 1, code: "let x = 2;" }));
+    expect(state()).toMatchObject({ owed: false, turns: 1, exchanges: [{ draft: "let x = 2;" }] });
+    expect(state().exchanges[0]?.reply).toBeUndefined();
+    expect([digests.length, ops.length]).toEqual([0, pushed]);
+
+    expect(refusal(save({ turn: 2, code: "x" }))).toBe("question 2 is not the open question");
+    expect(refusal(save({ turn: 1, code: "x" }, "agent"))).toContain("may not call saveDraft");
+    expect(refusal(save({ turn: 1, code: "x".repeat(4001) }))).toBe(
+      "malformed params: code: longer than 4000 characters",
+    );
+    expect(state().exchanges[0]?.draft).toBe("let x = 2;");
+    okValue(save({ turn: 1 }));
+    expect(state().exchanges[0]?.draft).toBeUndefined();
+
+    okValue(save({ turn: 1, code: "let x = 3;" }));
+    okValue(call("answer", { kind: "code", code: "let x = 1;" }, "renderer"));
+    expect(state().exchanges[0]).toMatchObject({ verdict: "correct" });
+    expect(state().exchanges[0]?.draft).toBeUndefined();
+    expect(refusal(save({ turn: 1, code: "x" }))).toBe("question 1 is not the open question");
+    okValue(call("tutorTurn", { turn: 2, question: free("invariant") }));
+    expect(refusal(save({ turn: 2, code: "x" }))).toBe("question 2 is not a code question");
+  });
+
   test("an ask sitting never records replies: every message just wakes the tutor", () => {
     const d = new Dispatch(openDb(":memory:"));
     const call = (method: string, params: unknown, caller: "agent" | "renderer" = "renderer") =>

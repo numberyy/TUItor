@@ -17,6 +17,7 @@ import {
   type ReviewCardParams,
   type ReviewCardResult,
   RowPhase as RowPhaseSchema,
+  type SaveDraftParams,
   type SessionPosture,
   type SkillMap,
   type TrackState,
@@ -195,6 +196,7 @@ export class Registrar {
           phase: string;
           question: string;
           explain: string | null;
+          draft: string | null;
           reply: string | null;
           verdict: string | null;
           misconception: string | null;
@@ -203,7 +205,7 @@ export class Registrar {
         },
         [string]
       >(
-        `SELECT n, phase, question, explain, reply, verdict, misconception, retest_of, due_ms
+        `SELECT n, phase, question, explain, draft, reply, verdict, misconception, retest_of, due_ms
          FROM turns WHERE track_id = ? ORDER BY n`,
       )
       .all(track)
@@ -213,6 +215,7 @@ export class Registrar {
           phase: RowPhaseSchema.parse(r.phase),
           question: QuestionSchema.parse(JSON.parse(r.question)),
           ...(r.explain ? { explain: r.explain } : {}),
+          ...(r.draft ? { draft: r.draft } : {}),
           ...(r.reply ? { reply: ReplySchema.parse(JSON.parse(r.reply)) } : {}),
           ...(r.verdict ? { verdict: VerdictSchema.parse(r.verdict) } : {}),
           ...(r.misconception ? { misconception: r.misconception } : {}),
@@ -445,7 +448,7 @@ export class Registrar {
     this.db.transaction(() => {
       this.db
         .query(
-          "UPDATE turns SET reply = ?, replied_ms = ?, verdict = ? WHERE track_id = ? AND n = ?",
+          "UPDATE turns SET reply = ?, replied_ms = ?, verdict = ?, draft = NULL WHERE track_id = ? AND n = ?",
         )
         .run(JSON.stringify(reply), now, verdict ?? null, track, last.n);
       if (verdict === undefined) return;
@@ -460,6 +463,22 @@ export class Registrar {
       changes,
       ...(retest ? { retest } : {}),
     });
+  }
+
+  // Keep the learner's code for the open code question, or with no code drop what was kept. The turn
+  // number keeps code from landing on a question that opened after it.
+  saveDraft(session: string, { turn, code }: SaveDraftParams): Result<{ turn: number }> {
+    const track = this.trackOfSession(session);
+    if (track === null) return refuse("saveDraft", `session ${session} has no Track`);
+    const last = lessonRows(this.turnRows(track)).at(-1);
+    if (last?.n !== turn || last.reply !== undefined)
+      return refuse("saveDraft", `question ${turn} is not the open question`);
+    if (last.question.code === undefined)
+      return refuse("saveDraft", `question ${turn} is not a code question`);
+    this.db
+      .query("UPDATE turns SET draft = ? WHERE track_id = ? AND n = ?")
+      .run(code ?? null, track, turn);
+    return ok({ turn });
   }
 
   // The lesson question waiting for the learner's reply, if one is.
@@ -589,6 +608,7 @@ function exchangeOf(r: TurnRow): Exchange {
     ...(r.retestOf !== undefined ? { retestOf: r.retestOf } : {}),
     question: r.question,
     ...(r.explain ? { explain: r.explain } : {}),
+    ...(r.draft ? { draft: r.draft } : {}),
     ...(r.reply ? { reply: r.reply } : {}),
     ...(r.verdict ? { verdict: r.verdict } : {}),
     ...(r.misconception ? { misconception: r.misconception } : {}),

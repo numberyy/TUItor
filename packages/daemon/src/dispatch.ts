@@ -15,6 +15,7 @@ import {
   ReviewCardParams,
   RunRequest,
   type RunResult,
+  SaveDraftParams,
   SessionPosture,
   type SessionUsage,
   type TrackState,
@@ -204,6 +205,16 @@ const ROUTES = {
       const state = reg.trackState(session);
       if (!state.ok) return state;
       return ok({ ...recorded.value, state: state.value });
+    },
+  }),
+  // saveDraft: the screen closes while a code question is open; its code stays with the question. It is
+  // not a reply: the question stays open and the tutor is not woken.
+  saveDraft: route({
+    params: SaveDraftParams,
+    callers: ["renderer"],
+    handle: ({ reg }, p, session) => {
+      if (!session) return refuseResult("saveDraft", "a draft must name its session");
+      return reg.saveDraft(session, p);
     },
   }),
   // dueCards: the cards due now across every Track (`tuitor review`).
@@ -450,7 +461,7 @@ export class Dispatch {
     }
     const p = r.params.safeParse(req.params);
     if (!p.success) {
-      return refusalResponse(req, req.method, `malformed params: ${p.error.message}`);
+      return refusalResponse(req, req.method, malformed(p.error));
     }
 
     const session = sessionOf(req);
@@ -617,7 +628,7 @@ export class Dispatch {
     }
     const tp = AgentTextParams.safeParse(req.params);
     if (!tp.success) {
-      return refusalResponse(req, "agentText", `malformed params: ${tp.error.message}`);
+      return refusalResponse(req, "agentText", malformed(tp.error));
     }
     const session = sessionOf(req);
     if (session === null)
@@ -698,6 +709,10 @@ function okResponse(req: DispatchRequest, value: unknown): DispatchResponse {
     elapsedMs: 0,
     result: { outcome: "ok", value: value ?? null },
   };
+}
+
+function malformed({ issues }: z.ZodError): string {
+  return `malformed params: ${issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`;
 }
 
 function refusalResponse(
