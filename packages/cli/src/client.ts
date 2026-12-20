@@ -59,7 +59,8 @@ type ClientState = {
   lost?: Error;
 };
 
-const CONNECTION_LOST = "daemon connection lost";
+// The daemon died, or `tuitor stop` ran in another terminal.
+const CONNECTION_LOST = "the daemon stopped";
 
 // Connect to the daemon at `paths`, spawning and awaiting one if absent or stale. Completes
 // the handshake before returning, so a returned Conn is ready for Dispatch envelopes.

@@ -147,11 +147,15 @@ export async function startLiveSession(
   // `done` settles when the driver loop has ended (stop, or a lost connection rejecting the source) and
   // the terminal is restored: the command may then print or exit. The daemon has the learner's code by
   // then, or the terminal says why not.
-  const done = driver.done.finally(async () => {
-    stop();
-    await closed;
-    const why = await lost;
-    if (why !== undefined) process.stderr.write(`tuitor: your code was not kept: ${why}\n`);
-  });
+  const done = driver.done
+    .catch((e: Error) => {
+      throw new Error(`${e.message}. Run the same command again: the recorded answers are safe`);
+    })
+    .finally(async () => {
+      stop();
+      await closed;
+      const why = await lost;
+      if (why !== undefined) process.stderr.write(`tuitor: your code was not kept: ${why}\n`);
+    });
   return { shell, client, lesson: driver.lesson, done, stop };
 }

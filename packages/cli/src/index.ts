@@ -224,8 +224,6 @@ export async function runHome(
     }
     const track = await onScreen((renderer) => runDashboard(renderer, tracks));
     if (track !== undefined) await resumeTrackLive(conn, env, track);
-  } catch (e) {
-    process.stderr.write(`couldn't open home: ${(e as Error).message}\n`);
   } finally {
     disconnect(conn);
   }
@@ -307,8 +305,6 @@ export async function runModel(
     }
     const resume = await onScreen((renderer) => runConceptMap(renderer, map));
     if (resume) await resumeTrackLive(conn, env, track);
-  } catch (e) {
-    process.stderr.write(`couldn't open model: ${(e as Error).message}\n`);
   } finally {
     disconnect(conn);
   }
@@ -328,8 +324,6 @@ export async function runResume(
       return;
     }
     await resumeTrackLive(conn, env, track);
-  } catch (e) {
-    process.stderr.write(`couldn't resume: ${(e as Error).message}\n`);
   } finally {
     disconnect(conn);
   }
@@ -376,8 +370,6 @@ export async function runReview(
     process.stdout.write(
       `Review done: ${tally.reviewed} of ${review.queued} card(s), ${tally.right} right — zero tokens.\n`,
     );
-  } catch (e) {
-    process.stderr.write(`couldn't review: ${(e as Error).message}\n`);
   } finally {
     disconnect(conn);
   }

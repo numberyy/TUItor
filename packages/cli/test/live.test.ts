@@ -286,6 +286,33 @@ test("the code in the editor is there again after a quit and after a closed wind
   expect(third).toBe("function twice(s) { // one two\n  // your code\n}");
 }, 60_000);
 
+test("the daemon stops during a lesson: the screen closes and the command says what to do", async () => {
+  const conn = await connectOrSpawn(env);
+  let t = 5_000_000;
+  const clock = () => (t += 1000);
+  await sender(conn, "lost-1", clock)("renderer", "learnTrack", {
+    track: "track:live-lost",
+    topic: "Strings",
+    session: "lost-1",
+  });
+  const setup = await createTestRenderer({ width: 90, height: 30 });
+  const live = await startLiveSession(conn, "lost-1", {
+    clock,
+    makeRenderer: async () => setup.renderer,
+    record: false,
+  });
+  const why = live.done.then(
+    () => "it ended with no reason",
+    (e: Error) => e.message,
+  );
+  await daemon.stop();
+  expect(await why).toBe(
+    "the daemon stopped. Run the same command again: the recorded answers are safe",
+  );
+  expect(setup.renderer.isDestroyed).toBe(true);
+  disconnect(conn);
+}, 60_000);
+
 // The Socratic lesson paints from the record (spec 12 §6.6): the turns are written through the REAL
 // socket (the test stands in for the agent: no model), the daemon restarts on the same data dir, and a
 // fresh attach must show the skill map, the history and the open question. An answer typed in the

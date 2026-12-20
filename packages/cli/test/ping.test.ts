@@ -120,7 +120,7 @@ describe("client handshake refusal", () => {
         params: {},
         context: { nowMs: 0 },
       }),
-    ).rejects.toThrow(/connection lost/);
+    ).rejects.toThrow(/the daemon stopped/);
     disconnect(conn);
   });
 });
