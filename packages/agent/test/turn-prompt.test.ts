@@ -112,3 +112,62 @@ test("a code exchange shows the starter, the tests, and which tests the learner'
   expect(block).toContain("(1 of 2 tests pass; fails: sum([]) === 0)  -> partial");
   expect(block).toContain('code "function sum(" (did not run: SyntaxError)  -> wrong');
 });
+
+test("a picture comes back as its caption and its data; the last drawing as its SVG", () => {
+  const drawn = (turn: number, caption: string) => ({
+    turn,
+    phase: "teach" as const,
+    question: {
+      ...question("halving"),
+      picture: { kind: "drawing" as const, caption, svg: `<circle r="${turn}"/>` },
+    },
+  });
+  const block = stateBlock({
+    ...FINAL,
+    exchanges: [
+      {
+        turn: 1,
+        phase: "teach",
+        question: {
+          ...question("halving"),
+          picture: {
+            kind: "graph",
+            caption: "A search tree.",
+            directed: false,
+            nodes: ["8", "3", "10"],
+            edges: [
+              { from: 0, to: 1, label: "left" },
+              { from: 0, to: 2 },
+            ],
+          },
+        },
+      },
+      {
+        turn: 2,
+        phase: "teach",
+        question: {
+          ...question("halving"),
+          picture: {
+            kind: "plot",
+            caption: "A line.",
+            lines: [
+              {
+                points: [
+                  [0, 0],
+                  [4, 8],
+                ],
+              },
+            ],
+            marks: [{ label: "P", at: [1, 2] }],
+          },
+        },
+      },
+      drawn(3, "A lens."),
+      drawn(4, "A prism."),
+    ],
+  });
+  expect(block).toContain("   picture (graph): A search tree. 8 – 3 (left), 8 – 10\n");
+  expect(block).toContain("   picture (plot): A line. line 1: (0, 0) (4, 8); P at (1, 2)\n");
+  expect(block).toContain("   picture (drawing): A lens.\n");
+  expect(block).toContain('   picture (drawing): A prism. <circle r="4"/>\n');
+});

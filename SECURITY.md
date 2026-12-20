@@ -31,6 +31,9 @@ model — so it runs **only inside the sandbox** below, never as part of TUItor 
   QuickJS compiled to WASM, on a Worker thread. The guest has no ambient host access
   — no `require`, `process`, `fetch` or file system — and the daemon never hands it
   a host object. The escape-attempt tests check this.
+- **A picture is drawn in WASM too.** The tutor can send its own SVG for a question. The library that
+  draws it (resvg) is compiled to WASM with no file or network access, and the app takes only plain
+  shapes and text: no images, links, styles or scripts.
 
 ## NOT a security boundary (do not rely on these as one)
 

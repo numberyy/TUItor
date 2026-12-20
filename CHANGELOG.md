@@ -44,6 +44,10 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
   terminal tells you to run the command again. A command that fails now ends with exit code 1.
 - **Code has colors.** The code editor, the tests of a code question and the code that you sent show
   keywords, values, functions, types and comments in different colors.
+- **A question can have a picture.** The tutor sends the data of a curve, a tree, a list, a network or a
+  state machine and the app draws it, or the tutor draws the figure itself. A re-test and
+  `tuitor review` show the picture again. kitty and Ghostty show a real picture; another terminal, and
+  tmux, shows it in coarse blocks with its data in words.
 - **Level 4 asks more code questions.** On a JavaScript or TypeScript topic, the tutor more often gives
   a program with a bug to find and fix, and the app's tests grade it.
 - **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 2.

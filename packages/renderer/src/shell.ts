@@ -2,7 +2,6 @@ import {
   BoxRenderable,
   CliRenderEvents,
   type CliRenderer,
-  type CodeRenderable,
   fg,
   InputRenderable,
   InputRenderableEvents,
@@ -12,7 +11,9 @@ import {
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
+import type { Picture } from "@tuitor/schemas";
 import { codeView } from "./code";
+import { pictureView } from "./picture";
 import { BAR, type KeyHint, keyHints, muted, prose, theme } from "./theme";
 
 // The app shell: the screen frame of a lesson, an `ask` sitting and a review.
@@ -60,8 +61,9 @@ const COMPOSER_KEYS: KeyHint[] = [
 // maxHeight. Without that minimum the box is as tall as its content.
 export const FIT_CONTENT = { minHeight: 0 };
 
-// What a transcript line or paragraph holds: styled text, or program code, which gets its colors here.
-export type Content = StyledText | { code: string };
+// What a transcript line or paragraph holds: styled text, program code, which gets its colors here, or
+// the picture of a question.
+export type Content = StyledText | { code: string } | { picture: Picture };
 
 export type ShellOptions = {
   // The learner's composer. When provided, the Shell adds a single-line input below the stage; on Enter
@@ -448,10 +450,12 @@ export class Shell {
     this.renderer.requestRender();
   }
 
-  private contentView(content: Content): TextRenderable | CodeRenderable {
-    return content instanceof StyledText
-      ? new TextRenderable(this.renderer, { wrapMode: "word", content })
-      : codeView(this.renderer, content.code);
+  private contentView(content: Content): Renderable {
+    if (content instanceof StyledText)
+      return new TextRenderable(this.renderer, { wrapMode: "word", content });
+    return "code" in content
+      ? codeView(this.renderer, content.code)
+      : pictureView(this.renderer, content.picture);
   }
 
   // Append a tutor block to the transcript: paragraphs beside a bar. The bar of an `open` block is
@@ -481,7 +485,8 @@ export class Shell {
         block.borderColor = theme.border;
         views.forEach((view, i) => {
           const part = parts[i];
-          if (part instanceof StyledText) view.content = plain(part);
+          if (part instanceof StyledText && view instanceof TextRenderable)
+            view.content = plain(part);
         });
       },
     };

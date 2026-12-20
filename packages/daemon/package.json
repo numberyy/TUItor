@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
+    "@tuitor/picture": "workspace:*",
     "@tuitor/schemas": "workspace:*",
     "quickjs-emscripten-core": "0.32.0",
     "ts-fsrs": "5.4.1",

@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { CliRenderEvents } from "@opentui/core";
+import { setRendererCapabilities } from "@opentui/core/testing";
 import type { Exchange, TrackState } from "@tuitor/schemas";
 import { LiveDriver } from "../src/livedriver";
 import { Shell, type ShellTicker } from "../src/shell";
@@ -145,6 +147,44 @@ test("a teaching question says its Concept and what its Level asks; a re-test sa
     changes: [],
   });
   expect(await frame()).toContain("A question from earlier (re-test) · target stays in range");
+});
+
+const TREE: Exchange = {
+  ...Q1,
+  question: {
+    ...Q1.question,
+    text: "Where does 5 go?",
+    picture: {
+      kind: "graph",
+      caption: "A search tree.",
+      directed: false,
+      nodes: ["8", "3", "10"],
+      edges: [
+        { from: 0, to: 1 },
+        { from: 0, to: 2 },
+      ],
+    },
+  },
+};
+
+test("a question shows its picture over its text; without real pictures the caption says the data", async () => {
+  const { driver, frame, shell } = await lesson();
+  driver.apply({ type: "track", state: state([TREE]), changes: [] });
+  let f = await frame();
+  for (let i = 0; i < 200 && !/[▀-▟]{3}/.test(f); i++) {
+    await Bun.sleep(5);
+    f = await frame();
+  }
+  const row = (text: string | RegExp) => f.split("\n").findIndex((l) => l.search(text) >= 0);
+  expect(row(/[▀-▟]{3}/)).toBeGreaterThan(row("Placement test · rule out half"));
+  expect(row("A search tree. 8 – 3, 8 – 10")).toBeGreaterThan(row(/[▀-▟]{3}/));
+  expect(row("Where does 5 go?")).toBe(row("A search tree.") + 2);
+  // The terminal says that it shows real pictures.
+  setRendererCapabilities(shell.renderer, { kitty_graphics: true });
+  shell.renderer.emit(CliRenderEvents.CAPABILITIES);
+  f = await frame();
+  expect(f).toContain("A search tree.");
+  expect(f).not.toContain("8 – 3");
 });
 
 test("pushes print each line once, in order: reply, verdict, level change, next question", async () => {

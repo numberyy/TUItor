@@ -1,4 +1,10 @@
-import { type Exchange, type TrackState, TutorTurn } from "@tuitor/schemas";
+import {
+  type Exchange,
+  type Picture,
+  pictureData,
+  type TrackState,
+  TutorTurn,
+} from "@tuitor/schemas";
 import { z } from "zod";
 
 // What the model sees on each turn of the Socratic loop (spec 12 §6.1): a short stable system prompt
@@ -43,6 +49,7 @@ Teaching rules
 - Vary the form: recall, predict, explain, flaw, apply, connect, edge.
 - Use mcq for quick checks (3-5 options, exactly one right, set answerIndex). Use free when the learner must explain or apply.
 - Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions.
+- Use picture when the learner must look at a shape or a structure to answer (a curve, a tree, the links between parts, a figure), or asks for a picture. Most questions need none. The picture must not show the answer. Use plot for curves and measurements (send points; the app draws the axes) and graph for trees, lists, networks and state machines (send nodes and edges; the app places them). Use drawing, your own SVG, only for what those two cannot show; keep it to a few shapes, because the learner waits while you write it.
 - A side question from the learner: answer it in explain only if explain is allowed for that concept; else ask a question that leads the learner to the answer.
 - "harder" or "easier" from the learner: change targetLevel by one.
 - "just tell me" from the learner: the app then allows explain for that concept. Explain briefly, then ask a new question on it from a different angle.
@@ -78,7 +85,13 @@ function replyText(e: Exchange): string {
   return `code ${codeText(e.reply.code)} (${result})`;
 }
 
-function questionLines(e: Exchange): string[] {
+// A drawing is long, so the tutor gets it back only with the last exchange, to grade the answer to it.
+function pictureText(p: Picture, last: boolean): string {
+  const data = pictureData(p) ?? (p.kind === "drawing" && last ? p.svg : undefined);
+  return `   picture (${p.kind}): ${p.caption}${data === undefined ? "" : ` ${data}`}`;
+}
+
+function questionLines(e: Exchange, last: boolean): string[] {
   const q = e.question;
   const tag = e.retestOf !== undefined && e.phase !== "review" ? `${e.phase}, re-test` : e.phase;
   const lines = [
@@ -92,6 +105,7 @@ function questionLines(e: Exchange): string[] {
       );
     });
   }
+  if (q.picture) lines.push(pictureText(q.picture, last));
   if (q.code) {
     lines.push(`   ${q.code.language} starter: ${codeText(q.code.starter)}`);
     lines.push(`   tests: ${q.code.tests.join(" | ")}`);
@@ -120,7 +134,7 @@ export function stateBlock(state: TrackState): string {
   const recent = state.exchanges.slice(-EXCHANGE_WINDOW);
   if (recent.length > 0) {
     lines.push("", "Recent exchanges (oldest first):");
-    for (const e of recent) lines.push(...questionLines(e));
+    for (const e of recent) lines.push(...questionLines(e, e === recent.at(-1)));
   }
   if (state.endsIfCorrect) {
     lines.push(

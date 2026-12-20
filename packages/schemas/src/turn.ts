@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Picture } from "./picture";
 
 // The Socratic turn loop's wire shapes (spec 12 §6). One model call per learner action: the agent
 // reads TrackState, the model answers with exactly one TutorTurn, the daemon checks it against the
@@ -57,6 +58,7 @@ export const Question = z.object({
     "free: the learner types an answer; mcq: the learner picks an option; code: the learner writes code that the app tests",
   ),
   text: z.string().min(1).describe("the one question, plain text, no LaTeX"),
+  picture: Picture.optional().describe("what the learner must look at to answer"),
   options: z.array(z.string().min(1)).optional().describe("mcq only: 3 to 5 options"),
   answerIndex: z
     .number()

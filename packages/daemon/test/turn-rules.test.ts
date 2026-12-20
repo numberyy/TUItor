@@ -416,6 +416,21 @@ describe("gradeReply — the daemon's verdict on a reply to the open question", 
 describe("refuseTurn — the rules a model turn must pass", () => {
   const start = { turn: 1, plan: PLAN, question: q("halving") };
 
+  test("a picture must be one that the app can draw", () => {
+    const withEdge = (to: number) => {
+      const picture = {
+        kind: "graph" as const,
+        caption: "a tree",
+        directed: false,
+        nodes: ["8", "3"],
+        edges: [{ from: 0, to }],
+      };
+      return refuseTurn([], [], T, { ...start, question: q("halving", 1, { picture }) });
+    };
+    expect(withEdge(1)).toBeUndefined();
+    expect(withEdge(2)).toContain("names a node that is not there");
+  });
+
   test("the first turn must carry the plan, and only the first", () => {
     expect(refuseTurn([], [], T, start)).toBeUndefined();
     expect(refuseTurn([], [], T, { turn: 1, question: q("halving") })).toContain(

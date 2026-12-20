@@ -1,3 +1,4 @@
+import { refusePicture } from "@tuitor/picture";
 import type {
   CodeTask,
   ConceptLevel,
@@ -432,7 +433,8 @@ export function gradeReply(
 
 // Check one model turn against the rules. Returns the refusal reason, or undefined when the turn
 // may be recorded. `plan` is the Track's plan before this turn (empty in the start phase). A code
-// question needs `runTests`: its model answer must pass every test, and its starter must fail one.
+// question needs `runTests`: its model answer must pass every test, and its starter must fail one. A
+// picture must be one that the app can draw.
 export function refuseTurn(
   plan: PlanEntry[],
   rows: TurnRow[],
@@ -501,6 +503,8 @@ export function refuseTurn(
     if (runTests(task.starter, task).passed.every(Boolean))
       return "the starter already passes every test: give a stub to complete or a version with a bug";
   }
+  const picture = q.picture && refusePicture(q.picture);
+  if (picture !== undefined) return picture;
   if (phase === "final") {
     const left = finalLeft(fullPlan, graded);
     if (left.length > 0 && !left.includes(q.concept))

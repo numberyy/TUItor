@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@opentui/core": "0.9.19",
+    "@tuitor/picture": "workspace:*",
     "@tuitor/schemas": "workspace:*"
   }
 }

@@ -291,8 +291,8 @@ function conceptLabel(e: Exchange, state: TrackState): string {
   return state.concepts.find((c) => c.id === concept)?.label ?? concept;
 }
 
-// An open question as a transcript block: its label, the explanation that leads to it, its text, then
-// its options lettered A–E, or the tests a code answer must pass.
+// An open question as a transcript block: its label, the explanation that leads to it, its picture, its
+// text, then its options lettered A–E, or the tests a code answer must pass.
 export function printQuestion(
   shell: Shell,
   q: Question,
@@ -301,6 +301,7 @@ export function printQuestion(
 ): { settle: () => void } {
   const parts: Content[] = [muted(label)];
   if (explain) parts.push(prose(explain), muted(""));
+  if (q.picture) parts.push({ picture: q.picture }, muted(""));
   parts.push(prose(q.text, true));
   if (q.options) parts.push(muted(""));
   (q.options ?? []).forEach((option, i) => {
