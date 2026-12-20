@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { readPid, resolvePaths } from "@tuitor/daemon";
+import { readPid, resolvePaths } from "@tuitor/daemon/paths";
 
 // `tuitor stop`: stop the tuitord bound to the active data dir (TUITOR_DATA_DIR, else the default
 // ~/.local/share/tuitor). The daemon persists for reuse, so a session pointed at a throwaway dir

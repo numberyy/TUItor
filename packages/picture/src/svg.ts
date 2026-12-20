@@ -13,6 +13,7 @@ export type Colors = {
   warn: string;
 };
 
+// The size is the canvas, on which the text is 16 high.
 export type Svg = { svg: string; width: number; height: number };
 
 export const FONT_FAMILY = "DejaVu Sans";

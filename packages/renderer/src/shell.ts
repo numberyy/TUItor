@@ -110,6 +110,23 @@ const NO_PROGRESS_SECONDS =
 const NO_PROGRESS_MESSAGE =
   "No response from the tutor yet — usually a connection or sign-in problem. Press Ctrl-C, then run `tuitor doctor`.";
 
+// The longest answer, in characters: the next model calls hold it too.
+const MAX_ANSWER = 10_000;
+const CUT = " Full: 10,000 characters, the rest is cut ";
+
+// opentui cuts a text that is too long and says nothing, and it deletes the line breaks of a paste, which
+// would join the words around them.
+class AnswerInput extends InputRenderable {
+  onCut?: () => void;
+
+  insertText(text: string): void {
+    const line = text.replace(/[\r\n]+/g, " ");
+    const room = this.maxLength - this.plainText.length + this.getSelectedText().length;
+    super.insertText(line);
+    if (line.length > room) this.onCut?.();
+  }
+}
+
 export class Shell {
   readonly transcript: ScrollBoxRenderable;
   // The learner-message input, present only when `options.input` was given (the live Shell). Public
@@ -230,6 +247,9 @@ export class Shell {
       verticalScrollbarOptions: SCROLLBAR,
       contentOptions: FIT_CONTENT,
     });
+    // A click gives the focus to the first focusable box under it, and a ScrollBox is one (its constructor
+    // option does not change that). The letters typed after the click would then be commands.
+    for (const region of [this.sidebar, this.transcript, this.stage]) region.focusable = false;
     main.add(this.header);
     main.add(this.transcript);
     main.add(this.stage);
@@ -280,10 +300,12 @@ export class Shell {
       border: true,
       borderStyle: "rounded",
       borderColor: theme.border,
+      titleColor: theme.warn,
       paddingX: 1,
     });
-    const input = new InputRenderable(this.renderer, {
+    const input = new AnswerInput(this.renderer, {
       id: "learner-input",
+      maxLength: MAX_ANSWER,
       width: 0,
       flexGrow: 1,
       placeholder: "type your answer…",
@@ -294,6 +316,12 @@ export class Shell {
       focusedBackgroundColor: "transparent",
       cursorColor: theme.accent,
     });
+    input.on(InputRenderableEvents.INPUT, () => {
+      composer.title = undefined;
+    });
+    input.onCut = () => {
+      composer.title = CUT;
+    };
     input.on(InputRenderableEvents.ENTER, (value: string) => {
       const text = value.trim();
       if (text.length === 0) {

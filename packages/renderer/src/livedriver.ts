@@ -1,5 +1,5 @@
 import type { Renderable } from "@opentui/core";
-import { type LiveOp, SessionUsage } from "@tuitor/schemas";
+import type { LiveOp, SessionUsage } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { Lesson } from "./lesson";
 import type { Shell } from "./shell";
@@ -34,8 +34,8 @@ export type LiveDriverHandle = {
   // The Socratic lesson the driver paints (the host pulls the first state into it and wires the
   // composer to it).
   lesson: Lesson;
-  // Re-read the session's usage and redraw the pinned status bar (keys and tokens).
-  refreshStatusBar(): Promise<void>;
+  // Show the keys in the status bar when the screen opens. Its tokens come with each model call.
+  showKeys(): void;
 };
 
 export class LiveDriver {
@@ -43,7 +43,7 @@ export class LiveDriver {
 
   constructor(
     private readonly shell: Shell,
-    private readonly client: DispatchClient,
+    client: DispatchClient,
   ) {
     this.lesson = new Lesson(shell, client);
   }
@@ -60,9 +60,7 @@ export class LiveDriver {
         this.shell.showNotice(op.text, op.level);
         break;
       case "usage":
-        this.refreshStatusBar().catch((e) =>
-          this.shell.showNotice(`The status bar could not be read: ${String(e)}`, "error"),
-        );
+        this.showUsage(op);
         break;
     }
   }
@@ -71,20 +69,20 @@ export class LiveDriver {
     return this.lesson.codeEditor;
   }
 
-  // Read the session's cumulative usage and redraw the status bar. A session that spent nothing yet
-  // shows no token cell, never a fabricated "0 tok".
-  async refreshStatusBar(): Promise<void> {
-    const res = (await this.client.call({ method: "sessionUsage", params: {} })).result;
-    if (res.outcome === "refusal") throw new Error(`sessionUsage refused: ${res.refusal.reason}`);
-    if (res.outcome === "error") throw new Error(`sessionUsage failed: ${res.error.message}`);
-    const usage = SessionUsage.parse(res.value);
+  showKeys(): void {
     this.shell.setKeys(this.lesson.teaching ? LESSON_KEYS : ASK_KEYS);
+  }
+
+  // A session that spent nothing yet shows no token cell, never a fabricated "0 tok".
+  private showUsage(usage: Usage): void {
     if (usage.totalTokens > 0) this.shell.setStatus(meter(usage));
   }
 }
 
+type Usage = Pick<SessionUsage, "totalTokens" | "costUsd">;
+
 // The session's tokens, and its cost only when the adapter priced it: never a fake $0.
-function meter({ totalTokens: n, costUsd }: SessionUsage): string {
+function meter({ totalTokens: n, costUsd }: Usage): string {
   const tokens = n < 1000 ? String(n) : `${(n / 1000).toFixed(1)}k`;
   return `${tokens} tokens${costUsd !== undefined ? ` · $${costUsd.toFixed(2)}` : ""}`;
 }
@@ -124,6 +122,6 @@ export function driveLive(
     },
     active: () => driver.active(),
     lesson: driver.lesson,
-    refreshStatusBar: () => driver.refreshStatusBar(),
+    showKeys: () => driver.showKeys(),
   };
 }

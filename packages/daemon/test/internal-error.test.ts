@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Dispatch, openDb } from "../src/index";
-import { freeQuestion, PLAN, req } from "./helpers";
+import { codeQuestion, freeQuestion, PLAN, req } from "./helpers";
 
 // A Refusal is the teaching rules saying no — correct, pedagogical behavior (CONTEXT). An internal
 // error (a SQLite failure, a corrupt stored record, a programming bug) is NOT a Refusal: dressing it
@@ -35,11 +35,18 @@ describe("Internal errors are NOT dressed as Refusals", () => {
     expect(JSON.parse(row?.response ?? "{}").result.outcome).toBe("error");
   });
 
-  test("a genuine pedagogical 'no' is STILL a Refusal, not an error", () => {
-    const { d } = seeded();
-    const res = d.handle(
-      req("tutorTurn", { turn: 1, question: freeQuestion("halving") }, 2000, "c2", "s"),
-    );
-    expect(res.result.outcome).toBe("refusal");
+  // A code answer and a review read the row before the transaction, for the sandbox run.
+  test.each([
+    ["trackState", {}],
+    ["answer", { kind: "text", text: "x", turn: 1 }],
+    ["answer", { kind: "code", code: "let x;", turn: 1 }],
+    ["reviewCard", { track: "t", card: 1, reply: { kind: "code", code: "let x;" } }],
+  ])("a stored question that does not fit the schema: %s %j is an error, with its journal row", (method, params) => {
+    const { db, d } = seeded();
+    const stored = JSON.stringify({ ...codeQuestion("halving"), form: "unknown" });
+    db.query("UPDATE turns SET question = ? WHERE n = 1").run(stored);
+    const res = d.handle(req(method, params, 2000, "c2", "s", "renderer"));
+    expect(res.result.outcome).toBe("error");
+    expect(d.journal.read("s").at(-1)?.response).toEqual(res);
   });
 });

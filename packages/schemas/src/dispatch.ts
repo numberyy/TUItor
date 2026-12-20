@@ -6,8 +6,8 @@ import { z } from "zod";
 // through the request context; harness logic never reads them ambiently (ADR-0010).
 // A mismatched protocol version fails parse, so the handshake refuses the connection.
 
-// 2: the live screen's push topic replaced the canvas push, and the Digest is the learner's message.
-export const PROTOCOL_VERSION = 2 as const;
+// 3: an answer names the question it is for, and the calls of a lesson no longer return its state.
+export const PROTOCOL_VERSION = 3 as const;
 
 // Who sends a call: the learner's side (the CLI and the screen), the tutor agent, or the MCP server.
 export const Caller = z.enum(["renderer", "agent", "mcp"]);

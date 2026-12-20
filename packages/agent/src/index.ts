@@ -1,12 +1,4 @@
 export {
-  type AgentConn,
-  connectAgent,
-  disconnectAgent,
-  emitMove,
-  nextDigest,
-  runWakeLoop,
-} from "./client";
-export {
   authStatus as codexAuthStatus,
   type CodexAuthStatus,
   codexAuthPath,
@@ -17,7 +9,6 @@ export {
   verifyCodexCredential,
 } from "./codex-auth";
 export {
-  assertTutorConfigured,
   CODEX_PROVIDER,
   DEFAULT_CODEX_MODEL,
   DEFAULT_MODEL,
@@ -25,7 +16,6 @@ export {
   type ProviderModelConfig,
   readProviderConfig,
 } from "./config";
-export { loadScript, readConfig, runAgent } from "./main";
 export {
   type ModelCall,
   type ModelCheck,
@@ -34,7 +24,7 @@ export {
   SignInRejected,
   usageOf,
 } from "./model";
-export type { AgentMove, AgentPort, DispatchCall, DispatchMove, EmitTurnMove } from "./port";
+export type { AgentMove, DispatchCall, DispatchMove, EmitTurnMove } from "./port";
 export {
   type DigestPattern,
   type Script,
@@ -48,4 +38,4 @@ export {
   TUTOR_TOOL,
   TUTOR_TOOL_NAME,
 } from "./turn-prompt";
-export { ASK_SYSTEM_PROMPT, TutorAgent, type TutorDeps } from "./tutor";
+export { TutorAgent, type TutorDeps } from "./tutor";

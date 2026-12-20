@@ -2,76 +2,42 @@ import { expect, test } from "bun:test";
 import { Shell } from "../src/shell";
 import { setupRenderer } from "./helpers";
 
-// The composer (live-session loop design §3). When the Shell is given an `input` option it adds a
-// single-line input; on Enter it clears and hands the trimmed text to `submit`, or calls `empty` when
-// there is no text. With no `input` option the Shell has no input.
+// The composer: a paste keeps its words apart, and at 10,000 characters the composer cuts the text and
+// says so until the learner deletes text or sends it. No journey sees the sign go away again.
 
 async function liveShell() {
   const setup = await setupRenderer(64, 18);
   const sent: string[] = [];
-  const empties: number[] = [];
-  const shell = new Shell(setup.renderer, {
-    input: { submit: (text) => sent.push(text), empty: () => empties.push(sent.length) },
-  });
-  return { setup, shell, sent, empties, dispose: () => setup.renderer.destroy() };
+  const shell = new Shell(setup.renderer, { input: { submit: (text) => sent.push(text) } });
+  return { setup, shell, sent, dispose: () => setup.renderer.destroy() };
 }
 
-test("the input is present only when the input option is given", async () => {
-  const setup = await setupRenderer(64, 18);
-  try {
-    const plain = new Shell(setup.renderer);
-    expect(plain.input).toBeUndefined();
-  } finally {
-    setup.renderer.destroy();
-  }
-  const { shell, dispose } = await liveShell();
-  try {
-    expect(shell.input).toBeDefined();
-  } finally {
-    dispose();
-  }
-});
-
-test("Enter hands the trimmed text to submit and clears the input", async () => {
+test("a paste keeps its words apart, and the composer says when it cuts a text", async () => {
   const { setup, shell, sent, dispose } = await liveShell();
-  try {
+  const cut = async () => {
     await setup.renderOnce();
+    return setup.captureCharFrame().includes("the rest is cut");
+  };
+  try {
     shell.input?.focus();
-    setup.mockInput.typeText("  mid is lo + hi over 2  ");
-    setup.mockInput.pressEnter();
-    expect(sent).toEqual(["mid is lo + hi over 2"]);
-    expect(shell.input?.value).toBe("");
-  } finally {
-    dispose();
-  }
-});
+    for (const lines of ["one\ntwo", "one\r\ntwo", "one\rtwo\n", "one\n\n two"]) {
+      await setup.mockInput.pasteBracketedText(lines);
+      setup.mockInput.pressEnter();
+    }
+    expect(sent.splice(0).map((s) => s.split(/ +/))).toEqual(Array(4).fill(["one", "two"]));
 
-test("Enter with no text, or only spaces, submits nothing and calls empty", async () => {
-  const { setup, shell, sent, empties, dispose } = await liveShell();
-  try {
-    await setup.renderOnce();
-    shell.input?.focus();
+    await setup.mockInput.pasteBracketedText("x".repeat(10_000));
+    expect(await cut()).toBe(false);
+    setup.mockInput.typeText("y");
+    expect(await cut()).toBe(true);
+    setup.mockInput.pressBackspace();
+    expect(await cut()).toBe(false);
+    // A letter that does not fit is cut whole, so the text is then shorter than the limit.
+    await setup.mockInput.pasteBracketedText("👍👍");
+    expect(await cut()).toBe(true);
     setup.mockInput.pressEnter();
-    expect(empties).toHaveLength(1);
-    setup.mockInput.typeText("   ");
-    setup.mockInput.pressEnter();
-    expect(sent).toEqual([]);
-    expect(empties).toHaveLength(2);
-  } finally {
-    dispose();
-  }
-});
-
-test("two submits arrive in order", async () => {
-  const { setup, shell, sent, dispose } = await liveShell();
-  try {
-    await setup.renderOnce();
-    shell.input?.focus();
-    setup.mockInput.typeText("first");
-    setup.mockInput.pressEnter();
-    setup.mockInput.typeText("second");
-    setup.mockInput.pressEnter();
-    expect(sent).toEqual(["first", "second"]);
+    expect(sent).toEqual(["x".repeat(9_999)]);
+    expect(await cut()).toBe(false);
   } finally {
     dispose();
   }

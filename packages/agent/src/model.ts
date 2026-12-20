@@ -1,14 +1,13 @@
-import {
-  type Api,
-  type AssistantMessage,
-  type Context,
-  InMemoryCredentialStore,
-  type Model,
-  type SimpleStreamOptions,
+import type {
+  Api,
+  AssistantMessage,
+  Context,
+  Model,
+  SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { UsageReport } from "@tuitor/schemas";
-import { codexModelRuntime } from "./codex-auth";
+import { codexModelRuntime, loadPi } from "./codex-auth";
 import type { ProviderModelConfig } from "./config";
 
 // The one place the tutor reaches a model (ADR-0011: one model per loop). pi's ModelRuntime gives a
@@ -40,6 +39,10 @@ async function modelRuntimeFor(
   dataDir: string,
 ): Promise<ModelRuntime> {
   if (config.auth === "oauth") return codexModelRuntime(dataDir);
+  const [{ ModelRuntime }, { InMemoryCredentialStore }] = await Promise.all([
+    loadPi(),
+    import("@earendil-works/pi-ai"),
+  ]);
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
     modelsPath: null,
@@ -50,8 +53,8 @@ async function modelRuntimeFor(
 
 // How long one model request may take. Live turns take 2–12 s; a stream that hangs (seen live: an
 // open connection with no reply for 4+ minutes) aborts here, so the tutor retries once and then says
-// so, and the lesson never waits forever.
-const MODEL_TIMEOUT_MS = 60_000;
+// so, and neither the lesson nor `tuitor doctor` waits forever.
+const MODEL_TIMEOUT_S = 60;
 
 // The configured model as a ModelCall. Reasoning effort comes from config ("off" sends none).
 export async function modelCallFor(
@@ -63,10 +66,13 @@ export async function modelCallFor(
   if (!model) throw new Error(`${config.provider}/${config.model} is not in pi's model catalog`);
   const effort = config.reasoningEffort;
   return (context) =>
-    request(config, runtime, model, context, {
-      signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
-      ...(effort && effort !== "off" ? { reasoning: effort } : {}),
-    });
+    request(
+      config,
+      runtime,
+      model,
+      context,
+      effort && effort !== "off" ? { reasoning: effort } : {},
+    );
 }
 
 async function request(
@@ -76,9 +82,11 @@ async function request(
   context: Context,
   options: SimpleStreamOptions,
 ): Promise<AssistantMessage> {
+  const signal = AbortSignal.timeout(MODEL_TIMEOUT_S * 1000);
   let status: number | undefined;
   const reply = await runtime.completeSimple(model, context, {
     ...options,
+    signal,
     onResponse: (response) => {
       status = response.status;
     },
@@ -86,6 +94,9 @@ async function request(
   const problem = reply.errorMessage ?? "";
   if (config.auth === "oauth" && (status === 401 || REFRESH_REJECTED.test(problem))) {
     throw new SignInRejected(problem);
+  }
+  if (problem && signal.aborted) {
+    return { ...reply, errorMessage: `no reply in ${MODEL_TIMEOUT_S} s` };
   }
   return reply;
 }

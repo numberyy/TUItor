@@ -4,10 +4,10 @@ import { z } from "zod";
 // Worker (the real WASM boundary). A run never throws out of Dispatch — a guest error, a
 // resource-limit hit, or a Worker crash all land as a structured RunResult, never a daemon crash.
 //
-// `output` is the captured console.log stream (the guest's stdout-equivalent). `value` is
-// the JSON-ish string form of the final expression value, absent when the program produced
-// none or errored. `error` is the guest's thrown error message (a guest fault is data, not a
-// Dispatch error). `truncated` flags that the output byte cap clipped the stream.
+// `output` is the captured console.log stream (the guest's stdout-equivalent). `value` is the final
+// expression value as console.log shows it, absent when the program produced none or errored. `error`
+// is the guest's thrown error message (a guest fault is data, not a Dispatch error). `truncated` flags
+// that one of these texts was cut to the cap.
 
 export const RUNCODE_VERSION = 1;
 

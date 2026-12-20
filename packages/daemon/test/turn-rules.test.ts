@@ -476,6 +476,19 @@ describe("the daemon grades multiple-choice replies", () => {
     expect(gradeChoice(mcq, "a")).toBe("wrong");
   });
 
+  // The right option is the first one; the typed text picks it.
+  test.each([
+    ["O(log n)", ["O(log n)", "O(1)", "O(n)"]],
+    ["It halves the range.", ["It halves the range.", "It sorts it.", "Nothing."]],
+    ["one thing.", ["one thing", "another thing", "none of them"]],
+    ["3.", ["3", "4", "5", "2", "1"]],
+    ["3)", ["3", "4", "5", "2", "1"]],
+    ["5.", ["5", "4", "6"]],
+    ["b)", ["b", "a", "c"]],
+  ])("%p is the text of an option, with or without its last character", (typed, options) => {
+    expect(gradeChoice({ ...mcq, options, answerIndex: 0 }, typed)).toBe("correct");
+  });
+
   test("anything else is a message to the tutor, not an answer", () => {
     expect(gradeChoice(mcq, "why is it not 4?")).toBeUndefined();
     expect(gradeChoice(mcq, "D")).toBeUndefined();

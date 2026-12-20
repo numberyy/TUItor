@@ -8,10 +8,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { connect } from "bun";
 import { archiveOldGeneration, openDb } from "./db";
 import { Dispatch } from "./dispatch";
-import { type DaemonPaths, resolvePaths } from "./paths";
+import { type DaemonPaths, probeLive, readPid, resolvePaths } from "./paths";
 import { startServer } from "./server";
 
 // The tuitord entrypoint: own the SQLite store, bring up the socket front, and run the
@@ -28,23 +27,6 @@ export type DaemonRunHandle = {
   paths: DaemonPaths;
   stop: () => Promise<void>;
 };
-
-// Is a daemon already serving this socket? A live socket answers a connect; a stale one
-// (left by a crashed daemon) refuses with ENOENT/ECONNREFUSED. We only connect-probe, never
-// handshake here — readiness is "the socket accepts a connection".
-export async function probeLive(socketPath: string): Promise<boolean> {
-  if (!existsSync(socketPath)) return false;
-  try {
-    const sock = await connect({
-      unix: socketPath,
-      socket: { data() {}, open() {}, close() {}, error() {} },
-    });
-    sock.end();
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // Is the socket DEAD? A single connect probe can false-negative under load — a live daemon busy
 // accepting other connections can momentarily refuse, and treating that as "dead" would unlink a
@@ -255,16 +237,4 @@ if (import.meta.main) {
   process.on("SIGINT", shutdown);
   // Keep the event loop alive; the listener already refs the process, but be explicit.
   setInterval(() => {}, 1 << 30);
-}
-
-// Read the pid a running daemon recorded, or null if none. Used by the CLI to report status
-// and by tests to assert a single daemon won an auto-spawn race.
-export function readPid(pidPath: string): number | null {
-  try {
-    const raw = readFileSync(pidPath, "utf8").trim();
-    const n = Number.parseInt(raw, 10);
-    return Number.isFinite(n) ? n : null;
-  } catch {
-    return null;
-  }
 }

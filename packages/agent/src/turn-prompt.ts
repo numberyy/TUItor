@@ -39,7 +39,6 @@ Phases
 
 The record
 - [re-test] rows: the app asked an earlier question again, without you. Grade a typed reply to one as usual. A miss on a re-test lowers the level; a right answer does not raise it.
-- [review] rows: the learner's answers in offline review. They are not part of the lesson; a miss there already lowered the level.
 
 Teaching rules
 - After a wrong or partial answer: do not give the answer. Ask a narrower question on the same concept that makes the learner see the contradiction.
@@ -94,7 +93,7 @@ function pictureText(p: Picture, last: boolean): string {
 
 function questionLines(e: Exchange, last: boolean): string[] {
   const q = e.question;
-  const tag = e.retestOf !== undefined && e.phase !== "review" ? `${e.phase}, re-test` : e.phase;
+  const tag = e.retestOf !== undefined ? `${e.phase}, re-test` : e.phase;
   const lines = [
     `#${e.turn} [${tag}] ${q.kind} on ${q.concept}, target ${q.targetLevel}, ${q.form}: ${q.text}`,
   ];

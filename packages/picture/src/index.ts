@@ -1,9 +1,11 @@
 import { fileURLToPath } from "node:url";
 import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import type { Picture } from "@tuitor/schemas";
-import { type Colors, FONT_FAMILY, pictureSvg } from "./svg";
+import { type Colors, FONT_FAMILY, pictureSvg, type Svg } from "./svg";
 
-// Draws the picture of a question as a PNG. The library that draws (resvg) runs in WebAssembly: it cannot read a
+export { pictureSvg };
+
+// Draws the picture of a question. The library that draws (resvg) runs in WebAssembly: it cannot read a
 // file or reach the network, so a drawing that the tutor wrote cannot either. The font comes with the
 // app, so a picture is the same on each machine.
 
@@ -17,23 +19,29 @@ const [wasm, font] = await Promise.all([
 ]);
 await initWasm(wasm as BufferSource);
 
-// Twice the canvas, for screens with a high resolution.
+// Twice the canvas, for screens with a high resolution. The canvas of a large graph is wider than the
+// screen shows, and opentui refuses an image that is too large.
 const SCALE = 2;
+const MAX_PIXELS = 1280;
 
-// The PNG, and the size of the picture's canvas (its text is 16 high on it).
-export function drawPicture(
-  picture: Picture,
-  colors: Colors,
-): { png: Uint8Array; width: number; height: number } {
-  const { svg, width, height } = pictureSvg(picture, colors);
-  return { png: render(svg, SCALE).asPng(), width, height };
+// The pixels are in RGBA.
+export function drawSvg({ svg, width }: Svg): Pixels {
+  return render(svg, Math.min(SCALE, MAX_PIXELS / width));
 }
 
-function render(svg: string, scale: number) {
-  return new Resvg(svg, {
+type Pixels = { pixels: Uint8Array; width: number; height: number };
+
+// WebAssembly keeps its memory until it is told to free it.
+function render(svg: string, scale: number): Pixels {
+  const tree = new Resvg(svg, {
     fitTo: { mode: "zoom", value: scale },
     font: { fontBuffers: [font], defaultFontFamily: FONT_FAMILY },
-  }).render();
+  });
+  const image = tree.render();
+  const { pixels, width, height } = image;
+  image.free();
+  tree.free();
+  return { pixels, width, height };
 }
 
 // The shapes a drawing may use. The library leaves out what it does not know or cannot load, with no

@@ -19,7 +19,6 @@ import {
   SessionPosture,
   type SessionUsage,
   ShowStepParams,
-  type TrackState,
   TutorTurnParams,
   UsageReport,
 } from "@tuitor/schemas";
@@ -60,14 +59,13 @@ export type DispatchOptions = {
 // The Registrar's own clock is wired to read the in-flight context, so a single injected `nowMs`
 // drives every timestamp a call writes.
 
-const KNOWN_CALLERS: ReadonlySet<Caller> = new Set(["renderer", "agent", "mcp"]);
-
 // How many due cards one `tuitor review` sitting takes at most.
 const REVIEW_SIZE = 20;
 
 // The daemon-instance services a route reaches beyond the Registrar: the sandbox runs precomputed
-// for the call, the wake of the session's agent, the agent-child lifecycle and the cost meter. Every
-// closure binds the live Dispatch, so a route acts on the one authoritative copy.
+// for the call, the wake of the session's agent, the push to its live screen, the agent-child lifecycle
+// and the cost meter. Every closure binds the live Dispatch, so a route acts on the one authoritative
+// copy.
 type DaemonCtx = {
   // The sandbox run of `source` precomputed BEFORE the transaction (sandbox runs are not
   // transactional). A source that was not precomputed is a programming error: it throws.
@@ -76,15 +74,18 @@ type DaemonCtx = {
   runTests: RunTests;
   // Wake the session's agent with the learner's words (staged; flushed after commit).
   wake: (session: string, text: string) => void;
+  // Push the Track's new state, with what the call changed on the skill map, to the session's live screen
+  // (staged; flushed after commit).
+  pushState: (session: string, changes: LevelChange[]) => void;
+  // Fold the write-ahead log into the database file and empty it (staged; runs after commit).
+  emptyWal: () => void;
   // Has this session been opened? startAgent refuses against a non-session so a stale/mistyped id
   // cannot spawn a stray child.
   sessionExists: (session: string) => boolean;
   // Spawn (once) the session's agent child; idempotent — a live agent is a no-op.
   startAgent: (session: string, adapter: "model" | "scripted") => { spawned: boolean };
-  // Fold one model call's usage into the session cumulative (reportUsage); read the cumulative for
-  // the status bar (sessionUsage).
+  // Fold one model call's usage into the session cumulative, which the status bar shows.
   reportUsage: (session: string, report: UsageReport) => SessionUsage;
-  sessionUsage: (session: string) => SessionUsage;
 };
 
 type RouteCtx = { reg: Registrar; daemon: DaemonCtx };
@@ -170,42 +171,36 @@ const ROUTES = {
   }),
   // tutorTurn: the model's whole turn. The Registrar checks it against the teaching rules (a Refusal
   // carries the reason back to the model) and records it; the new state and what the turn changed on
-  // the skill map are pushed to the live screen (liveOpFor).
+  // the skill map are pushed to the live screen.
   tutorTurn: route({
     params: TutorTurnParams,
     callers: ["agent"],
     handle: ({ reg, daemon }, p, session) => {
       if (!session) return refuseResult("tutorTurn", "a tutor turn must name its session");
       const recorded = reg.recordTutorTurn(session, p, daemon.runTests);
-      if (!recorded.ok) return recorded;
-      const state = reg.trackState(session);
-      if (!state.ok) return state;
-      return ok({ state: state.value, changes: recorded.value.changes });
+      if (recorded.ok) daemon.pushState(session, recorded.value.changes);
+      return recorded;
     },
   }),
   // answer: the learner's action in the loop. In an `ask` sitting it is a plain message to the tutor;
-  // in a lesson it is the reply to the open question (graded here when it picks a multiple-choice
-  // option). Either way it wakes the tutor at once. A recorded reply pushes the new state to the screen
-  // (the verdict of a multiple-choice reply shows at once); `recorded: false` means nothing was stored
-  // (no question open, or the tutor already owes a turn) and the call only woke the tutor.
+  // in a lesson it is the reply to the open question, which it names (graded here when it picks a
+  // multiple-choice option). Either way it wakes the tutor at once. A recorded reply pushes the new state
+  // to the screen (the verdict of a multiple-choice reply shows at once); `recorded: false` means nothing
+  // was stored (no question open, or the tutor already owes a turn) and the call only woke the tutor.
   answer: route({
     params: AnswerParams,
     callers: ["renderer"],
     handle: ({ reg, daemon }, p, session) => {
       if (!session) return refuseResult("answer", "an answer must name its session");
       const text = p.kind === "text" ? p.text : p.kind === "code" ? p.code : "just tell me";
-      const before = reg.trackState(session);
-      if (!before.ok) return before;
       const recorded =
-        before.value.posture === "answer"
+        reg.posture(session) === "answer"
           ? ok({ recorded: false as const })
           : reg.recordReply(session, p, daemon.runTests);
       if (!recorded.ok) return recorded;
       daemon.wake(session, text);
-      if (!recorded.value.recorded) return recorded;
-      const state = reg.trackState(session);
-      if (!state.ok) return state;
-      return ok({ ...recorded.value, state: state.value });
+      if (recorded.value.recorded) daemon.pushState(session, recorded.value.changes);
+      return recorded;
     },
   }),
   // saveDraft: the screen closes while a code question is open; its code stays with the question. It is
@@ -223,13 +218,11 @@ const ROUTES = {
   showStep: route({
     params: ShowStepParams,
     callers: ["renderer"],
-    handle: ({ reg }, p, session) => {
+    handle: ({ reg, daemon }, p, session) => {
       if (!session) return refuseResult("showStep", "a step must name its session");
       const shown = reg.showStep(session, p);
-      if (!shown.ok) return shown;
-      const state = reg.trackState(session);
-      if (!state.ok) return state;
-      return ok({ state: state.value });
+      if (shown.ok) daemon.pushState(session, []);
+      return shown;
     },
   }),
   // dueCards: the cards due now across every Track (`tuitor review`).
@@ -274,14 +267,6 @@ const ROUTES = {
       return ok(daemon.reportUsage(session, p));
     },
   }),
-  // sessionUsage is the read side of the cost meter — the cumulative the status bar shows.
-  sessionUsage: route({
-    params: z.object({}),
-    handle: ({ daemon }, _p, session) => {
-      if (!session) return refuseResult("sessionUsage", "a usage read must name its session");
-      return ok(daemon.sessionUsage(session));
-    },
-  }),
   // runCode brokers the QuickJS sandbox for the code editor's ctrl-r. The run was precomputed BEFORE
   // the transaction (sandbox runs are not transactional).
   runCode: route({
@@ -301,10 +286,15 @@ const ROUTES = {
   }),
   // Forget a Track and everything under it (local-first: the learner owns deletion). A non-existent
   // Track refuses, never throws. The CLI gates this behind an explicit --yes; without it the CLI runs
-  // a dry run off countTrack (the SAME counts forgetTrack deletes).
+  // a dry run off countTrack (the SAME counts forgetTrack deletes). The write-ahead log still has the old
+  // pages with the learner's words, so it is emptied too.
   forgetTrack: route({
     params: z.object({ track: z.string() }),
-    handle: ({ reg }, p) => reg.forgetTrack(p.track),
+    handle: ({ reg, daemon }, p) => {
+      const forgotten = reg.forgetTrack(p.track);
+      if (forgotten.ok) daemon.emptyWal();
+      return forgotten;
+    },
   }),
   countTrack: route({
     params: z.object({ track: z.string() }),
@@ -313,15 +303,6 @@ const ROUTES = {
 };
 
 type Method = keyof typeof ROUTES;
-
-// The live op a committed route pushes to the session's live screen: the new Track state after a
-// tutor turn, a recorded answer or an opened step.
-function liveOpFor(method: string, value: unknown): LiveOp | undefined {
-  if (method !== "tutorTurn" && method !== "answer" && method !== "showStep") return undefined;
-  const t = value as { state?: TrackState; changes?: LevelChange[] };
-  if (t.state === undefined) return undefined;
-  return { type: "track", state: t.state, changes: t.changes ?? [] };
-}
 
 export class Dispatch {
   private readonly db: Database;
@@ -353,9 +334,9 @@ export class Dispatch {
   // One agent child per live session (ADR-0017, design §2). closeSession and shutdown KILL it.
   private readonly agents = new Map<string, AgentHandle>();
   private readonly opts: DispatchOptions;
-  // Pushes STAGED during a call and flushed only AFTER the transaction commits (F-COMMIT), so a
-  // rolled-back call pushes nothing.
-  private pendingPushes: (() => void)[] = [];
+  // What a call STAGED to run only AFTER its transaction commits (F-COMMIT): the pushes, so a
+  // rolled-back call pushes nothing, and the emptying of the write-ahead log, which no transaction allows.
+  private afterCommit: (() => void)[] = [];
 
   constructor(db: Database, options: DispatchOptions = {}) {
     this.db = db;
@@ -389,9 +370,9 @@ export class Dispatch {
     };
   }
 
-  // The single seam. Takes a raw envelope; a malformed envelope, an unknown caller, an unknown
-  // method, or malformed params each return a structured Refusal — never a throw. Every round-trip is
-  // journaled with timing from the injected clock.
+  // The single seam. Takes a raw envelope; a malformed envelope, an unknown method, or malformed params
+  // each return a structured Refusal — never a throw. Every round-trip but a forget is journaled with
+  // timing from the injected clock.
   //
   // Atomicity: the state mutation and the journal row that records it commit or roll back together
   // (one SQLite transaction), so a journal append failure rolls the state change back rather than
@@ -410,23 +391,18 @@ export class Dispatch {
     // turn is transient, pushed straight to the live sink and never stored or replayed.
     if (req.method === "agentText") return this.agentText(req);
 
-    // Sandbox runs happen BEFORE the transaction opens (a run can block for up to the cycle budget
-    // and does no DB I/O, so holding the write lock across it would be pure contention).
-    this.runs = this.precomputeRuns(req);
-    this.pendingPushes = [];
+    this.afterCommit = [];
 
     try {
+      // Sandbox runs happen BEFORE the transaction opens (a run can block for up to 10 s and does no DB
+      // I/O, so holding the write lock across it would be pure contention).
+      this.runs = this.precomputeRuns(req);
       const response = this.db.transaction(() => {
         const r = this.dispatch(req);
-        this.journal.append({
-          session: sessionOf(req),
-          recordedMs: req.context.nowMs,
-          request: req,
-          response: r,
-        });
+        this.record(req, r);
         return r;
       })();
-      this.flushPushes();
+      for (const run of this.afterCommit) run();
       return response;
     } catch (e) {
       // The transaction rolled back: any state change and its journal row are both gone. Surface the
@@ -436,31 +412,24 @@ export class Dispatch {
       // rather than throw into the socket callback.
       const response = errorResponse(req, `internal error: ${(e as Error).message}`);
       try {
-        this.journal.append({
-          session: sessionOf(req),
-          recordedMs: req.context.nowMs,
-          request: req,
-          response,
-        });
+        this.record(req, response);
       } catch {}
       return response;
     } finally {
       this.runs = new Map();
-      this.pendingPushes = [];
+      this.afterCommit = [];
     }
   }
 
-  // Deliver every push staged during the just-committed call (F-COMMIT), in stage order.
-  private flushPushes(): void {
-    const staged = this.pendingPushes;
-    this.pendingPushes = [];
-    for (const push of staged) push();
+  // Write the call to the journal. A forget leaves no row: its request names the Track, and the id of a
+  // Track is made from the learner's words.
+  private record(request: DispatchRequest, response: DispatchResponse): void {
+    if (request.method === "forgetTrack") return;
+    const recordedMs = request.context.nowMs;
+    this.journal.append({ session: sessionOf(request), recordedMs, request, response });
   }
 
   private dispatch(req: DispatchRequest): DispatchResponse {
-    if (!KNOWN_CALLERS.has(req.caller)) {
-      return refusalResponse(req, "unknown caller", `caller ${req.caller} is not recognized`);
-    }
     const r = ROUTES[req.method as Method] as Route<unknown> | undefined;
     if (!r) {
       return refusalResponse(req, req.method, `unknown method ${req.method}`, [
@@ -480,45 +449,29 @@ export class Dispatch {
     }
 
     const session = sessionOf(req);
-    // A handler may throw two distinct kinds of failure, and they must not be conflated. A ZodError
-    // is malformed inner content — a content-validation "no", correctly a Refusal. Anything else (a
-    // bun:sqlite write error, a corrupt stored record, a programming bug) is an internal error, NOT
-    // pedagogy: it must be loud, journaled, and never mistaken for the teaching rules saying no. Its
-    // throw rolls back the enclosing handle() transaction.
-    let result: Result<unknown>;
-    try {
-      result = r.handle(
-        {
-          reg: this.reg,
-          daemon: {
-            ran: (source) => this.ran(source),
-            runTests: (code, task) =>
-              testRunOf(this.ran(testSource(code, task.tests)), task.tests.length),
-            wake: (s, text) => this.wake(s, text),
-            sessionExists: (s) => this.reg.sessionExists(s),
-            startAgent: (s, adapter) => this.startAgent(s, adapter),
-            reportUsage: (s, report) => this.reportUsage(s, report),
-            sessionUsage: (s) => this.sessionUsage(s),
-          },
+    const result = r.handle(
+      {
+        reg: this.reg,
+        daemon: {
+          ran: (source) => this.ran(source),
+          runTests: (code, task) =>
+            testRunOf(this.ran(testSource(code, task.tests)), task.tests.length),
+          wake: (s, text) => this.wake(s, text),
+          pushState: (s, changes) => this.pushState(s, changes),
+          emptyWal: () =>
+            this.afterCommit.push(() => this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);")),
+          sessionExists: (s) => this.reg.sessionExists(s),
+          startAgent: (s, adapter) => this.startAgent(s, adapter),
+          reportUsage: (s, report) => this.reportUsage(s, report),
         },
-        p.data,
-        session ?? "",
-      );
-    } catch (e) {
-      if (e instanceof z.ZodError) {
-        return refusalResponse(req, req.method, `rejected: ${e.message}`);
-      }
-      throw e;
-    }
-    if (result.ok && session) {
-      if (req.method === "closeSession") {
-        this.usage.delete(session);
-        // The session is over: KILL its agent child (ADR-0017). A clean stop is final.
-        this.stopAgent(session);
-      }
-      const op = liveOpFor(req.method, result.value);
-      const sink = this.liveSinks.get(session);
-      if (op && sink) this.pendingPushes.push(() => sink(op));
+      },
+      p.data,
+      session ?? "",
+    );
+    if (result.ok && session && req.method === "closeSession") {
+      this.usage.delete(session);
+      // The session is over: KILL its agent child (ADR-0017). A clean stop is final.
+      this.stopAgent(session);
     }
     return result.ok
       ? okResponse(req, result.value)
@@ -550,8 +503,10 @@ export class Dispatch {
       }
     } else if (req.method === "answer") {
       const p = AnswerParams.safeParse(req.params).data;
-      const task = p?.kind === "code" && session ? this.reg.openQuestion(session)?.code : undefined;
-      if (p?.kind === "code" && task !== undefined) runTests(p.code, task);
+      if (p?.kind === "code" && p.turn !== undefined && session) {
+        const task = this.reg.openQuestion(session, p.turn)?.code;
+        if (task !== undefined) runTests(p.code, task);
+      }
     } else if (req.method === "reviewCard") {
       const p = ReviewCardParams.safeParse(req.params).data;
       const task = p ? this.reg.turnQuestion(p.track, p.card)?.code : undefined;
@@ -577,10 +532,20 @@ export class Dispatch {
     const digest: Digest = { version: DIGEST_VERSION, session, text };
     const sink = this.sinks.get(session);
     if (sink) {
-      this.pendingPushes.push(() => sink(digest));
+      this.afterCommit.push(() => sink(digest));
     } else {
       this.pending.set(session, [...(this.pending.get(session) ?? []), digest]);
     }
+  }
+
+  // Push the Track's state after a tutor turn, a recorded answer or an opened step. Staged like every
+  // push (F-COMMIT), and read only when a live screen shows the session.
+  private pushState(session: string, changes: LevelChange[]): void {
+    const sink = this.liveSinks.get(session);
+    if (sink === undefined) return;
+    const state = this.reg.trackState(session);
+    if (!state.ok) throw new Error(state.refusal.reason);
+    this.afterCommit.push(() => sink({ type: "track", state: state.value, changes }));
   }
 
   // Spawn (once) the session's agent child (ADR-0017, design §2). Idempotent: a second call for a
@@ -649,14 +614,13 @@ export class Dispatch {
     if (session === null)
       return refusalResponse(req, "agentText", "tutor text must name its session");
     this.liveSinks.get(session)?.({ type: "text", text: tp.data.text });
-    return okResponse(req, { traced: true });
+    return okResponse(req, null);
   }
 
   // Fold one model call's usage into the session cumulative and return the running total. costUsd
   // accumulates only across reports that carried a cost — an all-token-no-cost session keeps costUsd
-  // undefined rather than a fabricated $0. The running total is mirrored to the live screen's
-  // thinking line as a `usage` op, straight to the sink (not journaled; the journaled reportUsage stays
-  // the source).
+  // undefined rather than a fabricated $0. The running total goes to the live screen's status bar as a
+  // `usage` op, straight to the sink (not journaled; the journaled reportUsage stays the source).
   private reportUsage(session: string, report: UsageReport): SessionUsage {
     const prev = this.usage.get(session);
     const inputTokens = (prev?.inputTokens ?? 0) + report.inputTokens;
@@ -678,20 +642,6 @@ export class Dispatch {
       ...(next.costUsd !== undefined ? { costUsd: next.costUsd } : {}),
     });
     return next;
-  }
-
-  // The session's running usage, or a zeroed cumulative if none reported yet.
-  sessionUsage(session: string): SessionUsage {
-    return (
-      this.usage.get(session) ?? {
-        version: 1,
-        session,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        costUsd: undefined,
-      }
-    );
   }
 
   // A malformed envelope never became a valid Dispatch call, so it is not journaled: the Journal

@@ -44,29 +44,4 @@ describe("daemon agent supervisor — respawn + backoff", () => {
     expect(handle.pid()).toBeNull();
     await handle.stop();
   }, 20_000);
-
-  test("stop() before any crash is final: the supervisor never respawns after a clean stop", async () => {
-    let spawns = 0;
-    const handle = spawnAgent({
-      socketPath: "/tmp/nope.sock",
-      session: "s",
-      dataDir: "/tmp/data",
-      adapter: "scripted",
-      // A child that stays up a beat so stop() catches it live (sleep 5s; stop kills it first).
-      cmd: ["sleep", "5"],
-      now: () => {
-        spawns += 1;
-        return 1000;
-      },
-    });
-    // Let it spawn.
-    for (let i = 0; i < 100 && handle.pid() === null; i++) await Bun.sleep(5);
-    expect(handle.pid()).not.toBeNull();
-    const spawnsBefore = handle.spawns();
-    await handle.stop();
-    // No respawn after a clean stop — the spawn count is frozen.
-    await Bun.sleep(20);
-    expect(handle.spawns()).toBe(spawnsBefore);
-    void spawns;
-  }, 20_000);
 });

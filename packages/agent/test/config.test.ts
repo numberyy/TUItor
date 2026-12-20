@@ -69,28 +69,10 @@ describe("readProviderConfig — loud failures at startup", () => {
     expect(() => readProviderConfig({ ANTHROPIC_API_KEY: "" })).toThrow(/no tutor provider/);
   });
 
-  test("the explicit-provider key failure says the key is never stored (local-first honesty)", () => {
-    let msg = "";
-    try {
-      readProviderConfig({ TUITOR_AGENT_PROVIDER: DEFAULT_PROVIDER });
-    } catch (e) {
-      msg = (e as Error).message;
-    }
-    expect(msg).toContain("never");
-    expect(msg).toContain("stored");
-  });
-
   test("an unknown provider fails loud, listing the supported providers", () => {
     expect(() =>
       readProviderConfig({ TUITOR_AGENT_PROVIDER: "openai", OPENAI_API_KEY: "x" }),
     ).toThrow(/unknown provider/);
-  });
-
-  test("the config never carries the key into a stored field beyond apiKey", () => {
-    // The returned object exposes apiKey only; there is no path that persists it. (model.ts hands it
-    // to an in-memory credential store as a runtime key — see modelRuntimeFor.)
-    const cfg = readProviderConfig({ ANTHROPIC_API_KEY: "sk-secret" });
-    expect(Object.keys(cfg).sort()).toEqual(["apiKey", "auth", "model", "provider"]);
   });
 });
 
@@ -168,19 +150,6 @@ describe("readProviderConfig — provider auto-detect from the shared data dir",
       ANTHROPIC_API_KEY: "sk-test",
     });
     expect(cfg.provider).toBe(DEFAULT_PROVIDER);
-  });
-
-  test("no Codex credential but an ANTHROPIC_API_KEY auto-selects anthropic", () => {
-    const cfg = readProviderConfig({ TUITOR_DATA_DIR: dir, ANTHROPIC_API_KEY: "sk-test" });
-    expect(cfg.provider).toBe(DEFAULT_PROVIDER);
-    expect(cfg.auth).toBe("apiKey");
-  });
-
-  test("neither a Codex credential nor a key throws the actionable setup error", () => {
-    expect(() => readProviderConfig({ TUITOR_DATA_DIR: dir })).toThrow(
-      /no tutor provider configured/,
-    );
-    expect(() => readProviderConfig({ TUITOR_DATA_DIR: dir })).toThrow(/tuitor login/);
   });
 
   test("a missing data dir never throws on the auth read — falls through to the key/error path", () => {

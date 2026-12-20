@@ -3,7 +3,7 @@
     "session": "lesson-fix",
     "recordedMs": 1010,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-1",
       "caller": "renderer",
       "method": "learnTrack",
@@ -19,7 +19,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-1",
       "elapsedMs": 0,
       "result": {
@@ -36,7 +36,7 @@
     "session": "lesson-fix",
     "recordedMs": 1020,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-2",
       "caller": "agent",
       "method": "trackState",
@@ -47,7 +47,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-2",
       "elapsedMs": 0,
       "result": {
@@ -82,7 +82,7 @@
     "session": "lesson-fix",
     "recordedMs": 1030,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-3",
       "caller": "agent",
       "method": "tutorTurn",
@@ -121,69 +121,13 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-3",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
-          "state": {
-            "track": "track:bs",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 1,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 1,
-            "owed": false,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 2,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on halving",
-                  "modelAnswer": "a"
-                }
-              }
-            ]
-          },
+          "turn": 1,
           "changes": []
         }
       }
@@ -193,13 +137,14 @@
     "session": "lesson-fix",
     "recordedMs": 1040,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-4",
       "caller": "renderer",
       "method": "answer",
       "params": {
         "kind": "text",
-        "text": "the left half"
+        "text": "the left half",
+        "turn": 1
       },
       "context": {
         "nowMs": 1040,
@@ -207,75 +152,14 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-4",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
           "recorded": true,
-          "changes": [],
-          "state": {
-            "track": "track:bs",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 1,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 1,
-            "owed": true,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 2,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on halving",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "the left half"
-                }
-              }
-            ]
-          }
+          "changes": []
         }
       }
     }
@@ -284,7 +168,7 @@
     "session": "lesson-fix",
     "recordedMs": 1050,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-5",
       "caller": "agent",
       "method": "tutorTurn",
@@ -310,89 +194,13 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-5",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
-          "state": {
-            "track": "track:bs",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 2,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0,
-                "provisional": 2
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 2,
-            "owed": false,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 2,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on halving",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "the left half"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "q on invariant",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                }
-              }
-            ]
-          },
+          "turn": 2,
           "changes": [
             {
               "concept": "halving",
@@ -409,13 +217,14 @@
     "session": "lesson-fix",
     "recordedMs": 1060,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-6",
       "caller": "renderer",
       "method": "answer",
       "params": {
         "kind": "text",
-        "text": "A"
+        "text": "A",
+        "turn": 2
       },
       "context": {
         "nowMs": 1060,
@@ -423,7 +232,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-6",
       "elapsedMs": 0,
       "result": {
@@ -438,90 +247,7 @@
               "from": "0",
               "to": "1?"
             }
-          ],
-          "state": {
-            "track": "track:bs",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 2,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0,
-                "provisional": 2
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0,
-                "provisional": 1
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 2,
-            "owed": true,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 2,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on halving",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "the left half"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "q on invariant",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "A"
-                },
-                "verdict": "correct"
-              }
-            ]
-          }
+          ]
         }
       }
     }
@@ -530,7 +256,7 @@
     "session": "lesson-fix",
     "recordedMs": 1070,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-7",
       "caller": "agent",
       "method": "tutorTurn",
@@ -551,107 +277,13 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-7",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
-          "state": {
-            "track": "track:bs",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 3,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0,
-                "provisional": 2
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0,
-                "provisional": 1
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 3,
-            "owed": false,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 2,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on halving",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "the left half"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "q on invariant",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "A"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 3,
-                "phase": "placement",
-                "question": {
-                  "concept": "bounds",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on bounds",
-                  "modelAnswer": "a"
-                }
-              }
-            ]
-          },
+          "turn": 3,
           "changes": []
         }
       }
@@ -661,12 +293,13 @@
     "session": "lesson-fix",
     "recordedMs": 1080,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-8",
       "caller": "renderer",
       "method": "answer",
       "params": {
-        "kind": "tellMe"
+        "kind": "tellMe",
+        "turn": 3
       },
       "context": {
         "nowMs": 1080,
@@ -674,112 +307,14 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-8",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
           "recorded": true,
-          "changes": [],
-          "state": {
-            "track": "track:bs",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 3,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0,
-                "provisional": 2
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0,
-                "provisional": 1
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 3,
-            "owed": true,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 2,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on halving",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "the left half"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "q on invariant",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "A"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 3,
-                "phase": "placement",
-                "question": {
-                  "concept": "bounds",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on bounds",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "tellMe"
-                }
-              }
-            ]
-          }
+          "changes": []
         }
       }
     }
@@ -788,7 +323,7 @@
     "session": "lesson-fix",
     "recordedMs": 1090,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-9",
       "caller": "agent",
       "method": "tutorTurn",
@@ -814,127 +349,13 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-9",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
-          "state": {
-            "track": "track:bs",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "teach",
-            "placement": {
-              "asked": 4,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0,
-                "provisional": 2
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0,
-                "provisional": 1
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "level": 0
-              }
-            ],
-            "explainAllowed": ["invariant", "bounds", "sum"],
-            "turns": 4,
-            "owed": false,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 2,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on halving",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "the left half"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "q on invariant",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "A"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 3,
-                "phase": "placement",
-                "question": {
-                  "concept": "bounds",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on bounds",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "tellMe"
-                }
-              },
-              {
-                "turn": 4,
-                "phase": "placement",
-                "question": {
-                  "concept": "sum",
-                  "targetLevel": 2,
-                  "form": "apply",
-                  "kind": "code",
-                  "text": "Write sum(xs): the sum of the numbers in xs.",
-                  "code": {
-                    "language": "js",
-                    "starter": "function sum(xs) {\n  // your code\n}",
-                    "tests": ["sum([1, 2, 3]) === 6", "sum([]) === 0"]
-                  },
-                  "modelAnswer": "function sum(xs) { return xs.reduce((a, b) => a + b, 0); }"
-                }
-              }
-            ]
-          },
+          "turn": 4,
           "changes": []
         }
       }
@@ -944,7 +365,7 @@
     "session": "lesson-fix",
     "recordedMs": 1100,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-10",
       "caller": "renderer",
       "method": "runCode",
@@ -958,7 +379,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-10",
       "elapsedMs": 0,
       "result": {
@@ -977,13 +398,14 @@
     "session": "lesson-fix",
     "recordedMs": 1110,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-11",
       "caller": "renderer",
       "method": "answer",
       "params": {
         "kind": "code",
-        "code": "function sum(xs) { return xs.reduce((a, b) => a + b); }"
+        "code": "function sum(xs) { return xs.reduce((a, b) => a + b); }",
+        "turn": 4
       },
       "context": {
         "nowMs": 1110,
@@ -991,7 +413,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-11",
       "elapsedMs": 0,
       "result": {
@@ -999,137 +421,7 @@
         "value": {
           "recorded": true,
           "verdict": "partial",
-          "changes": [],
-          "state": {
-            "track": "track:bs",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "teach",
-            "placement": {
-              "asked": 4,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0,
-                "provisional": 2
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0,
-                "provisional": 1
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "level": 0
-              }
-            ],
-            "explainAllowed": ["invariant", "bounds", "sum"],
-            "turns": 4,
-            "owed": true,
-            "endsIfCorrect": false,
-            "weakest": [
-              {
-                "id": "sum",
-                "label": "sum a list",
-                "misses": 1,
-                "misconceptions": []
-              }
-            ],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 2,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on halving",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "the left half"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "q on invariant",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "A"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 3,
-                "phase": "placement",
-                "question": {
-                  "concept": "bounds",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "q on bounds",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "tellMe"
-                }
-              },
-              {
-                "turn": 4,
-                "phase": "placement",
-                "question": {
-                  "concept": "sum",
-                  "targetLevel": 2,
-                  "form": "apply",
-                  "kind": "code",
-                  "text": "Write sum(xs): the sum of the numbers in xs.",
-                  "code": {
-                    "language": "js",
-                    "starter": "function sum(xs) {\n  // your code\n}",
-                    "tests": ["sum([1, 2, 3]) === 6", "sum([]) === 0"]
-                  },
-                  "modelAnswer": "function sum(xs) { return xs.reduce((a, b) => a + b, 0); }"
-                },
-                "reply": {
-                  "kind": "code",
-                  "code": "function sum(xs) { return xs.reduce((a, b) => a + b); }",
-                  "run": {
-                    "passed": [true, false]
-                  }
-                },
-                "verdict": "partial"
-              }
-            ]
-          }
+          "changes": []
         }
       }
     }
@@ -1138,7 +430,7 @@
     "session": "lesson-fix",
     "recordedMs": 1120,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-12",
       "caller": "agent",
       "method": "reportUsage",
@@ -1153,7 +445,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-12",
       "elapsedMs": 0,
       "result": {
@@ -1173,52 +465,21 @@
     "session": "lesson-fix",
     "recordedMs": 1130,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "lesson-fix-13",
-      "caller": "renderer",
-      "method": "sessionUsage",
-      "params": {},
-      "context": {
-        "nowMs": 1130,
-        "session": "lesson-fix"
-      }
-    },
-    "response": {
-      "protocolVersion": 2,
-      "callId": "lesson-fix-13",
-      "elapsedMs": 0,
-      "result": {
-        "outcome": "ok",
-        "value": {
-          "version": 1,
-          "session": "lesson-fix",
-          "inputTokens": 100,
-          "outputTokens": 20,
-          "totalTokens": 120,
-          "costUsd": 0.01
-        }
-      }
-    }
-  },
-  {
-    "session": "lesson-fix",
-    "recordedMs": 1140,
-    "request": {
-      "protocolVersion": 2,
-      "callId": "lesson-fix-14",
       "caller": "renderer",
       "method": "skillMap",
       "params": {
         "track": "track:bs"
       },
       "context": {
-        "nowMs": 1140,
+        "nowMs": 1130,
         "session": "lesson-fix"
       }
     },
     "response": {
-      "protocolVersion": 2,
-      "callId": "lesson-fix-14",
+      "protocolVersion": 3,
+      "callId": "lesson-fix-13",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
@@ -1266,23 +527,23 @@
   },
   {
     "session": "lesson-fix",
-    "recordedMs": 1150,
+    "recordedMs": 1140,
     "request": {
-      "protocolVersion": 2,
-      "callId": "lesson-fix-15",
+      "protocolVersion": 3,
+      "callId": "lesson-fix-14",
       "caller": "renderer",
       "method": "closeSession",
       "params": {
         "session": "lesson-fix"
       },
       "context": {
-        "nowMs": 1150,
+        "nowMs": 1140,
         "session": "lesson-fix"
       }
     },
     "response": {
-      "protocolVersion": 2,
-      "callId": "lesson-fix-15",
+      "protocolVersion": 3,
+      "callId": "lesson-fix-14",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",

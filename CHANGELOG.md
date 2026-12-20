@@ -57,7 +57,16 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
   lesson shows the other steps.
 - **Level 4 asks more code questions.** On a JavaScript or TypeScript topic, the tutor more often gives
   a program with a bug to find and fix, and the app's tests grade it.
-- **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 2.
+- **Every command starts faster.** The AI library, the screen and the MCP library load only in the
+  commands that use them.
+- **A course with pictures opens faster** and needs less memory: a picture is drawn when its question
+  comes on the screen. In kitty and Ghostty a scroll sends about 40 times fewer bytes.
+- **The daemon stores less.** The journal kept two more copies of the course state for each turn.
+- **`tuitor forget` takes the name that the screens show**, and `learn`, `model` and `forget` take a name
+  of more than one word with no quotes. `forget` and `model` list your courses when no name matches.
+- **A command that cannot do its work ends with exit code 1**, also `doctor`, `model`, `review` and `ping`.
+- **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 3: an
+  answer names the question it is for. A daemon of another version now gets one clear line.
 - **A database from before this version is archived on start.** `tuitord` renames it to
   `tuitor-2026-07.db` beside the new one and starts fresh; if that file already exists it stops and
   says so, and never overwrites it.
@@ -80,6 +89,25 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 
 ### Fixed
 
+- **A click on the lesson no longer makes letters into commands.** After a click, `r` gave up the open
+  question and `q` quit.
+- **An option typed as text is an answer, also when it ends with `)` or `.`** The app did not take
+  `O(log n)`.
+- **Code in the sandbox.** A very large result stopped the lesson and lost the code. Some endless loops
+  stopped the daemon for 10 s: the limit is now 5 s and the lesson says that the code ran too long. The
+  memory limit did not work and is now 128 MB. `console.log` shows `NaN`, `undefined` and `10n`, and code
+  in a promise runs. Endless recursion no longer breaks the runs after it.
+- **Reviews no longer push the open question off the lesson**, or the last answer out of the tutor's sight.
+- **`tuitor forget` removes your words from the database file too**, not only from the course.
+- **An answer cannot land on a question that you did not see**, when a course is open in two windows.
+- **A missing or changed key says so at once.** A key that was set after the daemon started gave a wait
+  of 30 s and no reason. The lesson now says why, and to run `tuitor stop`.
+- **The answer line takes 10,000 characters**, says when it is full, and keeps the words of a paste apart.
+  It cut an answer at 1,000 characters and said nothing.
+- **`tuitor mcp` works again after the daemon stopped.**
+- **A daemon that cannot start says why at once**, not after 5 s.
+- **The tenth picture of a lesson no longer prints a warning over it**, and a very large graph shows.
+- **`tuitor doctor` ends after 60 s** when the model does not reply.
 - **A partly right answer brings its card back in minutes.** The schedule took it as a right answer, so
   the card came back later each time, after a month or more. The lesson already counted it as a miss.
 - **A message during a code question keeps your unfinished code.** The editor closes with the question,
@@ -113,6 +141,7 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
   `create_lesson_handoff`).
 - Split-footer screen mode (`TUITOR_SCREEN_MODE`), which showed only one row of the app. TUItor always
   takes the full window, and `tuitor doctor` no longer prints a screen mode.
+- The variable `TUITOR_RESUME_TRACK`: home and `tuitor model "<topic>"` open a course.
 - The persona eval harness (`bun run eval`) and `docs/roadmap/` (both measured or planned the
   widget tutor; git history keeps them).
 

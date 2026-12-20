@@ -14,7 +14,7 @@ import { stateBlock, TUTOR_SYSTEM_PROMPT, TUTOR_TOOL, TUTOR_TOOL_NAME } from "./
 // An `ask` sitting (posture "answer") is the exception: a plain question-and-answer chat. Its history
 // lives in this process only, and the daemon records nothing of it.
 
-export const ASK_SYSTEM_PROMPT = `You answer questions inside a terminal app. Answer concisely and correctly in plain text, no LaTeX, no Markdown tables. If the question is big enough to need a course, answer it briefly and say the learner can quit (q) and run the learn command the app shows on exit.`;
+const ASK_SYSTEM_PROMPT = `You answer questions inside a terminal app. Answer concisely and correctly in plain text, no LaTeX, no Markdown tables. If the question is big enough to need a course, answer it briefly and say the learner can quit (q) and run the learn command the app shows on exit.`;
 
 export type TutorDeps = {
   model: ModelCall;
@@ -53,10 +53,13 @@ export class TutorAgent implements AgentPort {
   }
 
   private async teachIfOwed(emit: EmitTurnMove, known?: TrackState): Promise<void> {
-    const state = known ?? (await this.readState(emit));
+    let state = known ?? (await this.readState(emit));
     if (state.posture !== "teach" || !state.owed) return;
     let attempt = await this.attempt(emit, state);
     if (!attempt.ok && !attempt.signInRejected) {
+      // The record can change during the model call: a Review answer, or a second screen on this Track.
+      state = await this.readState(emit);
+      if (!state.owed) return;
       attempt = await this.attempt(emit, state, attempt.problem);
     }
     if (attempt.ok) return;

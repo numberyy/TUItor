@@ -7,12 +7,10 @@ import { ScriptedAgent } from "../src/index";
 // integration suite. The recorder drives one Dispatch directly — the renderer side and the scripted
 // agent side both as plain calls over the same Dispatch, in a fixed order under an injected clock —
 // so the resulting Journal is byte-stable and checked in (gen-scripted-fixture regenerates it; CI
-// diffs it). The separate integration.test.ts exercises the SAME arc over real OS processes; this
-// recorder is the determinism source the fixture and verification mode depend on (cross-process
-// interleaving is not byte-stable, single-process is).
+// diffs it).
 
 export const SESSION = "scr-sess";
-export const TRACK = "track:binary-search";
+const TRACK = "track:binary-search";
 
 const PLAN = [
   { id: "halving", label: "rule out half" },
@@ -34,7 +32,7 @@ const free = (concept: string) => ({
 // with one tutor turn: (1) the learner's first message → the plan and the first placement question;
 // (2) their "just tell me" → a stale turn number first, which the daemon refuses, then the right turn,
 // a multiple-choice question; (3) their pick, graded by the daemon → the third placement question.
-export const SCRIPT: Script = [
+const SCRIPT: Script = [
   {
     match: { textIncludes: ["binary search"] },
     moves: [dispatch("tutorTurn", { turn: 1, plan: PLAN, question: free("halving") })],
@@ -105,7 +103,7 @@ export function recordScriptedSession(d: Dispatch, agent = new ScriptedAgent(SCR
 
   renderer("learnTrack", { track: TRACK, topic: "Binary search", session: SESSION });
   answer({ kind: "text", text: "teach me binary search" });
-  answer({ kind: "tellMe" });
-  answer({ kind: "text", text: "A" });
+  answer({ turn: 1, kind: "tellMe" });
+  answer({ turn: 2, kind: "text", text: "A" });
   renderer("closeSession", { session: SESSION });
 }

@@ -12,9 +12,9 @@ import { authStatus } from "./codex-auth";
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
 export const DEFAULT_PROVIDER = "anthropic";
 
-// The OpenAI Codex provider id (pi's built-in `openai-codex`, served over the ChatGPT backend).
-// Selected via TUITOR_AGENT_PROVIDER=openai-codex; auth is OAuth (the `tuitor login` credential in
-// <dataDir>/auth.json), not an API-key env var — so this provider is absent from API_KEY_ENV by design.
+// The OpenAI Codex provider id (pi's built-in `openai-codex`, served over the ChatGPT backend). Auth is
+// OAuth (the `tuitor login` credential in <dataDir>/auth.json), not an API-key env var — so this
+// provider is absent from API_KEY_ENV by design.
 export const CODEX_PROVIDER = "openai-codex";
 
 // The default Codex model: `gpt-6.2-sol`, from pi's built-in `openai-codex` catalog (a ChatGPT
@@ -84,16 +84,9 @@ function resolveKey(env: Record<string, string | undefined>, provider: string): 
   return apiKey;
 }
 
-// Resolve which provider drives the tutor loop, fixing the first-run hang (v0.5 first-run
-// robustness): an EXPLICIT TUITOR_AGENT_PROVIDER always wins (override). With none set, auto-detect
-// from the shared data dir rather than blindly defaulting to anthropic — the bug a learner who ran
-// `tuitor login` (Codex) but never exported TUITOR_AGENT_PROVIDER=openai-codex used to hit, where the
-// daemon's agent child defaulted to anthropic, threw on the missing ANTHROPIC_API_KEY, crash-looped,
-// and the live lesson hung forever at "tutor is thinking". Order: a stored Codex credential (a
-// `tuitor login`, read from <dataDir>/auth.json — the SAME dir the daemon hands the child) selects
-// openai-codex; else an ANTHROPIC_API_KEY selects anthropic; else neither is configured, so we THROW
-// a clear, actionable error here at startup (fail loud, never a broken default that hangs mid-turn).
-// authStatus never throws on a missing dir/file (returns configured:false), so detection is safe.
+// The provider that runs the tutor: TUITOR_AGENT_PROVIDER if it is set, else Codex if a `tuitor login` is
+// stored in the data dir, else Anthropic if its key is set. With none of them there is no default: the
+// error says how to set one up.
 function resolveProvider(env: Record<string, string | undefined>): string {
   const explicit = env.TUITOR_AGENT_PROVIDER;
   if (explicit !== undefined && explicit.length > 0) return explicit;
@@ -109,12 +102,9 @@ function resolveProvider(env: Record<string, string | undefined>): string {
   );
 }
 
-// Read the provider/model config for the main tutoring loop. The Codex provider resolves WITHOUT an
-// API-key env var — its token is an OAuth credential pi reads from <dataDir>/auth.json at call time
-// (written by `tuitor login`), so this returns the `oauth` shape with no secret and never throws on a missing
-// ANTHROPIC_API_KEY. Every other provider keeps the loud-at-startup key resolution. With no explicit
-// TUITOR_AGENT_PROVIDER, resolveProvider auto-detects (Codex credential → openai-codex; else a key →
-// anthropic; else a loud, actionable error) so a logged-in learner's daemon child finds Codex.
+// The provider and model of the tutor. The CLI reads it before a lesson and prints the error, and the
+// tutor process reads it again. The Codex provider needs no key: pi reads its sign-in from
+// <dataDir>/auth.json at call time.
 export function readProviderConfig(env: Record<string, string | undefined>): ProviderModelConfig {
   const provider = resolveProvider(env);
   if (provider === CODEX_PROVIDER) {
@@ -139,17 +129,4 @@ export function readProviderConfig(env: Record<string, string | undefined>): Pro
     apiKey,
     ...(reasoningEffort ? { reasoningEffort } : {}),
   });
-}
-
-// The CLI pre-flight (v0.5 first-run robustness): verify the tutor provider RESOLVES before a live
-// session spawns the agent and opens the alt-screen, so a never-configured learner gets the actionable
-// setup message on stderr instead of an infinite "tutor is thinking" frame (the daemon's agent child
-// would otherwise crash-loop on the unresolved provider with no error in the rendered frame). Throws
-// readProviderConfig's own loud error (the same message the child would hit); the secret never leaves
-// this object (the apiKey is read into memory and discarded — only the resolution is checked). Returns
-// the resolved provider id (non-secret) for an optional confirmation line.
-export function assertTutorConfigured(env: Record<string, string | undefined>): {
-  provider: string;
-} {
-  return { provider: readProviderConfig(env).provider };
 }

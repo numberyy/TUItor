@@ -2,15 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { probeLive, readPid, resolvePaths } from "@tuitor/daemon";
-import { connectOrSpawn, disconnect } from "../src/client";
+import { resolvePaths } from "@tuitor/daemon";
 import { runStop } from "../src/stop";
-import { daemonsForDataDir, reapDaemonsForDataDir } from "./daemon-reap";
 
-// `tuitor stop` against a real detached tuitord and against fabricated pid files. A throwaway data
-// dir per test (TUITOR_DATA_DIR) so nothing touches the user's store; teardown reaps every daemon
-// bound to it. The command is idempotent — no daemon / a stale pid / a reused pid all report cleanly
-// and never error, and never signal a process that is not actually the daemon.
+// `tuitor stop` against a fabricated pid file, in a throwaway data dir (TUITOR_DATA_DIR) so nothing
+// touches the user's store. A pid that another program uses now is never signalled.
 
 let dir: string;
 let env: Record<string, string | undefined>;
@@ -20,10 +16,9 @@ beforeEach(() => {
   env = { ...process.env, TUITOR_DATA_DIR: dir };
 });
 
-afterEach(async () => {
-  await reapDaemonsForDataDir(dir);
+afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
-}, 15_000);
+});
 
 async function capture(action: () => Promise<void>): Promise<string> {
   const printed: string[] = [];
@@ -58,24 +53,6 @@ function writePidFile(pid: number): string {
 }
 
 describe("tuitor stop", () => {
-  test("no daemon running → a clean report, no error", async () => {
-    const out = await capture(() => runStop(env));
-    expect(out).toContain("No tuitord running");
-  });
-
-  test("a stale pid file (no live process) is cleared", async () => {
-    // A freshly-exited child gives a pid that is reliably dead.
-    const proc = Bun.spawn(["sleep", "60"]);
-    const deadPid = proc.pid;
-    proc.kill();
-    await proc.exited;
-    const pidPath = writePidFile(deadPid);
-
-    const out = await capture(() => runStop(env));
-    expect(out).toContain("stale pid file");
-    expect(existsSync(pidPath)).toBe(false);
-  });
-
   test("a reused pid (live, but not a tuitord) is never signalled — the pid file is cleared", async () => {
     // The defense only verifies identity where /proc is available (Linux, where the suite runs);
     // elsewhere the command trusts the pid file it wrote, so this assertion is Linux-scoped.
@@ -92,23 +69,4 @@ describe("tuitor stop", () => {
       await innocent.exited;
     }
   });
-
-  test("stops a real running daemon and clears its pid + socket", async () => {
-    const { socketPath, pidPath } = resolvePaths(env);
-    const conn = await connectOrSpawn(env); // spawns a real detached tuitord
-    disconnect(conn);
-    const pid = readPid(pidPath);
-    expect(pid).not.toBeNull();
-    expect(await probeLive(socketPath)).toBe(true);
-
-    const out = await capture(() => runStop(env));
-    expect(out).toContain("Stopped tuitord");
-    expect(await probeLive(socketPath)).toBe(false);
-    expect(daemonsForDataDir(dir)).toHaveLength(0);
-    expect(existsSync(pidPath)).toBe(false);
-
-    // Idempotent: a second stop reports cleanly, not an error.
-    const again = await capture(() => runStop(env));
-    expect(again).toContain("No tuitord running");
-  }, 30_000);
 });

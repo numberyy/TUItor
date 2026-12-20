@@ -7,9 +7,9 @@ import { PROTOCOL_VERSION } from "@tuitor/schemas";
 import { type Conn, call, connectOrSpawn, disconnect } from "../src/client";
 import { runForget } from "../src/index";
 
-// `tuitor forget <track> [--yes]` end-to-end over a real daemon socket (v0.5 DATA-OWNERSHIP). The
-// load-bearing safety contract: WITHOUT --yes it is a dry-run preview that deletes NOTHING; WITH --yes
-// it deletes the Track and everything under it; a missing Track is a clean one-liner, never a crash.
+// `tuitor forget "<topic>" --yes` over a real daemon socket: a name that is not exactly one course
+// deletes nothing and lists the courses. A wrong match deletes data, and the courses journey cannot
+// make two courses with one title.
 
 let daemon: DaemonRunHandle;
 let env: Record<string, string | undefined>;
@@ -89,34 +89,29 @@ async function trackExists(track: string): Promise<boolean> {
   return (res.result.value as { id: string }[]).some((t) => t.id === track);
 }
 
-describe("tuitor forget <track> [--yes] — the command end to end (v0.5 DATA-OWNERSHIP)", () => {
-  test("without --yes prints a dry-run preview and deletes NOTHING", async () => {
+describe('tuitor forget "<topic>" [--yes] — the command end to end', () => {
+  test("a near match, an unknown name and a title of two courses delete nothing", async () => {
     const conn = await connectOrSpawn(env);
     await seed(conn);
+    const near = "rust ownership explained";
+    const unknown =
+      /^".*" is not the name of one course\. Your courses:\n {2}Rust ownership {2}\(track:rust-ownership\)$/;
+    for (const name of [near, "chess"]) {
+      await expect(runForget(name, true, env)).rejects.toThrow(unknown);
+    }
+    await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "twin",
+      caller: "renderer",
+      method: "learnTrack",
+      params: { track: "track:twin", topic: "Rust ownership", session: "twin-sess" },
+      context: { nowMs: 3000, session: "twin-sess" },
+    });
     disconnect(conn);
-
-    const out = await capture(() => runForget(TRACK, false, env));
-    expect(out).toContain("would forget");
-    expect(out).toContain("4 concepts, 1 turns, 1 sessions");
-    expect(out).toContain("--yes");
-    // The Track and everything under it survive the dry run.
+    await expect(runForget("Rust ownership", true, env)).rejects.toThrow("(track:twin)");
     expect(await trackExists(TRACK)).toBe(true);
-  });
-
-  test("with --yes deletes the Track and everything under it, printing the counts", async () => {
-    const conn = await connectOrSpawn(env);
-    await seed(conn);
-    disconnect(conn);
-
-    const out = await capture(() => runForget(TRACK, true, env));
-    expect(out).toContain(`forgot ${TRACK}`);
-    expect(out).toContain("4 concepts, 1 turns, 1 sessions");
-    expect(await trackExists(TRACK)).toBe(false);
-  });
-
-  test("a missing Track is a clean dry-run one-liner (never a crash)", async () => {
-    const out = await capture(() => runForget("track:ghost", false, env));
-    expect(out).toContain("nothing to forget");
-    expect(out).toContain("track:ghost");
+    await capture(() => runForget("track:twin", true, env));
+    expect(await trackExists("track:twin")).toBe(false);
+    expect(await trackExists(TRACK)).toBe(true);
   });
 });

@@ -6,9 +6,9 @@ import {
   DispatchResponse as DispatchResponseSchema,
 } from "@tuitor/schemas";
 
-// The Journal (CONTEXT; doc 6 §3, ADR-0010): the flight recorder. Every Dispatch call and
-// response is written here as whole envelopes both directions — never stream chunks, whose
-// boundaries are nondeterministic and would make verification replay flap. Timing comes
+// The Journal (CONTEXT; doc 6 §3, ADR-0010): the flight recorder. Every Dispatch call (but a
+// forget) and response is written here as whole envelopes both directions — never stream chunks,
+// whose boundaries are nondeterministic and would make verification replay flap. Timing comes
 // from the injected clock on the request, never an ambient read. Stored in tuitord's own
 // SQLite DB, transactional with the records the call described.
 //

@@ -1,14 +1,14 @@
 import { bold, fg, StyledText, type TextareaRenderable, type TextChunk } from "@opentui/core";
-import type {
-  AnswerParams,
-  Exchange,
-  LevelChange,
-  LoopPhase,
-  Question,
-  Reply,
-  TestRun,
+import {
+  type AnswerParams,
+  type Exchange,
+  type LevelChange,
+  type LoopPhase,
+  type Question,
+  type Reply,
+  type TestRun,
   TrackState,
-  Verdict,
+  type Verdict,
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { CODE_KEYS, CodeBox } from "./codebox";
@@ -26,11 +26,11 @@ import { muted, prose, theme } from "./theme";
 
 // The Socratic lesson on screen (spec 12 §6.6): the skill map in the shell's heading, and the exchanges
 // in the transcript: the tutor's explanation and question, the learner's reply, the verdict, and
-// a line for each level that changed. A question the app asks again from a card (a re-test) says so;
-// an answer from `tuitor review` shows as one line. The start of the final test and the end of the
-// course show once. Everything comes from the daemon's TrackState: the one pull when the screen opens
-// and the `track` op each tutorTurn or answer pushes. The composer sends the learner's text through
-// the `answer` route; an open code question has its editor on the stage, which sends the code. A
+// a line for each level that changed. A question the app asks again from a card (a re-test) says so. The
+// start of the final test and the end of the course show once. Everything comes from the daemon's
+// TrackState: the one pull when the screen opens and the `track` op each tutorTurn or answer pushes. The
+// composer sends the learner's text through the `answer` route, with the turn of the question on screen;
+// an open code question has its editor on the stage, which sends the code. A
 // message during a code question takes the unfinished code with it, because the editor closes with the
 // question; when the learner quits, the daemon keeps that code. Enter with no text opens the next step
 // of a question's solution, in the block of the question. An `ask` sitting has no exchanges: its
@@ -41,8 +41,7 @@ export const OPTION_LETTERS = "ABCDE";
 export class Lesson {
   private state?: TrackState;
   // The highest turn whose question, reply and verdict are on screen. Each push carries the whole
-  // state, so a line is printed only for a turn past its mark. A review row moves only the question
-  // mark: a lesson question asked before it may still get its reply.
+  // state, so a line is printed only for a turn past its mark.
   private readonly shown = { question: 0, reply: 0, verdict: 0 };
   // The phase whose opening line is on screen (a new course, the final test, the end of the course).
   private phaseShown?: LoopPhase;
@@ -74,10 +73,6 @@ export class Lesson {
     for (const c of changes) printChange(this.shell, c);
     for (const e of state.exchanges) {
       if (e.turn <= this.shown.question) continue;
-      if (e.phase === "review") {
-        this.printReview(e, state);
-        continue;
-      }
       if (e.phase !== "final") this.phaseShown = undefined;
       else if (this.phaseShown !== "final") this.printPhase(state, "final");
       this.printQuestion(e, state);
@@ -209,14 +204,18 @@ export class Lesson {
       this.shell.echoLearnerMessage(typed);
       this.shell.setThinking(true);
     }
-    const draft = answer.kind === "code" ? undefined : this.code?.draft;
-    const params = draft === undefined ? answer : { ...answer, draft };
-    this.answeredTurn = this.openTurn;
+    const turn = this.openTurn;
+    const code = this.code?.draft;
+    const draft = answer.kind === "code" ? undefined : code;
+    const params = { ...answer, turn, draft };
+    this.answeredTurn = turn;
     const res = (await this.client.call({ method: "answer", params })).result;
     if (res.outcome !== "ok") {
       this.answeredTurn = undefined;
       const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
       this.shell.showNotice(`Not sent: ${why}`, "error");
+      if (res.outcome === "refusal") await this.refresh();
+      if (this.openTurn !== turn && code !== undefined) this.printUnsent(code);
       return;
     }
     if (!ask && (res.value as { recorded: boolean }).recorded === false) {
@@ -226,6 +225,21 @@ export class Lesson {
       );
       this.shell.setThinking(true);
     }
+  }
+
+  // Read the state from the record again: the question on this screen is old when another screen on the
+  // same course answered it, because the daemon pushes only to the screen that sent the answer.
+  private async refresh(): Promise<void> {
+    const { result } = await this.client.call({ method: "trackState", params: {} });
+    if (result.outcome === "refusal") throw new Error(result.refusal.reason);
+    if (result.outcome === "error") throw new Error(result.error.message);
+    this.apply(TrackState.parse(result.value), []);
+  }
+
+  // The code in an editor that closed with its question.
+  private printUnsent(code: string): void {
+    this.shell.printLine(muted("Your code (not submitted, so not graded):"));
+    this.shell.printLine({ code });
   }
 
   private printPhase(state: TrackState, phase: "start" | "final" | "done"): void {
@@ -265,14 +279,6 @@ export class Lesson {
     ]);
   }
 
-  private printReview(e: Exchange, state: TrackState): void {
-    this.shell.printLine(muted(`Review: ${conceptLabel(e, state)}`), {
-      mark: verdictMark(e.verdict),
-      gap: true,
-    });
-    this.shown.question = e.turn;
-  }
-
   private printQuestion(e: Exchange, state: TrackState): void {
     const block = printQuestion(this.shell, e.question, questionLabel(e, state), e.explain);
     this.block = { ...block, turn: e.turn, steps: 0 };
@@ -297,13 +303,11 @@ export class Lesson {
   }
 
   private printAnswer(e: Exchange): void {
-    if (e.phase === "review") return;
     if (e.reply && e.turn > this.shown.reply) {
       this.block?.settle();
       this.shell.echoLearnerMessage(said(e.reply));
       if (e.reply.kind !== "code" && e.reply.draft !== undefined) {
-        this.shell.printLine(muted("Your code (not submitted, so not graded):"));
-        this.shell.printLine({ code: e.reply.draft });
+        this.printUnsent(e.reply.draft);
       }
       if (e.reply.kind === "tellMe") this.printOtherSteps(e);
       this.shown.reply = e.turn;
@@ -319,17 +323,13 @@ export class Lesson {
 
 // What a question is for: its place in the course, its Concept, and the Level it tests.
 function questionLabel(e: Exchange, state: TrackState): string {
-  const label = conceptLabel(e, state);
+  const { concept } = e.question;
+  const label = state.concepts.find((c) => c.id === concept)?.label ?? concept;
   if (e.retestOf !== undefined) return `A question from earlier (re-test) · ${label}`;
   if (e.phase === "placement") return `Placement test · ${label}`;
   if (e.phase === "final") return `Final test · ${label}`;
   const level = e.question.targetLevel;
   return `${label} · level ${level}: ${LEVEL_SKILL[level]}`;
-}
-
-function conceptLabel(e: Exchange, state: TrackState): string {
-  const { concept } = e.question;
-  return state.concepts.find((c) => c.id === concept)?.label ?? concept;
 }
 
 // An open question as a transcript block: its label, the explanation that leads to it, its picture, its
@@ -400,7 +400,7 @@ function progressOf(state: TrackState): number {
 // The lesson question waiting for the learner's reply, if one is.
 function openOf(state: TrackState): Exchange | undefined {
   if (state.posture === "answer" || state.owed || state.phase === "done") return undefined;
-  return state.exchanges.findLast((e) => e.phase !== "review");
+  return state.exchanges.at(-1);
 }
 
 // The concept of the open question, if one is open.
@@ -425,7 +425,7 @@ function placeholderOf(state: TrackState): string {
   return 'Type your answer, or "just tell me"';
 }
 
-function verdictMark(verdict: Exchange["verdict"]): TextChunk {
+function verdictMark(verdict: Verdict): TextChunk {
   switch (verdict) {
     case "correct":
       return fg(theme.correct)("✓");
@@ -433,8 +433,6 @@ function verdictMark(verdict: Exchange["verdict"]): TextChunk {
       return fg(theme.warn)("~");
     case "wrong":
       return fg(theme.wrong)("✗");
-    case undefined:
-      return fg(theme.muted)("·");
   }
 }
 

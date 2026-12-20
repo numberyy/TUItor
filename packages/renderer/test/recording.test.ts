@@ -2,35 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  AsciicastWriter,
-  type CastHeader,
-  recordingsDir,
-  rotateRecordings,
-  SessionRecorder,
-  teeStream,
-} from "../src/index";
+import { AsciicastWriter, type CastHeader, rotateRecordings, SessionRecorder } from "../src/index";
 
-// Session recording tests (v0.2; asciinema). Token-free and terminal-free by construction: the
-// writer is fed bytes + an injected timer, never a real stdout; the tee forwards to a stub stream.
-// The asciicast v3 encoding (header line, [interval, "o", data] events, delta intervals) and the
-// rotation (keep last N) are pure functions of their inputs, so the golden cast is exact.
+// Session recording tests (asciinema). Token-free and terminal-free by construction: the writer is fed
+// bytes + an injected timer, never a real stdout. The asciicast v3 encoding (header line,
+// [interval, "o", data] events, delta intervals) and the rotation (keep last N) are pure functions of
+// their inputs, so the golden cast is exact.
 
 const HEADER: CastHeader = { version: 3, term: { cols: 80, rows: 24 }, timestamp: 1_700_000_000 };
 
 describe("AsciicastWriter — v3 encoding", () => {
-  test("emits the header line first, then one [interval, 'o', data] event per chunk", () => {
-    const lines: string[] = [];
-    const w = new AsciicastWriter(HEADER, (l) => lines.push(l));
-    // t0 = timestamp*1000 = 1_700_000_000_000 ms. Chunks at +0ms and +500ms.
-    w.output("hello", 1_700_000_000_000);
-    w.output("world", 1_700_000_000_500);
-    expect(JSON.parse(lines[0] ?? "")).toEqual(HEADER);
-    expect(JSON.parse(lines[1] ?? "")).toEqual([0, "o", "hello"]);
-    // Interval is the DELTA from the previous event in seconds (v3), not an absolute offset.
-    expect(JSON.parse(lines[2] ?? "")).toEqual([0.5, "o", "world"]);
-  });
-
   test("intervals are deltas between consecutive events, not cumulative offsets", () => {
     const lines: string[] = [];
     const w = new AsciicastWriter(HEADER, (l) => lines.push(l));
@@ -56,14 +37,6 @@ describe("AsciicastWriter — v3 encoding", () => {
     // The line round-trips through JSON.parse with the raw bytes intact.
     expect(JSON.parse(lines[1] ?? "")).toEqual([0, "o", "\x1b[2J\nüé"]);
   });
-
-  test("a session with no output still produces a valid header-only cast", () => {
-    const lines: string[] = [];
-    const w = new AsciicastWriter(HEADER, (l) => lines.push(l));
-    w.finalizeEmpty();
-    expect(lines).toHaveLength(1);
-    expect(JSON.parse(lines[0] ?? "")).toEqual(HEADER);
-  });
 });
 
 describe("SessionRecorder — file + injected clock", () => {
@@ -73,6 +46,7 @@ describe("SessionRecorder — file + injected clock", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  // The file is whole when close() returns, also when it is large: the command may exit right after it.
   test("writes a <session>.cast under the recordings dir with the encoded events", () => {
     let t = 1_700_000_000_000;
     const clock = () => t;
@@ -80,6 +54,7 @@ describe("SessionRecorder — file + injected clock", () => {
     rec.record("frame-1");
     t += 1000;
     rec.record("frame-2");
+    rec.record("x".repeat(300_000));
     rec.close();
     const cast = readFileSync(join(dir, "sess-1.cast"), "utf8").trim().split("\n");
     expect(JSON.parse(cast[0] ?? "")).toEqual({
@@ -89,10 +64,7 @@ describe("SessionRecorder — file + injected clock", () => {
     });
     expect(JSON.parse(cast[1] ?? "")).toEqual([0, "o", "frame-1"]);
     expect(JSON.parse(cast[2] ?? "")).toEqual([1, "o", "frame-2"]);
-  });
-
-  test("recordingsDir is the data-dir-relative recordings/ path", () => {
-    expect(recordingsDir("/data")).toBe(join("/data", "recordings"));
+    expect(JSON.parse(cast[3] ?? "")).toEqual([0, "o", "x".repeat(300_000)]);
   });
 });
 
@@ -109,15 +81,6 @@ describe("rotation — keep the last N casts", () => {
     writeFileSync(join(dir, name), "x");
     utimesSync(join(dir, name), mtimeSec, mtimeSec);
   }
-
-  test("keeps the newest N casts by mtime and deletes the oldest", () => {
-    ["s01", "s02", "s03", "s04", "s05"].forEach((s, i) => {
-      writeCastAt(`${s}.cast`, 1000 + i);
-    });
-    rotateRecordings(dir, 2);
-    const left = readdirSync(dir).sort();
-    expect(left).toEqual(["s04.cast", "s05.cast"]);
-  });
 
   // Regression (recording-rotation-lexical): session ids carry heterogeneous prefixes, so lexical
   // order is NOT creation order. Here the newest cast sorts FIRST lexically — a lexical rotation
@@ -161,29 +124,5 @@ describe("rotation — keep the last N casts", () => {
     rec.record("hi");
     rec.close();
     expect(readdirSync(dir).sort()).toEqual(["c.cast", "d.cast"]);
-  });
-});
-
-describe("teeStream — passive forward + mirror (the disable flag is upstream)", () => {
-  test("every write forwards to the delegate unchanged AND is mirrored to the recorder", () => {
-    const forwarded: string[] = [];
-    const mirrored: string[] = [];
-    const delegate = {
-      write: (chunk: string | Uint8Array) => {
-        forwarded.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-        return true;
-      },
-      columns: 80,
-      rows: 24,
-      isTTY: true,
-    } as unknown as NodeJS.WriteStream;
-    const tee = teeStream(delegate, { record: (d) => mirrored.push(d) });
-    tee.write("\x1b[Hframe");
-    tee.write(Buffer.from("bytes", "utf8"));
-    // Forwarded to the delegate (the stub decodes for comparison) — the tee passes the chunk
-    // through unchanged; it is invisible to the renderer's output path.
-    expect(forwarded).toEqual(["\x1b[Hframe", "bytes"]);
-    // Mirrored as decoded text for the cast.
-    expect(mirrored).toEqual(["\x1b[Hframe", "bytes"]);
   });
 });

@@ -56,7 +56,7 @@ tuitor                     # home: your courses (level bar + due cards); pick on
 tuitor resume              # continue your most recent course
 tuitor review              # your due cards, offline, with zero tokens
 tuitor model "<topic>"     # a course's skill map: each concept's level 0–5, due cards, misconceptions
-tuitor forget <track> --yes  # delete a course and everything under it (a dry run without --yes)
+tuitor forget "<topic>" --yes  # delete a course and everything under it (a dry run without --yes)
 tuitor mcp                 # the read-only learner-model MCP server (stdio)
 tuitor --help
 ```
@@ -96,7 +96,7 @@ A Bun + TypeScript monorepo:
 |---|---|
 | `packages/schemas`  | Zod schemas for the Dispatch protocol, the tutor turn, the course state and the live pushes |
 | `packages/daemon`   | `tuitord` — the Registrar (learner memory + teaching rules), Dispatch, FSRS, the sandbox |
-| `packages/picture`  | draws the picture of a question (its data, its TeX or the tutor's SVG) as a PNG |
+| `packages/picture`  | draws the picture of a question (its data, its TeX or the tutor's SVG) |
 | `packages/agent`    | the `tuitor-agent` process: one model call per learner action (Codex/Anthropic), the scripted adapter |
 | `packages/renderer` | opentui screens — the lesson, the code editor, review, home and the skill map |
 | `packages/cli`      | the `tuitor` command, the live session, the MCP server |

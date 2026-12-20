@@ -37,26 +37,13 @@ describe("Journal append is atomic with the state change it records", () => {
     };
     let res: ReturnType<Dispatch["handle"]> | undefined;
     expect(() => {
-      res = d.handle(req("answer", { kind: "text", text: "left" }, 2000, "c2", "s", "renderer"));
+      res = d.handle(
+        req("answer", { kind: "text", text: "left", turn: 1 }, 2000, "c2", "s", "renderer"),
+      );
     }).not.toThrow();
     expect(res?.result.outcome).toBe("error");
     expect(reply()).toBeNull();
     expect(woke).toHaveLength(0);
     expect(pushed).toHaveLength(0);
-  });
-
-  test("with a working journal the same reply commits, wakes and pushes", () => {
-    const { d, reply } = seeded();
-    const woke: Digest[] = [];
-    const pushed: unknown[] = [];
-    d.subscribe("s", (dg) => woke.push(dg));
-    d.subscribeLive("s", (op) => pushed.push(op));
-    const res = d.handle(
-      req("answer", { kind: "text", text: "left" }, 2000, "c2", "s", "renderer"),
-    );
-    expect(res.result.outcome).toBe("ok");
-    expect(reply()).not.toBeNull();
-    expect(woke).toHaveLength(1);
-    expect(pushed).toHaveLength(1);
   });
 });

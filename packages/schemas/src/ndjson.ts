@@ -16,10 +16,12 @@ import { MAX_FRAME_BYTES } from "./transport";
 // byte cap, not UTF-16 code units.
 export class FrameBuffer {
   private buffer = "";
+  // One decoder for the whole connection, because a chunk can end inside a character.
+  private readonly decoder = new TextDecoder();
 
-  // Append a decoded chunk and drain every complete line. Returns the lines in arrival order.
-  push(chunk: string): string[] {
-    this.buffer += chunk;
+  // Append a chunk and drain every complete line. Returns the lines in arrival order.
+  push(chunk: Uint8Array): string[] {
+    this.buffer += this.decoder.decode(chunk, { stream: true });
     const lines: string[] = [];
     let nl = this.buffer.indexOf("\n");
     while (nl !== -1) {

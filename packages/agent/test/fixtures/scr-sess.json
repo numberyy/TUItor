@@ -3,7 +3,7 @@
     "session": "scr-sess",
     "recordedMs": 1001000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r0",
       "caller": "renderer",
       "method": "learnTrack",
@@ -18,7 +18,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r0",
       "elapsedMs": 0,
       "result": {
@@ -35,7 +35,7 @@
     "session": "scr-sess",
     "recordedMs": 1002000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r1",
       "caller": "renderer",
       "method": "answer",
@@ -49,7 +49,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r1",
       "elapsedMs": 0,
       "result": {
@@ -64,7 +64,7 @@
     "session": "scr-sess",
     "recordedMs": 1003000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-a0",
       "caller": "agent",
       "method": "tutorTurn",
@@ -103,69 +103,13 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-a0",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
-          "state": {
-            "track": "track:binary-search",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 1,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "complexity",
-                "label": "why log n",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 1,
-            "owed": false,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "What do you know about halving?",
-                  "modelAnswer": "a"
-                }
-              }
-            ]
-          },
+          "turn": 1,
           "changes": []
         }
       }
@@ -175,11 +119,12 @@
     "session": "scr-sess",
     "recordedMs": 1004000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r2",
       "caller": "renderer",
       "method": "answer",
       "params": {
+        "turn": 1,
         "kind": "tellMe"
       },
       "context": {
@@ -188,74 +133,14 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r2",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
           "recorded": true,
-          "changes": [],
-          "state": {
-            "track": "track:binary-search",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 1,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "complexity",
-                "label": "why log n",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 1,
-            "owed": true,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "What do you know about halving?",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "tellMe"
-                }
-              }
-            ]
-          }
+          "changes": []
         }
       }
     }
@@ -264,7 +149,7 @@
     "session": "scr-sess",
     "recordedMs": 1005000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-a1",
       "caller": "agent",
       "method": "tutorTurn",
@@ -285,7 +170,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-a1",
       "elapsedMs": 0,
       "result": {
@@ -307,7 +192,7 @@
     "session": "scr-sess",
     "recordedMs": 1006000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-a2",
       "caller": "agent",
       "method": "tutorTurn",
@@ -330,86 +215,13 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-a2",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
-          "state": {
-            "track": "track:binary-search",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 2,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "complexity",
-                "label": "why log n",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 2,
-            "owed": false,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "What do you know about halving?",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "tellMe"
-                }
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "What do you know about invariant?",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                }
-              }
-            ]
-          },
+          "turn": 2,
           "changes": []
         }
       }
@@ -419,11 +231,12 @@
     "session": "scr-sess",
     "recordedMs": 1007000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r3",
       "caller": "renderer",
       "method": "answer",
       "params": {
+        "turn": 2,
         "kind": "text",
         "text": "A"
       },
@@ -433,7 +246,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r3",
       "elapsedMs": 0,
       "result": {
@@ -448,87 +261,7 @@
               "from": "0",
               "to": "1?"
             }
-          ],
-          "state": {
-            "track": "track:binary-search",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 2,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0,
-                "provisional": 1
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "complexity",
-                "label": "why log n",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 2,
-            "owed": true,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "What do you know about halving?",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "tellMe"
-                }
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "What do you know about invariant?",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "A"
-                },
-                "verdict": "correct"
-              }
-            ]
-          }
+          ]
         }
       }
     }
@@ -537,7 +270,7 @@
     "session": "scr-sess",
     "recordedMs": 1008000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-a3",
       "caller": "agent",
       "method": "tutorTurn",
@@ -558,104 +291,13 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-a3",
       "elapsedMs": 0,
       "result": {
         "outcome": "ok",
         "value": {
-          "state": {
-            "track": "track:binary-search",
-            "topic": "Binary search",
-            "posture": "teach",
-            "targetLevel": 4,
-            "phase": "placement",
-            "placement": {
-              "asked": 3,
-              "length": 4
-            },
-            "final": {
-              "asked": 0,
-              "length": 5,
-              "left": []
-            },
-            "concepts": [
-              {
-                "id": "halving",
-                "label": "rule out half",
-                "level": 0
-              },
-              {
-                "id": "invariant",
-                "label": "target stays in range",
-                "level": 0,
-                "provisional": 1
-              },
-              {
-                "id": "bounds",
-                "label": "lo and hi updates",
-                "level": 0
-              },
-              {
-                "id": "complexity",
-                "label": "why log n",
-                "level": 0
-              }
-            ],
-            "explainAllowed": [],
-            "turns": 3,
-            "owed": false,
-            "endsIfCorrect": false,
-            "weakest": [],
-            "exchanges": [
-              {
-                "turn": 1,
-                "phase": "placement",
-                "question": {
-                  "concept": "halving",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "What do you know about halving?",
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "tellMe"
-                }
-              },
-              {
-                "turn": 2,
-                "phase": "placement",
-                "question": {
-                  "concept": "invariant",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "mcq",
-                  "text": "What do you know about invariant?",
-                  "options": ["a", "b", "c"],
-                  "answerIndex": 0,
-                  "modelAnswer": "a"
-                },
-                "reply": {
-                  "kind": "text",
-                  "text": "A"
-                },
-                "verdict": "correct"
-              },
-              {
-                "turn": 3,
-                "phase": "placement",
-                "question": {
-                  "concept": "bounds",
-                  "targetLevel": 1,
-                  "form": "recall",
-                  "kind": "free",
-                  "text": "What do you know about bounds?",
-                  "modelAnswer": "a"
-                }
-              }
-            ]
-          },
+          "turn": 3,
           "changes": []
         }
       }
@@ -665,7 +307,7 @@
     "session": "scr-sess",
     "recordedMs": 1009000,
     "request": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r4",
       "caller": "renderer",
       "method": "closeSession",
@@ -678,7 +320,7 @@
       }
     },
     "response": {
-      "protocolVersion": 2,
+      "protocolVersion": 3,
       "callId": "scr-sess-r4",
       "elapsedMs": 0,
       "result": {

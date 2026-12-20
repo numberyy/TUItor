@@ -1,9 +1,7 @@
 #!/usr/bin/env bun
-import { runConceptMap, runDashboard } from "@tuitor/renderer";
 import { type DispatchResponse, PROTOCOL_VERSION, SkillMap, TrackSummary } from "@tuitor/schemas";
 import { runLogin, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
-import { type Conn, call, connectOrSpawn, disconnect } from "./client";
-import { runDoctor } from "./doctor";
+import { type Conn, call, connectOrSpawn, disconnect, subscribeLive } from "./client";
 import {
   askClosingLine,
   type Caller,
@@ -14,15 +12,12 @@ import {
   slugTrack,
   titleTrack,
 } from "./flow";
-import { startLiveSession } from "./live";
-import { runMcp } from "./mcp";
-import { type ReviewDeps, startReviewSession } from "./review";
-import { onScreen } from "./screen";
 import { runStop } from "./stop";
 
 // The tuitor CLI: the command surface, a Dispatch client over the daemon socket. The connect-or-spawn
 // plumbing, the handshake and the framing live in client.ts; the learn/ask flow runs over the socket
-// Caller adapter below.
+// Caller adapter below. The screen, the MCP library and doctor are slow to load, so only the commands
+// that use them load them.
 
 // `tuitor ping`: prove the whole path is live without writing state — one read round-trip.
 export async function ping(env: Record<string, string | undefined> = process.env): Promise<void> {
@@ -36,6 +31,7 @@ export async function ping(env: Record<string, string | undefined> = process.env
     context: { nowMs: 0 },
   });
   disconnect(conn);
+  if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
   process.stdout.write(`tuitord ok (v${res.protocolVersion})\n`);
 }
 
@@ -60,8 +56,8 @@ function socketCaller(conn: Conn, session: string): Caller {
   };
 }
 
-// The why-line for a non-ok Dispatch result: a Refusal's reason or an InternalError's message.
-// The non-ok command paths print these identically, so the extraction lives here once.
+// The why-line for a non-ok Dispatch result: a Refusal's reason or an InternalError's message. The
+// commands throw it, and the catch at the end of this file prints it.
 function reasonOf(r: DispatchResponse["result"]): string {
   return r.outcome === "refusal" ? r.refusal.reason : r.outcome === "error" ? r.error.message : "";
 }
@@ -93,14 +89,15 @@ async function runLiveSession(
   // didn't ask for. Transient transcript lines (Shell.showNotice).
   notices: string[] = [],
 ): Promise<void> {
-  // Pre-flight before spawning the agent and opening the alt-screen (v0.5 first-run robustness): if
-  // the tutor provider does not resolve, fail loud with the actionable setup message and exit — a
-  // never-configured learner gets clear guidance here instead of a daemon child that crash-loops and
-  // a frame frozen at "tutor is thinking". The check reads the SAME data dir the daemon's child will.
+  // Home, `model` and `resume` come here with no check before: a learner with no setup reads how to make
+  // one, and no screen opens.
   if (!tutorConfiguredOrReport(env)) {
     disconnect(conn);
     process.exit(1);
   }
+  // The daemon stops a tutor process when the screen that subscribed to its session goes away, so the
+  // subscription comes first: a command that ends before its screen opens leaves no process behind.
+  subscribeLive(conn, session);
   await call(conn, {
     protocolVersion: PROTOCOL_VERSION,
     callId: `${session}-agent`,
@@ -109,6 +106,7 @@ async function runLiveSession(
     params: { adapter: "model" },
     context: { nowMs: Date.now(), session },
   });
+  const { startLiveSession } = await import("./live");
   const live = await startLiveSession(conn, session);
   for (const notice of notices) live.shell.showNotice(notice, "info");
   if (opening !== undefined) await live.lesson.submit(opening);
@@ -222,6 +220,8 @@ export async function runHome(
       process.stdout.write('Nothing yet — run  tuitor learn "<topic>"  to start.\n');
       return;
     }
+    const { runDashboard } = await import("@tuitor/renderer");
+    const { onScreen } = await import("./screen");
     const track = await onScreen((renderer) => runDashboard(renderer, tracks));
     if (track !== undefined) await resumeTrackLive(conn, env, track);
   } finally {
@@ -249,10 +249,7 @@ async function fetchTracks(conn: Conn): Promise<TrackSummary[]> {
 
 // The Track a `tuitor model` argument names: a Track id, or a topic as typed ("binary search") — the
 // same match `tuitor learn` uses to steer into an existing Track.
-export function trackNamed(
-  arg: string,
-  tracks: { id: string; topic: string }[],
-): string | undefined {
+function trackNamed(arg: string, tracks: { id: string; topic: string }[]): string | undefined {
   return (
     tracks.find((t) => t.id === arg || t.id === slugTrack(arg)) ?? nearDuplicateTrack(arg, tracks)
   )?.id;
@@ -261,22 +258,21 @@ export function trackNamed(
 // `tuitor model [topic]`: a course's skill map (spec 12 §6.4) — levels 0–5, due cards, misconceptions.
 // The argument is a topic or a Track id; with none, the most recent Track. A course with no plan yet
 // prints one line and boots no screen. Enter continues the course.
-export async function runModel(
+async function runModel(
   arg: string | undefined,
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
     const tracks = await fetchTracks(conn);
+    if (tracks.length === 0) {
+      process.stdout.write('Nothing mapped yet — run  tuitor learn "<topic>"  to start.\n');
+      return;
+    }
     const track = arg === undefined ? tracks[0]?.id : trackNamed(arg, tracks);
     if (track === undefined) {
       const known = tracks.map((t) => `  ${titleTrack(t.topic)}`).join("\n");
-      process.stdout.write(
-        arg === undefined || tracks.length === 0
-          ? 'Nothing mapped yet — run  tuitor learn "<topic>"  to start.\n'
-          : `No course matches "${arg}". Your courses:\n${known}\n`,
-      );
-      return;
+      throw new Error(`no course matches "${arg}". Your courses:\n${known}`);
     }
     const res = await call(conn, {
       protocolVersion: PROTOCOL_VERSION,
@@ -286,10 +282,7 @@ export async function runModel(
       params: { track },
       context: { nowMs: Date.now() },
     });
-    if (res.result.outcome !== "ok") {
-      process.stderr.write(`model unavailable: ${reasonOf(res.result)}\n`);
-      return;
-    }
+    if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
     const map = SkillMap.parse(res.result.value);
     if (map.overall === undefined) {
       // With no argument, name the courses that do have a map, so the next move is a copy-paste.
@@ -303,6 +296,8 @@ export async function runModel(
       );
       return;
     }
+    const { runConceptMap } = await import("@tuitor/renderer");
+    const { onScreen } = await import("./screen");
     const resume = await onScreen((renderer) => runConceptMap(renderer, map));
     if (resume) await resumeTrackLive(conn, env, track);
   } finally {
@@ -315,10 +310,7 @@ export async function runResume(
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
-    // Resolve the Track to re-enter: an explicit override, else the newest-created Track (resolved
-    // daemon-side, the same as `tuitor model`). NOT a hardcoded "track:default" — that never matched a
-    // real learner's Track, so bare `tuitor resume` always refused.
-    const track = env.TUITOR_RESUME_TRACK ?? (await fetchTracks(conn))[0]?.id;
+    const track = (await fetchTracks(conn))[0]?.id;
     if (track === undefined) {
       process.stdout.write('Nothing to resume yet — run  tuitor learn "<topic>"  to start.\n');
       return;
@@ -335,15 +327,10 @@ export async function runResume(
 // Track.
 const NOTHING_DUE = "Nothing due right now — your review queue is empty.";
 
-export async function runReview(
-  env: Record<string, string | undefined> = process.env,
-  // The injected seams for tests — the same ReviewDeps startReviewSession takes, so a test can stand a
-  // poisoned makeRenderer in and PROVE the empty-queue path never boots the alternate screen.
-  deps: ReviewDeps = {},
-): Promise<void> {
+async function runReview(env: Record<string, string | undefined> = process.env): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
-    const track = env.TUITOR_RESUME_TRACK ?? (await fetchTracks(conn))[0]?.id;
+    const track = (await fetchTracks(conn))[0]?.id;
     if (track === undefined) {
       process.stdout.write('Nothing to review yet — run  tuitor learn "<topic>"  to start.\n');
       return;
@@ -357,15 +344,13 @@ export async function runReview(
       params: {},
       context: { nowMs: now },
     });
-    if (due.result.outcome !== "ok") {
-      process.stderr.write(`couldn't review: ${reasonOf(due.result)}\n`);
-      return;
-    }
+    if (due.result.outcome !== "ok") throw new Error(reasonOf(due.result));
     if ((due.result.value as unknown[]).length === 0) {
       process.stdout.write(`${NOTHING_DUE}\n`);
       return;
     }
-    const review = await startReviewSession(conn, track, deps);
+    const { startReviewSession } = await import("./review");
+    const review = await startReviewSession(conn, track);
     const tally = await review.done;
     process.stdout.write(
       `Review done: ${tally.reviewed} of ${review.queued} card(s), ${tally.right} right — zero tokens.\n`,
@@ -375,69 +360,46 @@ export async function runReview(
   }
 }
 
-// `tuitor forget <track> [--yes]`: delete a Track and everything under it (v0.5 DATA-OWNERSHIP: own your
-// data). A destructive op must be SAFE, so without --yes this is a DRY RUN: it counts what WOULD be
-// removed (countTrack, deleting nothing), then tells the learner to re-run with --yes. WITH --yes it
-// calls forgetTrack and prints the counts removed. A missing Track is the route's structured Refusal
-// printed as a clean one-liner — never a crash. The `<track>` arg is passed RAW (like model) — a real
-// track: id resolves, re-slugging it would match no Track.
+// `tuitor forget "<course>" [--yes]`: delete a course and everything under it. Without --yes it deletes
+// nothing: it prints what a delete would take. The name is the title that the screens show, or the id;
+// a near match is never taken here, and two courses with one title are told apart by their ids.
 type TrackCounts = { concepts: number; turns: number; sessions: number };
 
 export async function runForget(
-  track: string | undefined,
+  name: string,
   yes: boolean,
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
-  if (!track) {
-    process.stderr.write("usage: tuitor forget <track> [--yes]\n");
-    process.exit(2);
-    return;
-  }
   const conn = await connectOrSpawn(env);
-  if (!yes) {
-    // DRY RUN: ask countTrack for the EXACT counts a real forget would remove (the same population the
-    // cascade deletes), deleting nothing. A missing Track is a Refusal -> "nothing to forget".
+  try {
+    const tracks = await fetchTracks(conn);
+    const named = tracks.filter(
+      (t) => t.id === name || t.id === slugTrack(name) || titleTrack(t.topic) === titleTrack(name),
+    );
+    const [course] = named;
+    if (course === undefined || named.length > 1) {
+      const known = tracks.map((t) => `  ${titleTrack(t.topic)}  (${t.id})`).join("\n");
+      throw new Error(
+        `"${name}" is not the name of one course. ${known ? `Your courses:\n${known}` : "You have no courses yet"}`,
+      );
+    }
     const res = await call(conn, {
       protocolVersion: PROTOCOL_VERSION,
-      callId: "forget-preview",
+      callId: "forget",
       caller: "renderer",
-      method: "countTrack",
-      params: { track },
+      method: yes ? "forgetTrack" : "countTrack",
+      params: { track: course.id },
       context: { nowMs: Date.now() },
     });
-    disconnect(conn);
-    if (res.result.outcome === "refusal") {
-      process.stdout.write(`nothing to forget — no track ${track}\n`);
-      return;
-    }
-    if (res.result.outcome !== "ok") {
-      process.stderr.write(`forget unavailable: ${res.result.error.message}\n`);
-      process.exit(1);
-    }
+    if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
     const { concepts, turns, sessions } = res.result.value as TrackCounts;
+    const what = `"${titleTrack(course.topic)}" (${concepts} concepts, ${turns} turns, ${sessions} sessions)`;
     process.stdout.write(
-      `would forget ${track} (${concepts} concepts, ${turns} turns, ${sessions} sessions). Re-run with --yes to delete.\n`,
+      yes ? `forgot ${what}\n` : `would forget ${what}. Re-run with --yes to delete.\n`,
     );
-    return;
+  } finally {
+    disconnect(conn);
   }
-  const res = await call(conn, {
-    protocolVersion: PROTOCOL_VERSION,
-    callId: "forget",
-    caller: "renderer",
-    method: "forgetTrack",
-    params: { track },
-    context: { nowMs: Date.now() },
-  });
-  disconnect(conn);
-  if (res.result.outcome !== "ok") {
-    // A missing Track is the route's structured Refusal — print its reason as a clean one-liner.
-    process.stderr.write(`${reasonOf(res.result)}\n`);
-    process.exit(1);
-  }
-  const { concepts, turns, sessions } = res.result.value as TrackCounts;
-  process.stdout.write(
-    `forgot ${track} (${concepts} concepts, ${turns} turns, ${sessions} sessions)\n`,
-  );
 }
 
 const HELP = `tuitor — a Socratic tutor in your terminal (pre-release — \`tuitor --version\`)
@@ -449,7 +411,7 @@ usage:
   tuitor resume            continue your most recent course
   tuitor review            review your due cards offline, with zero tokens (no tutor needed)
   tuitor model [topic]     a course's skill map: each concept's level 0–5, due cards, misconceptions
-  tuitor forget <track> [--yes]  delete a course and everything under it (dry run without --yes)
+  tuitor forget "<topic>" [--yes]  delete a course and everything under it (dry run without --yes)
   tuitor login             sign in to Codex (ChatGPT) for the tutor (browser approval)
   tuitor logout            remove the stored Codex credential
   tuitor whoami            show whether a Codex credential is present (never the token)
@@ -469,7 +431,13 @@ if (import.meta.main) {
   // A failure the commands do not handle themselves (the daemon does not start, the connection is
   // lost) is one line for the learner, not a stack trace.
   try {
-    const cmd = process.argv[2];
+    const [cmd, ...rest] = process.argv.slice(2);
+    // The course that `learn`, `model` and `forget` name: every word that is not a flag, so the quotes
+    // can be left out.
+    const course = rest
+      .filter((word) => !word.startsWith("--"))
+      .join(" ")
+      .trim();
     if (cmd === "--help" || cmd === "-h" || cmd === "help") {
       process.stdout.write(HELP);
     } else if (cmd === "--version" || cmd === "-v" || cmd === "version") {
@@ -490,25 +458,22 @@ if (import.meta.main) {
     } else if (cmd === "whoami") {
       runWhoami();
     } else if (cmd === "doctor") {
-      await runDoctor();
+      const { runDoctor } = await import("./doctor");
+      if (!(await runDoctor())) process.exitCode = 1;
     } else if (cmd === "mcp") {
+      const { runMcp } = await import("./mcp");
       await runMcp();
     } else if (cmd === "learn") {
-      // The topic is the first non-flag positional, so a flag is never mistaken for a Track named
-      // "--mastery".
-      const rest = process.argv.slice(3);
-      const mastery = rest.includes("--mastery");
-      const topic = rest.find((a) => !a.startsWith("--"));
-      if (!topic) {
+      if (!course) {
         process.stderr.write('usage: tuitor learn "<topic>" [--mastery]\n');
         process.exit(2);
       }
-      await runLearn(topic, process.env, { mastery });
+      await runLearn(course, process.env, { mastery: rest.includes("--mastery") });
     } else if (cmd === "ask") {
       // `tuitor ask "<question>"`: the quick-answer posture (G1). The question is the remaining args
       // joined, so an unquoted multi-word question still works (a bare `tuitor ask` with no question is a
       // usage error, never an empty Track).
-      const question = process.argv.slice(3).join(" ").trim();
+      const question = rest.join(" ").trim();
       if (!question) {
         process.stderr.write('usage: tuitor ask "<question>"\n');
         process.exit(2);
@@ -519,16 +484,13 @@ if (import.meta.main) {
     } else if (cmd === "review") {
       await runReview();
     } else if (cmd === "model") {
-      await runModel(process.argv[3]);
+      await runModel(course || undefined);
     } else if (cmd === "forget") {
-      // forget <track> [--yes]: the flag may appear before or after the track arg. The track is the
-      // first non-flag positional; --yes anywhere arms the real delete (without it, a dry-run preview).
-      const rest = process.argv.slice(3);
-      const yes = rest.includes("--yes");
-      // The track is the first NON-flag positional, so a stray flag (e.g. --force) is never mistaken for
-      // a Track named "--force" on this destructive command.
-      const track = rest.find((a) => !a.startsWith("--"));
-      await runForget(track, yes);
+      if (!course) {
+        process.stderr.write('usage: tuitor forget "<topic>" [--yes]\n');
+        process.exit(2);
+      }
+      await runForget(course, rest.includes("--yes"));
     } else if (cmd === undefined) {
       await runHome();
     } else {

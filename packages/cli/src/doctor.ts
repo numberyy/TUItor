@@ -11,27 +11,19 @@ import {
   readProviderConfig,
   verifyCodexCredential,
 } from "@tuitor/agent";
-import { resolvePaths } from "@tuitor/daemon";
+import { resolvePaths } from "@tuitor/daemon/paths";
 import { UsageReport } from "@tuitor/schemas";
 
-// `tuitor doctor` (v0.5 "It ships" first-run experience): a plain-readable health report so a learner
-// can tell, before a lesson, whether their terminal renders the TUI well and whether the tutor will
-// actually answer — or exactly what to run if not. The bug it heads off: a logged-in learner who never
-// set TUITOR_AGENT_PROVIDER used to hit an infinite "tutor is thinking" frame; doctor names the fix.
+// `tuitor doctor`: a plain-readable health report, so a learner can tell before a lesson whether their
+// terminal renders the TUI well and whether the tutor will actually answer, or exactly what to run if not.
 //
-// Two halves, both honest:
 //   TERMINAL — truecolor, TERM and multiplexer. Reads env only, so it runs on a dumb terminal.
 //   TUTOR — which provider and model resolve (or the actionable error), a live check that the model
 //     answers, the Codex credential presence + the non-secret accountId (NEVER the token), whether
 //     ANTHROPIC_API_KEY is set.
-//   CACHE — whether the provider prompt cache is actually hitting. ADR-0011's whole economics rests
-//     on the frozen prefix being cache-read every turn; nothing else measures it, so a silent miss
-//     re-bills the full prefix on every wake. Doctor reads the most recent session's journaled
-//     reportUsage rows (the durable record — the daemon's in-memory cumulative dies with the session)
-//     and reports the read-from-cache share of input-side tokens. Three honest outcomes: a measured
-//     number; a WARNING when reads are ~0 across turns (the frozen-prefix promise is being broken
-//     somewhere); or "provider reports no cache telemetry" when the payloads carried no cache fields
-//     at all — NEVER a faked number in that case.
+//   CACHE — the share of the last session's input tokens that the provider read from its prompt cache,
+//     from the journaled reportUsage rows (the daemon's in-memory total dies with the session). When the
+//     provider sent no cache fields it says so, never a faked number.
 // Then a clear "you are good to go" or the exact next step. doctor NEVER throws — it REPORTS a missing
 // provider; the resolution is computed in the thin command and handed in, so the formatter is a pure
 // function of (env, status), testable with no process globals or filesystem.
@@ -54,9 +46,8 @@ export type DoctorStatus = {
   // use the model, pi's catalog does not list it, or the server rejected a sign-in that has not
   // expired yet — so the verdict is NOT "good to go".
   modelCheck?: ModelCheck;
-  // The prompt-cache health read off the journal (ADR-0011 economics made measurable). Optional so
-  // the pure formatter stays callable without it (and older callers change nothing — additive);
-  // runDoctor always supplies it. Telemetry only: it never gates the "good to go" verdict.
+  // The prompt-cache health read off the journal. Optional so the pure formatter stays callable without
+  // it; runDoctor always supplies it. Telemetry only: it never gates the "good to go" verdict.
   cache?: CacheHealth;
 };
 
@@ -106,14 +97,6 @@ export function analyzeCacheHealth(reports: UsageReport[]): CacheHealth {
     freshTokens,
     hitRatio: readTokens / denominator,
   };
-}
-
-// A broken cache: two or more measured turns and essentially nothing read back. The FIRST turn of a
-// session legitimately reads nothing (it writes the cache), so one turn proves nothing; from the
-// second turn on, the frozen prefix should be a cache read — ~0 across turns means the promise is
-// being broken somewhere (a mutating tool list or prefix busts the cache; ADR-0011).
-export function cacheBroken(cache: CacheHealth): boolean {
-  return cache.kind === "measured" && cache.turns >= 2 && cache.hitRatio < 0.01;
 }
 
 // Read the most recent session's journaled reportUsage rows and fold them (analyzeCacheHealth).
@@ -211,11 +194,7 @@ export function buildDoctorReport(
     );
   }
 
-  // The prompt-cache health (ADR-0011 economics). Rendered only when the thin command supplied a
-  // read (runDoctor always does; a bare formatter call without one prints no CACHE section).
-  if (status.cache !== undefined) {
-    lines.push("", "CACHE", ...cacheLines(status.cache));
-  }
+  if (status.cache !== undefined) lines.push("", "CACHE", cacheLine(status.cache));
 
   lines.push("");
   // "Good to go" requires that a provider resolves AND that every live check that ran passed —
@@ -233,6 +212,7 @@ export function buildDoctorReport(
       (env.TUITOR_AGENT_MODEL?.length ?? 0) > 0
         ? "Unset TUITOR_AGENT_MODEL to use the default, or set it to a model your account can use."
         : "Set TUITOR_AGENT_MODEL to a model your account can use.",
+      "If you set it after the daemon started, run `tuitor stop` first.",
     );
   } else if (status.provider !== undefined) {
     lines.push(
@@ -249,61 +229,34 @@ export function buildDoctorReport(
   return lines.join("\n");
 }
 
-// The CACHE section body: one measured line, or the one honest sentence for each non-measured
-// state. The broken-cache WARNING names what it means economically (every turn re-bills the full
-// prefix) and where to look (the frozen prefix / tool list must be changing between turns) — a
-// number with no diagnosis would leave the reader nowhere.
-function cacheLines(cache: CacheHealth): string[] {
+function cacheLine(cache: CacheHealth): string {
   switch (cache.kind) {
     case "no-usage":
-      return ["  prompt cache: no session usage recorded yet (runs after your first lesson)"];
+      return "  prompt cache: no session usage recorded yet (runs after your first lesson)";
     case "unreadable":
-      return [`  prompt cache: could not read the journal — ${cache.detail}`];
+      return `  prompt cache: could not read the journal — ${cache.detail}`;
     case "no-telemetry":
-      return [
-        `  prompt cache: provider reports no cache telemetry (${cache.turns} turn${
-          cache.turns === 1 ? "" : "s"
-        } of usage, no cache fields) — cache health cannot be measured`,
-      ];
-    case "measured": {
-      const pct = `${Math.round(cache.hitRatio * 100)}%`;
-      const line =
+      return `  prompt cache: provider reports no cache telemetry (${cache.turns} turn${
+        cache.turns === 1 ? "" : "s"
+      } of usage, no cache fields) — cache health cannot be measured`;
+    case "measured":
+      return (
         `  prompt cache (last session, ${cache.turns} turn${cache.turns === 1 ? "" : "s"}): ` +
-        `${pct} of input tokens read from cache ` +
-        `(${cache.readTokens} read / ${cache.writeTokens} written / ${cache.freshTokens} uncached)`;
-      if (cacheBroken(cache)) {
-        return [
-          line,
-          "  WARNING: the cache never hit across the session's turns — every turn re-billed the",
-          "  full prefix. The frozen-prefix promise (frozen tool list, append-only context) is",
-          "  being broken somewhere between turns.",
-        ];
-      }
-      if (cache.turns === 1) {
-        return [
-          line,
-          "  note: a single measured turn proves nothing — the first turn always writes the cache.",
-        ];
-      }
-      return [line];
-    }
+        `${Math.round(cache.hitRatio * 100)}% of input tokens read from cache ` +
+        `(${cache.readTokens} read / ${cache.writeTokens} written / ${cache.freshTokens} uncached)`
+      );
   }
 }
 
 // Resolve the (env, status) the pure report needs, then print it. NEVER throws on a missing provider:
 // readProviderConfig is run in a try/catch and the actionable message is REPORTED, not raised. The
 // Codex auth read is token-free (presence + accountId only). The data dir is threaded into env so
-// provider auto-detect reads the same auth.json the daemon's agent child will.
-export async function runDoctor(
-  env: Record<string, string | undefined> = process.env,
-  out: (s: string) => void = (s) => process.stdout.write(s),
-  // The live credential check, injectable so tests run network-free (the default makes pi's real OAuth
-  // refresh). Only invoked for the Codex provider — the one whose presence does not imply validity.
-  verify: (dataDir: string) => Promise<{ ok: boolean; detail: string }> = verifyCodexCredential,
-  // The live model check, injectable for the same reason (the default sends one tiny request). Runs
-  // only after the credential check passed, so a dead token is reported as a sign-in problem.
-  probe: (config: ProviderModelConfig, dataDir: string) => Promise<ModelCheck> = probeModel,
-): Promise<void> {
+// provider auto-detect reads the same auth.json the daemon's agent child will. Resolves to whether the
+// tutor can answer. The live credential check (a real OAuth refresh) runs only for the Codex provider,
+// whose presence does not imply validity; the model check (one tiny request) runs only after the
+// provider and the sign-in passed, so a dead token is reported as a sign-in problem.
+export async function runDoctor(): Promise<boolean> {
+  const env = process.env;
   const { dataDir, dbPath } = resolvePaths(env);
   const envWithDir = { ...env, TUITOR_DATA_DIR: dataDir };
   let config: ProviderModelConfig | undefined;
@@ -314,9 +267,9 @@ export async function runDoctor(
     error = (e as Error).message;
   }
   const provider = config?.provider;
-  const liveCheck = provider === CODEX_PROVIDER ? await verify(dataDir) : undefined;
+  const liveCheck = provider === CODEX_PROVIDER ? await verifyCodexCredential(dataDir) : undefined;
   const modelCheck =
-    config !== undefined && (liveCheck?.ok ?? true) ? await probe(config, dataDir) : undefined;
+    config !== undefined && (liveCheck?.ok ?? true) ? await probeModel(config, dataDir) : undefined;
   const status: DoctorStatus = {
     provider,
     model: config && { id: config.model, reasoningEffort: config.reasoningEffort },
@@ -328,5 +281,6 @@ export async function runDoctor(
     // a live daemon, and it reports its own failure inside the CacheHealth rather than throwing.
     cache: readCacheHealth(dbPath),
   };
-  out(`${buildDoctorReport(envWithDir, status)}\n`);
+  process.stdout.write(`${buildDoctorReport(envWithDir, status)}\n`);
+  return modelCheck?.ok === true;
 }

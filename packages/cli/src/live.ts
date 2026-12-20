@@ -9,8 +9,8 @@ import {
   Shell,
 } from "@tuitor/renderer";
 import { type DispatchContext, type DispatchResponse, TrackState } from "@tuitor/schemas";
-import { type Conn, call, nextLiveOp, subscribeLive } from "./client";
-import { type ScreenDeps, sessionScreen } from "./screen";
+import { type Conn, call, nextLiveOp } from "./client";
+import { sessionScreen } from "./screen";
 
 // The CLI live session: `tuitor learn`, `tuitor ask`, `tuitor resume` and `tuitor` run the renderer IN
 // THIS process and subscribe to the daemon's live-screen push topic. The daemon stays authoritative:
@@ -41,37 +41,22 @@ export class SocketDispatchClient implements DispatchClient {
   }
 }
 
-// A live session's deterministic seams. The clock is the wall clock (the CLI is a client; replay
-// determinism rides the daemon's own journaled nowMs), injected so a recorded session is testable.
-export type LiveDeps = ScreenDeps & {
-  clock?: () => number;
-};
-
 export type LiveSession = {
-  // The Shell the lesson prints on — exposed so the integration test asserts rendered frames and
-  // drives the composer.
+  // The Shell the lesson prints on: runLiveSession shows its opening notices there.
   shell: Shell;
-  client: SocketDispatchClient;
   // The Socratic lesson on screen; runLiveSession sends an `ask` sitting's question through it.
   lesson: Lesson;
   // Resolves once the session has ended (the learner quit, or the source/driver stopped) and the
   // terminal is restored. Awaited by the CLI command so it parks until the learner leaves.
   done: Promise<void>;
-  // End the session cleanly: stop the driver, destroy the renderer (daemon keeps running; the agent
-  // stops on session close). Idempotent.
-  stop(): void;
 };
 
 // Stand up the live session: a renderer in this process, a Shell with the composer, and the live
-// driver fed by the socket push stream.
-export async function startLiveSession(
-  conn: Conn,
-  session: string,
-  deps: LiveDeps = {},
-): Promise<LiveSession> {
-  const clock = deps.clock ?? Date.now;
-  const { renderer, closed } = await sessionScreen(conn, session, deps);
-  const client = new SocketDispatchClient(conn, session, clock);
+// driver fed by the socket push stream. The caller has sent subscribeLive on `conn`. The clock is the
+// wall clock: the CLI is a client, and replay determinism rides the daemon's own journaled nowMs.
+export async function startLiveSession(conn: Conn, session: string): Promise<LiveSession> {
+  const { renderer, closed } = await sessionScreen(conn, session);
+  const client = new SocketDispatchClient(conn, session, Date.now);
   const submit = (text: string): void => {
     driver.lesson.submit(text).catch((e) => shell.showNotice(`Not sent: ${String(e)}`, "error"));
   };
@@ -80,20 +65,16 @@ export async function startLiveSession(
       .nextStep()
       .catch((e) => shell.showNotice(`No step opened: ${String(e)}`, "error"));
   };
-  const shell = new Shell(renderer, { input: { submit, empty }, clock });
+  const shell = new Shell(renderer, { input: { submit, empty } });
   const source: LiveSource = { next: () => nextLiveOp(conn) };
   const driver = driveLive(shell, client, source);
-  subscribeLive(conn, session);
   // The lesson so far comes from the record, not from pushes: a fresh lesson, a resume and a restarted
   // daemon all paint the same way. Pushes that arrive before this reply are newer, and the Lesson keeps
   // the newer state.
   const pulled = (await client.call({ method: "trackState", params: {} })).result;
   if (pulled.outcome === "ok") driver.lesson.apply(TrackState.parse(pulled.value), []);
   else shell.showNotice(`The lesson could not be read: ${JSON.stringify(pulled)}`, "error");
-  // The status bar (keys and the session's tokens) shows from the start, not only after a model call.
-  await driver
-    .refreshStatusBar()
-    .catch((e) => shell.showNotice(`The status bar could not be read: ${String(e)}`, "error"));
+  driver.showKeys();
   // Focus the composer on startup so a keyboard learner can type to the tutor at once — opentui
   // autofocuses only on a mouse click — unless an open code question's editor took focus. Tab (below)
   // cycles focus between them.
@@ -162,5 +143,5 @@ export async function startLiveSession(
       const why = await lost;
       if (why !== undefined) process.stderr.write(`tuitor: your code was not kept: ${why}\n`);
     });
-  return { shell, client, lesson: driver.lesson, done, stop };
+  return { shell, lesson: driver.lesson, done };
 }

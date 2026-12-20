@@ -11,14 +11,17 @@ Requires [Bun](https://bun.sh) 1.3.14 or newer (the repo pins versions — opent
 ```sh
 bun install
 bun link            # or ./install.sh — puts `tuitor` on your PATH
-bun test            # unit tests + golden char-frames + replay fixtures
+bun test            # all tests
+bun run check       # types, lint and the three parts of the tests at the same time (CI runs the parts on three runners)
 bun run typecheck   # tsc --noEmit
 bun run lint        # biome
 ```
 
-The whole suite is **zero-token by construction** — a deterministic scripted agent and recorded
-fixtures carry the integration load, so `bun test` never makes an API call and runs in CI on every
-push. The live LLM is only exercised when you run `tuitor` yourself.
+**The main tests are journeys** (`packages/cli/test/e2e`): the real program in a real terminal, with its
+own daemon and tutor process. The test types keys, reads the screen and plays the ChatGPT server, so no
+test reaches the internet or spends a token. A change that a learner can notice belongs in a journey. A
+unit test is for what a journey cannot show at a fair cost: rules with many cases, limits of the sandbox,
+and data that could be lost. The live LLM is only exercised when you run `tuitor` yourself.
 
 ## The shape of the codebase
 
@@ -42,7 +45,7 @@ them needs to say so:
 ## Per-PR checklist
 
 1. Schemas changed? Versioned, with a changelog line.
-2. New behavior? A test (property / golden-frame / replay fixture) covers it.
+2. New behavior? A journey shows it, and fails without it.
 3. Touches the tutor's prompt? It stays small and stable: the state block changes per turn, the
    prompt does not.
 4. Runs code? Only in the sandbox, and an honesty note says what is and is not a boundary.

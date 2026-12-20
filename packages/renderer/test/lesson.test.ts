@@ -6,9 +6,9 @@ import { LiveDriver } from "../src/livedriver";
 import { Shell, type ShellTicker } from "../src/shell";
 import { ScriptedClient, settle, setupRenderer } from "./helpers";
 
-// The Socratic lesson on screen (spec 12 §6.6), driven by `track` and `text` ops through the live
-// driver, with no daemon: the skill map, the exchanges as transcript lines, the thinking line
-// from `owed`, and the composer's `answer` calls.
+// The Socratic lesson on screen (spec 12 §6.6), driven by `track` ops through the live driver, with no
+// daemon: the cases that no journey reaches — one whole frame, pictures with and without a terminal
+// that shows real pictures, a late old state, the code editor's edge cases, and the solution steps.
 
 const NO_TICKS: ShellTicker = { start: () => ({}), stop: () => {} };
 
@@ -73,8 +73,8 @@ afterEach(() => {
   for (const d of disposers.splice(0)) d();
 });
 
-async function lesson(client = new ScriptedClient(), width = 80) {
-  const setup = await setupRenderer(width, 30);
+async function lesson(client = new ScriptedClient()) {
+  const setup = await setupRenderer(80, 30);
   const shell = new Shell(setup.renderer, {
     input: { submit: () => {} },
     ticker: NO_TICKS,
@@ -90,16 +90,6 @@ async function lesson(client = new ScriptedClient(), width = 80) {
   };
   return { driver, client, frame, shell, input: setup.mockInput };
 }
-
-test("a fresh Track says what comes next, with the thinking line: no map, no question", async () => {
-  const { driver, frame } = await lesson();
-  driver.apply({ type: "track", state: state([]), changes: [] });
-  const f = await frame();
-  expect(f).toContain("tutor is thinking");
-  expect(f).toContain("The tutor plans your course");
-  expect(f).toContain("or type `just tell me` if you do not know.");
-  expect(f).not.toContain("Placement test");
-});
 
 test("an attach paints the map, the history and the open question, and ends the thinking line", async () => {
   const { driver, frame } = await lesson();
@@ -121,32 +111,6 @@ test("an attach paints the map, the history and the open question, and ends the 
   expect(f).toContain("B  anywhere");
   expect(f).not.toContain("tutor is thinking");
   expect(f).toMatchSnapshot();
-});
-
-test("a wide window shows the whole skill map beside the transcript, with the open Concept marked", async () => {
-  const { driver, frame } = await lesson(new ScriptedClient(), 120);
-  driver.apply({ type: "track", state: state([Q1]), changes: [] });
-  const f = await frame();
-  expect(f).toContain("Placement test 1/4 · target level 4");
-  expect(f).toMatch(/▸ rule out half {10}━━─── 2\?/);
-  expect(f).toMatch(/ {2}why log n {14}───── 0\/5/);
-  expect(f).toMatchSnapshot();
-});
-
-test("a teaching question says its Concept and what its Level asks; a re-test says it is one", async () => {
-  const { driver, frame } = await lesson();
-  const teach: Exchange = { ...Q1, phase: "teach", explain: "One step halves `lo..hi`." };
-  const retest: Exchange = { ...Q2, phase: "teach", retestOf: 1 };
-  driver.apply({ type: "track", state: state([teach], { phase: "teach" }), changes: [] });
-  expect(await frame()).toContain("rule out half · level 2: explain it in your own words");
-  expect(await frame()).toContain("One step halves `lo..hi`.");
-  const answered: Exchange = { ...teach, reply: { kind: "tellMe" } };
-  driver.apply({
-    type: "track",
-    state: state([answered, retest], { phase: "teach" }),
-    changes: [],
-  });
-  expect(await frame()).toContain("A question from earlier (re-test) · target stays in range");
 });
 
 const TREE: Exchange = {
@@ -210,25 +174,6 @@ test("a formula is text, and a picture in a terminal that shows real pictures", 
   expect(row("Where does 5 go?") - row("Placement test")).toBeGreaterThanOrEqual(4);
 });
 
-test("pushes print each line once, in order: reply, verdict, level change, next question", async () => {
-  const { driver, frame } = await lesson();
-  driver.apply({ type: "track", state: state([Q1]), changes: [] });
-  const replied: Exchange = { ...Q1, reply: { kind: "text", text: "half" } };
-  driver.apply({ type: "track", state: state([replied]), changes: [] });
-  driver.apply({
-    type: "track",
-    state: state([{ ...replied, verdict: "correct" }, Q2]),
-    changes: [{ concept: "halving", label: "rule out half", from: "0", to: "2?" }],
-  });
-  const f = await frame();
-  const at = (needle: string) => f.indexOf(needle);
-  expect(f.match(/❯ half/g)?.length).toBe(1);
-  expect(f.match(/What does one comparison/g)?.length).toBe(1);
-  expect(at("❯ half")).toBeLessThan(at("✓ Right"));
-  expect(at("✓ Right")).toBeLessThan(at("▲ rule out half: level 0 → 2?"));
-  expect(at("▲ rule out half: level 0 → 2?")).toBeLessThan(at("Where can the target be?"));
-});
-
 test("a state older than the one on screen is dropped (no stale thinking line)", async () => {
   const { driver, frame } = await lesson();
   driver.apply({ type: "track", state: state([Q1]), changes: [] });
@@ -236,63 +181,6 @@ test("a state older than the one on screen is dropped (no stale thinking line)",
   const f = await frame();
   expect(f).not.toContain("tutor is thinking");
   expect(f).toContain("What does one comparison rule out?");
-});
-
-test("the composer sends answers; 'just tell me' is a tellMe; 'show progress' prints the map", async () => {
-  const client = new ScriptedClient([{ method: "answer", reply: { ok: { recorded: true } } }]);
-  const { driver, frame } = await lesson(client);
-  driver.apply({ type: "track", state: state([Q1]), changes: [] });
-  await driver.lesson.submit("half the range");
-  expect(client.last("answer")?.params).toEqual({ kind: "text", text: "half the range" });
-  await driver.lesson.submit("Just tell me");
-  expect(client.last("answer")?.params).toEqual({ kind: "tellMe" });
-  driver.lesson.submit("show progress");
-  expect(client.count("answer")).toBe(2);
-  const f = await frame();
-  expect(f).toContain("Placement test 1/4 · target level 4");
-  expect(f).toContain("why log n");
-});
-
-test("a new question takes focus back to the composer from the neutral state", async () => {
-  const { driver, shell } = await lesson();
-  driver.apply({ type: "track", state: state([Q1]), changes: [] });
-  shell.input?.blur();
-  const answered: Exchange = { ...Q1, reply: { kind: "tellMe" } };
-  driver.apply({ type: "track", state: state([answered]), changes: [] });
-  shell.input?.blur();
-  driver.apply({ type: "track", state: state([answered, Q2]), changes: [] });
-  expect(shell.input?.focused).toBe(true);
-});
-
-test("a reply the daemon does not record says so and shows the tutor is asked to go on", async () => {
-  const client = new ScriptedClient([{ method: "answer", reply: { ok: { recorded: false } } }]);
-  const { driver, frame } = await lesson(client);
-  driver.apply({
-    type: "track",
-    state: state([{ ...Q1, reply: { kind: "tellMe" } }]),
-    changes: [],
-  });
-  await driver.lesson.submit("hello?");
-  await settle();
-  const f = await frame();
-  expect(f).toContain('"hello?" was not taken as an answer');
-  expect(f).toContain("tutor is thinking");
-});
-
-test("an ask sitting echoes the question, and the tutor's text answer ends the thinking line", async () => {
-  const client = new ScriptedClient([{ method: "answer", reply: { ok: { recorded: false } } }]);
-  const { driver, frame } = await lesson(client);
-  driver.apply({ type: "track", state: state([], { posture: "answer" }), changes: [] });
-  await driver.lesson.submit("what is big-O of binary search?");
-  let f = await frame();
-  expect(f).toContain("❯ what is big-O of binary search?");
-  expect(f).toContain("Quick question  nothing is recorded");
-  expect(f).toContain("tutor is thinking");
-  expect(f).not.toContain("was not taken as an answer");
-  driver.apply({ type: "text", text: "O(log n): each step halves the range." });
-  f = await frame();
-  expect(f).toContain("┃ O(log n): each step halves the range.");
-  expect(f).not.toContain("tutor is thinking");
 });
 
 const STARTER = "function sum(xs) {\n  // your code\n}";
@@ -355,63 +243,6 @@ test("the editor's whole frame shows on a small window, also when its code wraps
   expect(await editorRows()).toBe(19);
 });
 
-test("a code question opens its editor: ctrl-r runs the code, ctrl-s sends it, the reply shows the tests", async () => {
-  const client = new ScriptedClient([
-    {
-      method: "runCode",
-      reply: {
-        ok: {
-          version: 1,
-          ok: true,
-          output: "printed 3",
-          truncated: false,
-        },
-      },
-    },
-    { method: "answer", reply: { ok: { recorded: true } } },
-  ]);
-  const { driver, frame, input } = await lesson(client);
-  driver.apply({ type: "track", state: state([CODE_Q], { phase: "teach" }), changes: [] });
-  let f = await frame();
-  expect(f).toContain("┃ Write sum(xs).");
-  expect(f).toContain("The app runs these tests on your code:");
-  expect(f).toContain("sum([]) === 0");
-  expect(f).toContain("─ JavaScript ─");
-  expect(f).toContain("ctrl-s submit   ctrl-r run   tab leave");
-  expect(f).toContain("function sum(xs) {");
-  // The editor has focus, and the lesson's Tab target is its textarea.
-  expect(driver.active()).toBe(driver.lesson.codeEditor);
-  expect(driver.lesson.codeEditor?.focused).toBe(true);
-  // End goes to the end of the line, not of the whole code, and stays there; Home likewise.
-  input.pressKey("END");
-  input.pressKey("END");
-  expect(driver.lesson.codeEditor?.logicalCursor).toMatchObject({ row: 0, col: 18 });
-  input.pressArrow("down");
-  input.pressKey("HOME");
-  input.pressKey("HOME");
-  expect(driver.lesson.codeEditor?.logicalCursor).toMatchObject({ row: 1, col: 0 });
-  input.pressKey("r", { ctrl: true });
-  await settle();
-  expect(client.last("runCode")?.params).toEqual({ source: STARTER, language: "js" });
-  f = await frame();
-  expect(f).toContain("> printed 3");
-  input.pressKey("s", { ctrl: true });
-  await settle();
-  expect(client.last("answer")?.params).toEqual({ kind: "code", code: STARTER });
-  const answered: Exchange = {
-    ...CODE_Q,
-    reply: { kind: "code", code: STARTER, run: { passed: [true, false] } },
-    verdict: "partial",
-  };
-  driver.apply({ type: "track", state: state([answered], { phase: "teach" }), changes: [] });
-  f = await frame();
-  expect(f).toContain("~ Partly right");
-  expect(f).toContain("1 of 2 tests pass");
-  expect(f).toContain("✗ sum([]) === 0");
-  expect(f).not.toContain("ctrl-s submit");
-  expect(driver.lesson.codeEditor).toBeUndefined();
-});
-
 test("a message during a code question takes the unfinished code with it, and the code stays on screen", async () => {
   const client = new ScriptedClient([
     { method: "answer", reply: { ok: { recorded: true } } },
@@ -423,14 +254,19 @@ test("a message during a code question takes the unfinished code with it, and th
   await frame();
   // Nothing written yet: the message goes alone.
   await driver.lesson.submit("what is xs?");
-  expect(client.last("answer")?.params).toEqual({ kind: "text", text: "what is xs?" });
+  expect(client.last("answer")?.params).toEqual({ kind: "text", text: "what is xs?", turn: 1 });
   input.pressKey("END");
   await input.typeText(" let t = 0;");
   const draft = "function sum(xs) { let t = 0;\n  // your code\n}";
   await driver.lesson.tellMe();
-  expect(client.last("answer")?.params).toEqual({ kind: "tellMe", draft });
+  expect(client.last("answer")?.params).toEqual({ kind: "tellMe", draft, turn: 1 });
   await driver.lesson.submit("how do I loop?");
-  expect(client.last("answer")?.params).toEqual({ kind: "text", text: "how do I loop?", draft });
+  expect(client.last("answer")?.params).toEqual({
+    kind: "text",
+    text: "how do I loop?",
+    draft,
+    turn: 1,
+  });
 
   const asked: Exchange = { ...CODE_Q, reply: { kind: "text", text: "how do I loop?", draft } };
   driver.apply({ type: "track", state: state([asked], { phase: "teach" }), changes: [] });
@@ -445,6 +281,29 @@ test("a message during a code question takes the unfinished code with it, and th
       "  }",
     ].join("\n"),
   );
+});
+
+test("an answer to a question that is not open any more: the screen shows the open one and keeps the code", async () => {
+  const refusal = { refused: "answer", reason: "the open question is another one", permitted: [] };
+  const replied: Exchange = { ...CODE_Q, reply: { kind: "tellMe" } };
+  const client = new ScriptedClient([
+    { method: "answer", reply: { refusal } },
+    { method: "trackState", reply: { ok: state([replied, Q2], { phase: "teach" }) } },
+  ]);
+  const { driver, frame, input } = await lesson(client);
+  driver.apply({ type: "track", state: state([CODE_Q], { phase: "teach" }), changes: [] });
+  await frame();
+  input.pressKey("END");
+  await input.typeText(" let t = 0;");
+  input.pressKey("s", { ctrl: true });
+  await settle();
+  expect(driver.lesson.codeEditor).toBeUndefined();
+  const f = await frame();
+  const at = (needle: string) => f.indexOf(needle);
+  expect(at("Not sent: the open question is another one")).toBeGreaterThan(-1);
+  expect(at("Where can the target be?")).toBeGreaterThan(at("Not sent"));
+  expect(at("Your code (not submitted, so not graded):")).toBeGreaterThan(at("Not sent"));
+  expect(at("function sum(xs) { let t = 0;")).toBeGreaterThan(-1);
 });
 
 test("a quit keeps the code that the daemon does not have yet; the editor opens with kept code", async () => {
@@ -499,45 +358,6 @@ const PROBLEM: Exchange = {
   },
 };
 
-test("Enter with no text opens the next step below the question, and the rest is for the learner", async () => {
-  const client = new ScriptedClient();
-  const { driver, frame } = await lesson(client);
-  const show = (over: Partial<Exchange>) =>
-    driver.apply({
-      type: "track",
-      state: state([{ ...PROBLEM, ...over }], { phase: "teach" }),
-      changes: [],
-    });
-  show({});
-  let f = await frame();
-  expect(f).toContain("press enter for step 1 of 3");
-  expect(f).not.toContain("Put 3 at the end.");
-  await driver.lesson.nextStep();
-  expect(client.last("showStep")?.params).toEqual({ turn: 1, step: 1 });
-
-  show({ stepsSeen: 1 });
-  f = await frame();
-  expect(f).toContain("Step 1 of 3  Put 3 at the end.");
-  expect(f).toContain("press enter for step 2 of 3");
-  show({ stepsSeen: 2 });
-  f = await frame();
-  expect(f.match(/Step 1 of 3/g)).toHaveLength(1);
-  expect(f).toContain("Step 2 of 3  Swap 3 and 9.");
-  expect(f).not.toContain("Swap 3 and 5.");
-  expect(f).toContain("You do the rest.");
-  // A resume paints the steps the same way.
-  const resumed = await lesson();
-  const exchange = { ...PROBLEM, stepsSeen: 2 };
-  resumed.driver.apply({
-    type: "track",
-    state: state([exchange], { phase: "teach" }),
-    changes: [],
-  });
-  expect(await resumed.frame()).toBe(f);
-  await driver.lesson.nextStep();
-  expect(client.count("showStep")).toBe(1);
-});
-
 test("Enter pressed again on the sent answer opens no step", async () => {
   const client = new ScriptedClient([{ method: "answer", reply: { ok: { recorded: true } } }]);
   const { driver } = await lesson(client);
@@ -561,17 +381,4 @@ test("the other steps show after a right answer or just tell me, and not after a
   expect(await shown({ reply: { kind: "tellMe" } })).toEqual([1, 2, 3]);
   expect(await shown({ reply, verdict: "wrong" })).toEqual([1]);
   expect(await shown({ reply })).toEqual([1]);
-});
-
-test("a step that cannot open says why", async () => {
-  const refused = {
-    refused: "showStep",
-    reason: "question 1 is not the open question",
-    permitted: [],
-  };
-  const client = new ScriptedClient([{ method: "showStep", reply: { refusal: refused } }]);
-  const { driver, frame } = await lesson(client);
-  driver.apply({ type: "track", state: state([PROBLEM], { phase: "teach" }), changes: [] });
-  await driver.lesson.nextStep();
-  expect(await frame()).toContain("No step opened: question 1 is not the open question");
 });

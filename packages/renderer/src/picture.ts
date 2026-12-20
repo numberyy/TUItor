@@ -3,10 +3,11 @@ import {
   CliRenderEvents,
   type CliRenderer,
   ImageRenderable,
+  NativeImage,
   RenderableEvents,
   TextRenderable,
 } from "@opentui/core";
-import { drawPicture } from "@tuitor/picture";
+import { drawSvg, pictureSvg } from "@tuitor/picture";
 import { type Picture, pictureData } from "@tuitor/schemas";
 import { muted, prose, theme } from "./theme";
 
@@ -59,9 +60,25 @@ export function pictureView(renderer: CliRenderer, picture: Picture): BoxRendera
   });
 
   try {
-    const { png, width, height } = drawPicture(picture, theme);
-    size = { width, height };
-    image.source = png;
+    const svg = pictureSvg(picture, theme);
+    size = svg;
+    const draw = (): void => {
+      try {
+        const { pixels, width, height } = drawSvg(svg);
+        const source = NativeImage.fromRgba(pixels, width, height);
+        image.source = source;
+        source.dispose();
+      } catch (e) {
+        fail(e);
+      }
+    };
+    // A course opens with its last 40 questions, and a picture takes about 15 ms to draw: each is drawn
+    // after the first frame that paints it, so that its question does not wait. opentui does not paint
+    // what is far from the visible part, once the transcript has 16 blocks or lines.
+    image.renderBefore = () => {
+      image.renderBefore = undefined;
+      process.nextTick(draw);
+    };
   } catch (e) {
     fail(e);
     return box;

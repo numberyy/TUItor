@@ -36,10 +36,11 @@ export type Welcome = z.infer<typeof Welcome>;
 
 // The handshake's refusal frame. A version mismatch, a malformed Hello, or any frame sent
 // before the Hello produces this, carrying the daemon's own version so the client can
-// report the gap; the daemon disconnects immediately after.
+// report the gap; the daemon disconnects immediately after. Any version parses here: an older daemon
+// that still runs after an update sends its own.
 export const HandshakeRefusal = z.object({
   kind: z.literal("handshake_refusal"),
-  protocolVersion: z.literal(PROTOCOL_VERSION),
+  protocolVersion: z.number().int(),
   refusal: Refusal,
 });
 export type HandshakeRefusal = z.infer<typeof HandshakeRefusal>;
@@ -97,8 +98,8 @@ export const LiveOp = z.discriminatedUnion("type", [
   // A message from the tutor that is not a turn: the answer in an `ask` session, or why a turn failed.
   // The agent forwards it (agentText); the renderer prints it as a `tutor ›` line.
   z.object({ type: z.literal("text"), text: z.string() }),
-  // Live in-flight usage for the thinking line — a mirror of the journaled `reportUsage`, which stays the
-  // source of the status bar's total. Cost shown only when an adapter priced the turn.
+  // The session's usage so far, after each model call: the status bar shows it. Cost shown only when an
+  // adapter priced the turn.
   z.object({ type: z.literal("usage"), totalTokens: z.number(), costUsd: z.number().optional() }),
 ]);
 export type LiveOp = z.infer<typeof LiveOp>;

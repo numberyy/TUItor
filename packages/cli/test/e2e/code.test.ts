@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { choice, Learner, PLAN } from "./harness";
+
+let learner: Learner;
+beforeEach(() => {
+  learner = new Learner();
+});
+afterEach(() => learner.leave(), 15_000);
+
+const TALL = { rows: 80 };
+const ENTER = "\r";
+const BACKSPACE = "\x7f";
+const DOWN = "\x1b[B";
+const HOME = "\x1b[H";
+const END = "\x1b[F";
+const RUN = "\x12"; // ctrl-r
+const SUBMIT = "\x13"; // ctrl-s
+const CTRL_C = "\x03";
+
+// What request `n` (from 1) told the tutor's model: the last user message.
+function told(n: number): string {
+  const input = learner.requests[n - 1]?.body.input as { content: { text: string }[] }[];
+  return input.at(-1)?.content[0]?.text ?? "";
+}
+
+function twice(text: string, language: "js" | "ts", starter: string): object {
+  return {
+    concept: "insert",
+    targetLevel: 3,
+    form: "apply",
+    kind: "code",
+    text,
+    code: { language, starter, tests: ['twice("") === ""', 'twice("ab") === "abab"'] },
+    modelAnswer: "function twice(s) { return s + s; }",
+  };
+}
+
+test("a learner writes and runs code, finds it again after they leave, asks for help with it, and submits code", async () => {
+  learner.signIn();
+  learner.replies.push(
+    {
+      turn: {
+        plan: PLAN,
+        question: twice("Write twice(s): s joined to itself.", "js", "// your code"),
+      },
+    },
+    {
+      turn: {
+        question: twice("Finish twice(s).", "ts", "function twice(s: string) {\n  return\n}"),
+      },
+    },
+    { turn: { question: twice("Repair it.", "ts", "function twice(s: string) {\n  return s\n}") } },
+    { turn: { question: choice("remove", "Which key goes first?") } },
+  );
+  const lesson = learner.run(["learn", "Strings"], TALL);
+  await lesson.shows(
+    "The app runs these tests on your code:",
+    'twice("ab") === "abab"',
+    "─ JavaScript ─",
+    "// your code",
+    "Write your code above, or type",
+    "ctrl-s submit ctrl-r run tab leave",
+  );
+  lesson.type(`q = 1; while (true) {}${RUN}`);
+  await lesson.shows(
+    "error: the code ran too long and was stopped; look for a loop that does not end",
+  );
+  lesson.type(`${BACKSPACE} break } console.log("printed", q)${RUN}`);
+  await lesson.shows("> printed 1");
+  lesson.click("> printed 1");
+  lesson.click("─ JavaScript ─");
+  lesson.type(`; "x".repeat(300000)${ENTER}${RUN}`);
+  await lesson.shows("> printed 1", "… cut, too long to show", "=> xxx");
+  expect(await lesson.quit()).toBe(0);
+
+  const firstLine = 'q = 1; while (true) { break } console.log("printed", q); "x".repeat(300000)';
+  const second = learner.run(["resume"], TALL);
+  await second.shows(`${firstLine} // your code`);
+  second.type(`${DOWN}${END}${ENTER}function twice(s) {`);
+  await second.shows("function twice(s) {");
+  await second.closeWindow();
+
+  const third = learner.run(["resume"], TALL);
+  await third.shows(`${firstLine} // your code function twice(s) {`);
+  expect(learner.requests).toHaveLength(1);
+  third.type("\t\t");
+  await third.shows("enter send");
+  third.say("help me");
+  const helped = await third.shows(
+    `❯ help me Your code (not submitted, so not graded): ${firstLine} // your code function twice(s) {`,
+    "Finish twice(s).",
+    "─ TypeScript ─",
+  );
+  expect(helped).not.toContain("─ JavaScript ─");
+  const unfinished = JSON.stringify(`${firstLine}\n// your code\nfunction twice(s) {`);
+  expect(told(2)).toContain(`"help me", with their unfinished code ${unfinished} (not graded)\n`);
+
+  third.type(`${DOWN}${END}${END} s${SUBMIT}`);
+  await third.shows('~ Partly right 1 of 2 tests pass ✗ twice("ab") === "abab"', "Repair it.");
+  expect(told(3)).toContain(
+    `code ${JSON.stringify("function twice(s: string) {\n  return s\n}")} (1 of 2 tests pass; fails: twice("ab") === "abab")  -> partial`,
+  );
+  third.type(`${DOWN}${HOME}${HOME}s += s;${SUBMIT}`);
+  const passed = await third.shows("✓ Right 2 of 2 tests pass", "Which key goes first?");
+  expect(passed).not.toContain("─ TypeScript ─");
+  expect(learner.requests).toHaveLength(4);
+}, 60_000);
+
+const SWAPPED = {
+  kind: "graph",
+  caption: "The heap after one swap",
+  directed: false,
+  nodes: ["7", "1", "9", "8"],
+  edges: [
+    { from: 0, to: 1 },
+    { from: 0, to: 2 },
+    { from: 1, to: 3 },
+  ],
+};
+
+// A problem with its solution in three steps.
+function insertKey(key: number, picture?: object): object {
+  return {
+    concept: "insert",
+    targetLevel: 3,
+    form: "apply",
+    kind: "free",
+    text: `Insert ${key} into the heap [7, 8, 9]. What is the array?`,
+    steps: [
+      { text: `Put ${key} at the end.` },
+      { text: `Swap ${key} and 8.`, picture },
+      { text: `Swap ${key} and 7: [${key}, 7, 9, 8].` },
+    ],
+    modelAnswer: `[${key}, 7, 9, 8]`,
+  };
+}
+
+test("a learner opens the first steps of a solution and does the rest, which is more after a right answer", async () => {
+  learner.signIn();
+  learner.replies.push(
+    ...PLAN.map(({ id }, i) => ({
+      turn: {
+        ...(i === 0 ? { plan: PLAN } : {}),
+        question: choice(id, `What is true of ${id}?`),
+      },
+    })),
+    { turn: { question: insertKey(1, SWAPPED) } },
+    { turn: { grade: { verdict: "correct" }, question: insertKey(2) } },
+    { turn: { grade: { verdict: "wrong" }, question: insertKey(3) } },
+    { turn: { question: choice("remove", "Which key goes first?") } },
+  );
+  const lesson = learner.run(["learn", "Binary heaps"], TALL);
+  for (const { id } of PLAN) {
+    await lesson.shows(`What is true of ${id}?`);
+    lesson.say("A");
+  }
+  await lesson.shows("Insert 1 into the heap", "press enter for step 1 of 3");
+  lesson.type(ENTER);
+  await lesson.shows("Step 1 of 3 Put 1 at the end.", "press enter for step 2 of 3");
+  lesson.type(ENTER);
+  const both = await lesson.shows(
+    "Step 2 of 3 Swap 1 and 8.",
+    "The heap after one swap 7 – 1, 7 – 9, 1 – 8",
+    "You do the rest.",
+  );
+  expect(both.match(/Step 1 of 3/g)).toHaveLength(1);
+  lesson.type(ENTER + CTRL_C);
+  expect(await lesson.ended()).toBe(0);
+
+  const again = learner.run(["resume"], TALL);
+  const open = await again.shows("Put 1 at the end.", "Swap 1 and 8.", "You do the rest.");
+  expect(open).not.toContain("Step 3 of 3");
+  expect(learner.requests).toHaveLength(5);
+  again.say("[1, 7, 9, 8]");
+  await again.shows(
+    "✓ Right",
+    "Step 3 of 3 Swap 1 and 7",
+    "Insert 2 into the heap",
+    "press enter for step 1 of 3",
+  );
+  expect(told(6)).toContain("the learner opened 2 of 3 steps: Put 1 at the end. | Swap 1 and 8.");
+
+  again.type(`   ${ENTER}`);
+  await again.shows("Step 1 of 3 Put 2 at the end.");
+  again.type(`${ENTER}no idea${ENTER}`);
+  const missed = await again.shows(
+    "❯ no idea",
+    "✗ Not right",
+    "Insert 3 into the heap",
+    "press enter for step 1 of 3",
+  );
+  expect(missed).not.toContain("Swap 2 and");
+  expect(told(7)).toContain("the learner opened 1 of 3 steps: Put 2 at the end.\n");
+
+  again.type(ENTER);
+  await again.shows("Step 1 of 3 Put 3 at the end.", "press enter for step 2 of 3");
+  again.type(`just tell me${ENTER}${ENTER}`);
+  const told3 = await again.shows(
+    "❯ just tell me",
+    "Step 2 of 3 Swap 3 and 8.",
+    "Step 3 of 3 Swap 3 and 7",
+    "Which key goes first?",
+  );
+  expect(told3).not.toContain("No step opened");
+  expect(learner.requests).toHaveLength(8);
+}, 60_000);

@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AuthInteraction } from "@earendil-works/pi-ai";
-import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
+import type { AuthInteraction, Credential } from "@earendil-works/pi-ai";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { CODEX_PROVIDER } from "./config";
 
 // The Codex OAuth seam (ADR-0017 local-first): everything that touches the persisted ChatGPT
@@ -15,12 +16,16 @@ export function codexAuthPath(dataDir: string): string {
   return join(dataDir, "auth.json");
 }
 
+// pi takes about 0.4 s to load, so only the code that calls a model or changes the sign-in loads it.
+export const loadPi = () => import("@earendil-works/pi-coding-agent");
+
 // pi's model runtime over the login-written auth.json: it resolves the Codex model, holds the OAuth
 // credential, and refreshes it under a file lock when fewer than five minutes of validity remain — no
 // key is ever held in memory by us. `modelsPath: null` keeps TUItor off any models.json (in particular
 // the learner's own ~/.pi/agent one); the catalog is pi's built-in one, and the runtime fetches no
 // remote catalog (allowModelNetwork defaults to false).
-export function codexModelRuntime(dataDir: string): Promise<ModelRuntime> {
+export async function codexModelRuntime(dataDir: string): Promise<ModelRuntime> {
+  const { ModelRuntime } = await loadPi();
   return ModelRuntime.create({ authPath: codexAuthPath(dataDir), modelsPath: null });
 }
 
@@ -83,6 +88,17 @@ export async function logout(dataDir: string): Promise<{ removed: boolean }> {
   return { removed: had };
 }
 
+// The stored Codex credential, read as pi reads it: a byte-order mark is skipped, and a file that cannot
+// be read is the same as no sign-in.
+function storedCredential(dataDir: string): Credential | undefined {
+  try {
+    const text = readFileSync(codexAuthPath(dataDir), "utf-8").replace(/^\uFEFF/, "");
+    return JSON.parse(text)[CODEX_PROVIDER];
+  } catch {
+    return undefined;
+  }
+}
+
 // The non-secret auth status for `tuitor whoami`, `tuitor doctor` and provider auto-detection: whether
 // a Codex credential is stored and, if so, its account id — never the token values. A synchronous file
 // read (no refresh, no runtime), so config resolution can call it at startup.
@@ -93,7 +109,7 @@ export type CodexAuthStatus = {
 };
 
 export function authStatus(dataDir: string): CodexAuthStatus {
-  const credential = readStoredCredential(CODEX_PROVIDER, codexAuthPath(dataDir));
+  const credential = storedCredential(dataDir);
   const accountId =
     credential?.type === "oauth" && typeof credential.accountId === "string"
       ? credential.accountId
@@ -112,7 +128,7 @@ export async function verifyCodexCredential(
   dataDir: string,
   runtime?: ModelRuntime,
 ): Promise<{ ok: boolean; detail: string }> {
-  const before = readStoredCredential(CODEX_PROVIDER, codexAuthPath(dataDir));
+  const before = storedCredential(dataDir);
   if (before?.type !== "oauth") {
     return { ok: false, detail: "no Codex credential stored" };
   }
@@ -120,7 +136,7 @@ export async function verifyCodexCredential(
     const rt = runtime ?? (await codexModelRuntime(dataDir));
     const auth = await rt.getAuth(CODEX_PROVIDER);
     if (!auth) return { ok: false, detail: "the Codex credential did not resolve" };
-    const after = readStoredCredential(CODEX_PROVIDER, codexAuthPath(dataDir));
+    const after = storedCredential(dataDir);
     const refreshed = after?.type === "oauth" && after.expires !== before.expires;
     return { ok: true, detail: refreshed ? "OAuth token refreshed" : "OAuth token valid" };
   } catch (e) {

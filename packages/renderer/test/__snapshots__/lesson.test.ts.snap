@@ -33,37 +33,3 @@ exports[`an attach paints the map, the history and the open question, and ends t
   enter send   tab shortcuts   ctrl-c quit   pgup scroll                        
 "
 `;
-
-exports[`a wide window shows the whole skill map beside the transcript, with the open Concept marked 1`] = `
-"                                                                         │                                              
-                                                                         │  Binary search                               
-                                                                         │  Placement test 1/4 · target level 4         
-                                                                         │                                              
-                                                                         │  ▸ rule out half          ━━─── 2?           
-                                                                         │    target stays in range  ───── 0/5          
-                                                                         │    lo and hi updates      ───── 0/5          
-                                                                         │    why log n              ───── 0/5          
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
-                                                                         │                                              
- ┃ Placement test · rule out half                                        │                                              
- ┃ What does one comparison rule out?                                    │                                              
-                                                                         │                                              
- ╭────────────────────────────────────────────────────────────────────╮  │                                              
- │ ❯ Type your answer, or "just tell me"                              │  │                                              
- ╰────────────────────────────────────────────────────────────────────╯  │                                              
-  enter send   tab shortcuts   ctrl-c quit   pgup scroll                                                                
-"
-`;

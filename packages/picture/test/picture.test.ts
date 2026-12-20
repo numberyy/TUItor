@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Picture } from "@tuitor/schemas";
-import { drawPicture, refusePicture } from "../src/index";
-import { pictureSvg } from "../src/svg";
+import { drawSvg, pictureSvg, refusePicture } from "../src/index";
 
 // The picture of a question: the app draws a plot and a graph from the tutor's data, and checks and
 // draws the tutor's own SVG.
@@ -46,29 +45,41 @@ function places(p: Picture): Record<string, { x: number; y: number }> {
   );
 }
 
-describe("drawPicture", () => {
-  test("each kind becomes a PNG of twice its canvas", () => {
+describe("drawSvg", () => {
+  test("each kind becomes an image of twice its canvas", () => {
     for (const p of [
       plot(),
       graph(["a", "b"], [[0, 1]]),
       drawing('<circle cx="99" cy="99" r="9"/>'),
     ]) {
-      const { png, width, height } = drawPicture(p, COLORS);
-      expect(new TextDecoder("latin1").decode(png.slice(1, 4))).toBe("PNG");
-      const size = new DataView(png.buffer, png.byteOffset);
-      expect([size.getUint32(16), size.getUint32(20)]).toEqual([width * 2, height * 2]);
-      expect(width).toBe(640);
+      const svg = pictureSvg(p, COLORS);
+      const { pixels, width, height } = drawSvg(svg);
+      expect([width, height]).toEqual([svg.width * 2, svg.height * 2]);
+      expect(pixels.length).toBe(width * height * 4);
+      expect(width).toBe(1280);
+    }
+  });
+
+  test("the largest graph that the tutor may send is an image that opentui takes", () => {
+    const label = (i: number) => `${i}`.padEnd(29, "w");
+    const nodes = Array.from({ length: 16 }, (_, i) => label(i));
+    const chain = nodes.slice(1).map((_, i): [number, number, string] => [i, i + 1, label(i)]);
+    for (const edges of [chain, [...chain, [15, 0, label(0)] satisfies [number, number, string]]]) {
+      const svg = pictureSvg(graph(nodes, edges), COLORS);
+      expect(svg.width).toBeGreaterThan(1280);
+      const { pixels, width, height } = drawSvg(svg);
+      expect(width).toBe(1280);
+      expect(pixels.length).toBe(1280 * height * 4);
     }
   });
 
   test("a label is drawn, mathematical signs too", () => {
-    const bytes = (label: string) =>
-      drawPicture(
-        drawing(`<rect width="9" height="9"/><text x="50" y="50">${label}</text>`),
-        COLORS,
-      ).png;
-    expect(bytes("√θ ≤ ∞")).not.toEqual(bytes(" "));
-    expect(bytes("√")).not.toEqual(bytes("∞"));
+    const pixels = (label: string) => {
+      const p = drawing(`<rect width="9" height="9"/><text x="50" y="50">${label}</text>`);
+      return drawSvg(pictureSvg(p, COLORS)).pixels;
+    };
+    expect(pixels("√θ ≤ ∞")).not.toEqual(pixels(" "));
+    expect(pixels("√")).not.toEqual(pixels("∞"));
   });
 });
 
@@ -197,7 +208,7 @@ describe("a formula", () => {
   test("its canvas is as large as the formula, in whole terminal cells", () => {
     const size = (tex: string) => {
       expect(refusePicture(formula(tex))).toBeUndefined();
-      const { width, height } = drawPicture(formula(tex), COLORS);
+      const { width, height } = pictureSvg(formula(tex), COLORS);
       return [width, height];
     };
     expect(size("x^2")).toEqual([30, 20]);

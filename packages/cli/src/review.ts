@@ -2,7 +2,7 @@ import { CardReview, type ReviewTally, Shell } from "@tuitor/renderer";
 import { type DispatchResponse, DueCard, PROTOCOL_VERSION } from "@tuitor/schemas";
 import { type Conn, call } from "./client";
 import { SocketDispatchClient } from "./live";
-import { type ScreenDeps, sessionScreen } from "./screen";
+import { sessionScreen } from "./screen";
 
 // `tuitor review`: the due cards, offline (spec 12 §6.5). No agent and no model run: zero tokens. A
 // card is a question from a lesson; the daemon grades a multiple-choice answer, the learner grades a
@@ -10,24 +10,11 @@ import { type ScreenDeps, sessionScreen } from "./screen";
 // card's Track: a miss lowers that Concept's level (a right answer never raises one), and the card
 // is rescheduled.
 
-// The deterministic seams a review session needs. The clock rides the Dispatch context (ADR-0010);
-// the screen seams are the lesson's (screen.ts), so the integration test stands a test renderer in for
-// the real terminal (no real terminal, no API).
-export type ReviewDeps = ScreenDeps & {
-  clock?: () => number;
-  sessionId?: () => string;
-};
-
 export type ReviewSession = {
-  // The Shell the cards print on — exposed so the integration test asserts frames and answers.
-  shell: Shell;
-  review: CardReview;
   // How many cards this sitting reviews (at most 20).
   queued: number;
   // Resolves once the learner quits (after the last card, or before it), after the renderer is gone.
   done: Promise<ReviewTally>;
-  // End the review: close the session and destroy the renderer. Idempotent.
-  stop(): void;
 };
 
 function okValue(res: DispatchResponse, what: string): unknown {
@@ -41,14 +28,10 @@ function okValue(res: DispatchResponse, what: string): unknown {
 }
 
 // Open a review session (bound to `track`: a sessions row needs one, the cards come from every Track),
-// read the due cards, and run them on a live renderer.
-export async function startReviewSession(
-  conn: Conn,
-  track: string,
-  deps: ReviewDeps = {},
-): Promise<ReviewSession> {
-  const clock = deps.clock ?? Date.now;
-  const session = (deps.sessionId ?? (() => `review:${clock()}`))();
+// read the due cards, and run them on a live renderer. The clock rides the Dispatch context (ADR-0010).
+export async function startReviewSession(conn: Conn, track: string): Promise<ReviewSession> {
+  const clock = Date.now;
+  const session = `review:${clock()}`;
   const client = new SocketDispatchClient(conn, session, clock);
   okValue(
     await call(conn, {
@@ -65,7 +48,7 @@ export async function startReviewSession(
     okValue(await client.call({ method: "dueCards", params: {} }), "dueCards"),
   );
 
-  const { renderer, closed } = await sessionScreen(conn, session, deps);
+  const { renderer, closed } = await sessionScreen(conn, session);
   // The status bar's count of due cards goes down as cards are answered.
   const showDue = (tally: ReviewTally): void => {
     shell.setStatus(`${cards.length - tally.reviewed} due`);
@@ -73,7 +56,7 @@ export async function startReviewSession(
   const submit = (text: string): void => {
     review.submit(text).catch((e) => shell.showNotice(`Not taken: ${String(e)}`, "error"));
   };
-  const shell = new Shell(renderer, { input: { submit }, clock });
+  const shell = new Shell(renderer, { input: { submit } });
   const review = new CardReview(shell, client, cards, showDue);
   shell.setKeys([
     ["q", "quit"],
@@ -120,5 +103,5 @@ export async function startReviewSession(
     });
   const done = closed.finally(closeSession).then(() => review.tally);
   review.start();
-  return { shell, review, queued: cards.length, done, stop };
+  return { queued: cards.length, done };
 }

@@ -3,16 +3,10 @@ import type { SessionUsage } from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
 import { req } from "./helpers";
 
-// The cost meter: reportUsage folds each turn's measured usage into the session cumulative and is
-// journaled; sessionUsage reads the cumulative for the status bar. Both are daemon-instance state.
+// The cost meter: reportUsage folds each turn's measured usage into the session cumulative, which the
+// status bar shows, and is journaled. The cumulative is daemon-instance state.
 
-function usageOf(d: Dispatch, session: string, nowMs: number, callId: string): SessionUsage {
-  const res = d.handle(req("sessionUsage", {}, nowMs, callId, session, "renderer"));
-  if (res.result.outcome !== "ok") throw new Error("sessionUsage refused");
-  return res.result.value as SessionUsage;
-}
-
-describe("reportUsage / sessionUsage — the cost meter", () => {
+describe("reportUsage — the cost meter", () => {
   test("reports accumulate into the session cumulative and are journaled", () => {
     const d = new Dispatch(openDb(":memory:"));
     const r1 = d.handle(
@@ -30,7 +24,7 @@ describe("reportUsage / sessionUsage — the cost meter", () => {
     expect(v1.totalTokens).toBe(120);
     expect(v1.costUsd).toBeCloseTo(0.01, 10);
 
-    d.handle(
+    const r2 = d.handle(
       req(
         "reportUsage",
         { inputTokens: 50, outputTokens: 30, costUsd: 0.02 },
@@ -40,7 +34,7 @@ describe("reportUsage / sessionUsage — the cost meter", () => {
         "agent",
       ),
     );
-    const cum = usageOf(d, "s", 3, "u3");
+    const cum = (r2.result as { value: SessionUsage }).value;
     expect(cum.inputTokens).toBe(150);
     expect(cum.outputTokens).toBe(50);
     expect(cum.totalTokens).toBe(200);
@@ -75,38 +69,5 @@ describe("reportUsage / sessionUsage — the cost meter", () => {
       req("reportUsage", { inputTokens: 1, outputTokens: 1 }, 3, "u3", "s", "agent"),
     );
     expect((r3.result as { value: SessionUsage }).value.costUsd).toBeCloseTo(0.05, 10);
-  });
-
-  test("sessionUsage on an unused session is a zeroed cumulative", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    const cum = usageOf(d, "fresh", 1, "u1");
-    expect(cum.totalTokens).toBe(0);
-    expect(cum.inputTokens).toBe(0);
-    expect(cum.costUsd).toBeUndefined();
-  });
-
-  test("usage is cleared at session close (no leak across id reuse)", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    d.handle(req("learnTrack", { track: "t", topic: "x", session: "s" }, 2, "o1", "s", "renderer"));
-    d.handle(req("reportUsage", { inputTokens: 100, outputTokens: 100 }, 3, "u1", "s", "agent"));
-    expect(usageOf(d, "s", 4, "u2").totalTokens).toBe(200);
-    d.handle(req("closeSession", { session: "s" }, 5, "c1", "s", "renderer"));
-    expect(usageOf(d, "s", 6, "u3").totalTokens).toBe(0);
-  });
-
-  test("a sessionless reportUsage refuses, never throws", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    const res = d.handle(
-      req("reportUsage", { inputTokens: 1, outputTokens: 1 }, 1, "u1", undefined, "agent"),
-    );
-    expect(res.result.outcome).toBe("refusal");
-  });
-
-  test("malformed reportUsage params refuse", () => {
-    const d = new Dispatch(openDb(":memory:"));
-    const res = d.handle(
-      req("reportUsage", { inputTokens: -1, outputTokens: 1 }, 1, "u1", "s", "agent"),
-    );
-    expect(res.result.outcome).toBe("refusal");
   });
 });

@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FrameBuffer } from "@tuitor/schemas";
 import { connect, type Socket } from "bun";
-import { type DaemonRunHandle, runDaemon } from "../src/main";
+import type { DaemonRunHandle } from "../src/main";
 import { resolvePaths } from "../src/paths";
 
 // Test scaffolding for the socket front: stand up a real tuitord against a throwaway temp
@@ -13,12 +14,6 @@ import { resolvePaths } from "../src/paths";
 export function tempEnv(): { env: Record<string, string | undefined>; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "tuitor-test-"));
   return { env: { ...process.env, TUITOR_DATA_DIR: dir }, dir };
-}
-
-export async function startDaemon(
-  env: Record<string, string | undefined>,
-): Promise<DaemonRunHandle> {
-  return runDaemon(env);
 }
 
 export function cleanup(handle: DaemonRunHandle, dir: string): Promise<void> {
@@ -38,10 +33,6 @@ export type RawClient = {
   socket: Socket<RawState>;
   // Await the next complete frame (parsed JSON). Resolves in frame order.
   next: () => Promise<unknown>;
-  // How many complete frames have arrived but not yet been consumed by next(). Lets a test
-  // assert "nothing arrived" without registering a dangling waiter that a later frame would
-  // wrongly resolve.
-  pending: () => number;
   // Send a raw string verbatim — the test controls framing (or breaks it on purpose).
   sendRaw: (bytes: string) => void;
   // Send one value as a proper NDJSON frame.
@@ -51,14 +42,14 @@ export type RawClient = {
 };
 
 type RawState = {
-  buffer: string;
+  buffer: FrameBuffer;
   frames: unknown[];
   waiters: ((v: unknown) => void)[];
   isClosed: boolean;
   // Bytes not yet accepted by the socket (backpressure). Flushed on `drain`. A single
   // socket.write can accept far less than a 1 MiB payload, so the helper must drive the
   // remainder itself or an oversized-frame test never reaches the daemon's cap.
-  outbox: string;
+  outbox: Buffer;
 };
 
 export async function rawConnect(socketPath: string): Promise<RawClient> {
@@ -66,24 +57,23 @@ export async function rawConnect(socketPath: string): Promise<RawClient> {
     unix: socketPath,
     socket: {
       open(s) {
-        s.data = { buffer: "", frames: [], waiters: [], isClosed: false, outbox: "" };
+        s.data = {
+          buffer: new FrameBuffer(),
+          frames: [],
+          waiters: [],
+          isClosed: false,
+          outbox: Buffer.alloc(0),
+        };
       },
       drain(s) {
         flush(s);
       },
       data(s, chunk) {
-        s.data.buffer += chunk.toString("utf8");
-        let nl = s.data.buffer.indexOf("\n");
-        while (nl !== -1) {
-          const line = s.data.buffer.slice(0, nl);
-          s.data.buffer = s.data.buffer.slice(nl + 1);
-          if (line.trim().length > 0) {
-            const value = JSON.parse(line);
-            const w = s.data.waiters.shift();
-            if (w) w(value);
-            else s.data.frames.push(value);
-          }
-          nl = s.data.buffer.indexOf("\n");
+        for (const line of s.data.buffer.push(chunk)) {
+          const value = JSON.parse(line);
+          const w = s.data.waiters.shift();
+          if (w) w(value);
+          else s.data.frames.push(value);
         }
       },
       close(s) {
@@ -98,7 +88,12 @@ export async function rawConnect(socketPath: string): Promise<RawClient> {
   function flush(s: Socket<RawState>): void {
     if (s.data.outbox.length === 0) return;
     const wrote = s.write(s.data.outbox);
-    if (wrote > 0) s.data.outbox = s.data.outbox.slice(wrote);
+    if (wrote > 0) s.data.outbox = s.data.outbox.subarray(wrote);
+  }
+
+  function sendRaw(bytes: string): void {
+    socket.data.outbox = Buffer.concat([socket.data.outbox, Buffer.from(bytes)]);
+    flush(socket);
   }
 
   return {
@@ -108,16 +103,9 @@ export async function rawConnect(socketPath: string): Promise<RawClient> {
       if (ready !== undefined) return Promise.resolve(ready);
       return new Promise((resolve) => socket.data.waiters.push(resolve));
     },
-    pending() {
-      return socket.data.frames.length;
-    },
-    sendRaw(bytes) {
-      socket.data.outbox += bytes;
-      flush(socket);
-    },
+    sendRaw,
     send(value) {
-      socket.data.outbox += `${JSON.stringify(value)}\n`;
-      flush(socket);
+      sendRaw(`${JSON.stringify(value)}\n`);
     },
     close() {
       socket.end();

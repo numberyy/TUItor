@@ -7,7 +7,7 @@ import {
   SkillMap,
   TrackSummary,
 } from "@tuitor/schemas";
-import { type Conn, call, connectOrSpawn, disconnect } from "./client";
+import { call, connectOrSpawn, disconnect } from "./client";
 
 // The learner-model MCP server: a stdio MCP server with two read-only tools over the daemon socket,
 // as the `mcp` caller. get_due_reviews lists the cards due now; get_learner_profile lists every
@@ -18,10 +18,7 @@ import { type Conn, call, connectOrSpawn, disconnect } from "./client";
 // filesystem-permission boundary is the real boundary, the same one the renderer and agent cross.
 
 // One Dispatch read as the `mcp` caller. Reads carry no session.
-export type McpCaller = (
-  method: string,
-  params: Record<string, unknown>,
-) => Promise<DispatchResponse>;
+type McpCaller = (method: string, params: Record<string, unknown>) => Promise<DispatchResponse>;
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -44,7 +41,7 @@ function textResult(value: unknown): ToolResult {
 }
 
 // get_due_reviews: the cards due now across every course. The model answer stays daemon-side.
-export async function getDueReviews(caller: McpCaller): Promise<ToolResult> {
+async function getDueReviews(caller: McpCaller): Promise<ToolResult> {
   const res = await read(caller, "dueCards");
   if (!res.ok) return res.error;
   const cards = DueCard.array().parse(res.value);
@@ -62,7 +59,7 @@ export async function getDueReviews(caller: McpCaller): Promise<ToolResult> {
 // get_learner_profile: every course, newest first, with its level (0-5) per subskill (and the
 // provisional level a placement answer gave, until a second check confirms it), the level it aims
 // for, its due cards and the misconceptions the tutor named.
-export async function getLearnerProfile(caller: McpCaller): Promise<ToolResult> {
+async function getLearnerProfile(caller: McpCaller): Promise<ToolResult> {
   const res = await read(caller, "tracks");
   if (!res.ok) return res.error;
   const courses = [];
@@ -87,9 +84,8 @@ export async function getLearnerProfile(caller: McpCaller): Promise<ToolResult> 
   return textResult({ courses });
 }
 
-// Build the MCP server with both tools registered over `caller`. Pure wiring, no transport: the caller
-// connects the returned server to a transport (stdio in production, an in-memory pair in tests).
-export function buildMcpServer(caller: McpCaller): McpServer {
+// Build the MCP server with both tools registered over `caller`.
+function buildMcpServer(caller: McpCaller): McpServer {
   const server = new McpServer({ name: "tuitor-learner-model", version: "2.0.0" });
   server.registerTool(
     "get_due_reviews",
@@ -115,25 +111,24 @@ export function buildMcpServer(caller: McpCaller): McpServer {
   return server;
 }
 
-// `tuitor mcp`: run the learner-model MCP server over stdio until the host client closes the
-// transport.
-export async function runMcp(env: Record<string, string | undefined> = process.env): Promise<void> {
-  const conn: Conn = await connectOrSpawn(env);
+// `tuitor mcp`: run the learner-model MCP server over stdio until the host closes stdin. Each read has
+// its own connection: the server lives as long as its host, and the daemon can stop in that time.
+export async function runMcp(): Promise<void> {
   let n = 0;
-  const caller: McpCaller = (method, params) =>
-    call(conn, {
-      protocolVersion: PROTOCOL_VERSION,
-      callId: `mcp-${n++}`,
-      caller: "mcp",
-      method,
-      params,
-      context: { nowMs: Date.now() },
-    });
-  const server = buildMcpServer(caller);
-  const transport = new StdioServerTransport();
-  transport.onclose = () => {
-    disconnect(conn);
-    process.exit(0);
+  const caller: McpCaller = async (method, params) => {
+    const conn = await connectOrSpawn(process.env);
+    try {
+      return await call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: `mcp-${n++}`,
+        caller: "mcp",
+        method,
+        params,
+        context: { nowMs: Date.now() },
+      });
+    } finally {
+      disconnect(conn);
+    }
   };
-  await server.connect(transport);
+  await buildMcpServer(caller).connect(new StdioServerTransport());
 }

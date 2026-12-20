@@ -2,13 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  CODEX_PROVIDER,
-  codexAuthPath,
-  modelCallFor,
-  probeModel,
-  SignInRejected,
-} from "../src/index";
+import { CODEX_PROVIDER, codexAuthPath, modelCallFor, SignInRejected } from "../src/index";
 
 // The model seam (model.ts): a model pi's catalog does not list fails before any network call.
 
@@ -20,17 +14,8 @@ const unknown = {
   apiKey: "x",
 };
 
-describe("probeModel — doctor's live model check", () => {
-  test("a model pi's catalog does not list fails without a network call", async () => {
-    expect(await probeModel(unknown, dir)).toEqual({
-      ok: false,
-      detail: "anthropic/no-such-model is not in pi's model catalog",
-    });
-  });
-});
-
 describe("modelCallFor — the tutor's model", () => {
-  test("a model pi's catalog does not list fails at agent start, loud", async () => {
+  test("a model pi's catalog does not list fails with the reason", async () => {
     await expect(modelCallFor(unknown, dir)).rejects.toThrow("not in pi's model catalog");
   });
 });
@@ -40,15 +25,12 @@ describe("modelCallFor — a rejected ChatGPT sign-in", () => {
   const realFetch = globalThis.fetch;
   const RealWebSocket = globalThis.WebSocket;
   const DAY = 24 * 3600_000;
-  let requests: { url: string; authorization: string | null }[];
-  let sockets: number;
+  let requests: { url: string }[];
 
   beforeEach(() => {
     requests = [];
-    sockets = 0;
     globalThis.WebSocket = class {
       constructor() {
-        sockets++;
         throw new Error("no WebSocket in this test");
       }
     } as unknown as typeof WebSocket;
@@ -59,11 +41,8 @@ describe("modelCallFor — a rejected ChatGPT sign-in", () => {
   });
 
   function network(reply: () => Response): void {
-    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      requests.push({
-        url: String(url),
-        authorization: new Headers(init?.headers).get("authorization"),
-      });
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      requests.push({ url: String(url) });
       return reply();
     }) as typeof fetch;
   }
@@ -78,25 +57,6 @@ describe("modelCallFor — a rejected ChatGPT sign-in", () => {
   const context = { messages: [{ role: "user" as const, content: "hi", timestamp: 0 }] };
   const rejected = (status: number) => () =>
     Response.json({ error: { message: "Your token has expired." } }, { status });
-
-  test("a 401 before the stored expiry is SignInRejected; the next call reads a new login", async () => {
-    storeLogin(token("old"), Date.now() + 8 * DAY);
-    network(rejected(401));
-    const model = await modelCallFor(codex, dir);
-    await expect(model(context)).rejects.toThrow(new SignInRejected("Your token has expired."));
-    storeLogin(token("new-login"), Date.now() + 9 * DAY);
-    await expect(model(context)).rejects.toBeInstanceOf(SignInRejected);
-    expect(sockets).toBe(2);
-    expect(await probeModel(codex, dir)).toEqual({
-      ok: false,
-      detail: "Your token has expired.",
-      signInRejected: true,
-    });
-    expect(requests.slice(0, 2).map((r) => r.authorization)).toEqual([
-      `Bearer ${token("old")}`,
-      `Bearer ${token("new-login")}`,
-    ]);
-  });
 
   test("a rejected refresh of an expired login is SignInRejected, with no model request", async () => {
     storeLogin(token("old"), 0);

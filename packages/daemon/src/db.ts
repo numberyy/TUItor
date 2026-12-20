@@ -77,7 +77,7 @@ const MIGRATIONS: { id: number; up: string }[] = [
       -- identity, timing from the injected clock. Recorded sessions replay for verification.
       -- Rotation thins old rows by nulling the response. session_id is a plain partition key, NOT a
       -- foreign key: a session's first calls are journaled before the session row exists, so an FK
-      -- would block the recording. tuitor forget deletes a Track's journal rows explicitly.
+      -- would block the recording. tuitor forget deletes each journal row that names its Track.
       CREATE TABLE journal (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id  TEXT,
@@ -133,6 +133,8 @@ export function archiveOldGeneration(path: string): void {
 export function openDb(path = ":memory:"): Database {
   const db = new Database(path);
   db.exec("PRAGMA foreign_keys = ON;");
+  // Deleted text is overwritten, not left in a free page of the file: a forget removes the words too.
+  db.exec("PRAGMA secure_delete = ON;");
   if (path !== ":memory:") {
     // SQLite's journal_mode pragma does not throw when WAL is unavailable (e.g. on some
     // network/overlay filesystems) — it silently returns the mode it fell back to. Clean-

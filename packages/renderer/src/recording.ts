@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Session recording (v0.2; prerequisites "asciinema"): a renderer-side PASSIVE tee of the bytes
@@ -122,14 +122,15 @@ export class SessionRecorder {
     this.writer.resize(cols, rows, this.clock());
   }
 
-  // Flush the buffered cast to disk and rotate the directory. Rotation keeps the last `keep` casts
+  // Flush the buffered cast to disk, before close() returns because the command may exit right after it,
+  // and rotate the directory. Rotation keeps the last `keep` casts
   // (mirrors the Journal's keep-last-N posture, journal.ts rotate()); the asymmetry the brief
   // names: the daemon's Journal rotation thins ROWS it owns, but the renderer owns these FILES, so
   // rotation lives here and simply deletes the oldest cast files — the daemon can't (and won't)
   // reach into a directory it does not own.
   close(): void {
     this.writer.finalizeEmpty();
-    Bun.write(this.path, this.buffer);
+    writeFileSync(this.path, this.buffer);
     rotateRecordings(this.dir, this.keep);
   }
 }

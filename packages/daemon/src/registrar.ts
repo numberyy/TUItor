@@ -148,17 +148,19 @@ export class Registrar {
   }
 
   // Delete a Track and everything under it, in one transaction: the cascade takes its Concepts,
-  // turns and Sessions; the journal has no FK on session_id, so the Track's journal rows are deleted
-  // explicitly first. Returns what it removed (the same counts countTrack previews).
+  // turns and Sessions. The journal has no FK, so its rows are deleted first: those of the Track's
+  // Sessions, and each other row that names the Track (a course list, the due cards, a review sitting
+  // under another Track). Returns what it removed (the same counts countTrack previews).
   forgetTrack(track: string): Result<TrackCounts> {
     if (!this.trackExists(track)) return refuse("forgetTrack", `track ${track} does not exist`);
     return this.db.transaction(() => {
       const counts = this.trackCounts(track);
       this.db
         .query(
-          "DELETE FROM journal WHERE session_id IN (SELECT id FROM sessions WHERE track_id = ?)",
+          `DELETE FROM journal WHERE session_id IN (SELECT id FROM sessions WHERE track_id = ?1)
+             OR instr(request, ?2) OR instr(response, ?2)`,
         )
-        .run(track);
+        .run(track, JSON.stringify(track));
       this.db.query("DELETE FROM tracks WHERE id = ?").run(track);
       return ok(counts);
     })();
@@ -247,17 +249,22 @@ export class Registrar {
     );
   }
 
-  // Everything the agent and the renderer need about the loop, read in one call. `exchanges` holds
-  // the most recent turns; the agent shows the model at most the last 12.
+  // A Session's posture; undefined for an unknown session.
+  posture(session: string): SessionPosture | undefined {
+    return this.db
+      .query<{ posture: SessionPosture }, [string]>("SELECT posture FROM sessions WHERE id = ?")
+      .get(session)?.posture;
+  }
+
+  // Everything the agent and the renderer need about the loop, read in one call. `exchanges` holds the
+  // most recent lesson questions, so no number of reviews pushes the open one out; the agent shows the
+  // model at most the last 12.
   trackState(session: string): Result<TrackState> {
     const track = this.trackOfSession(session);
     if (track === null) return refuse("trackState", `session ${session} has no Track`);
     const topic = this.db
       .query<{ topic: string }, [string]>("SELECT topic FROM tracks WHERE id = ?")
       .get(track)?.topic;
-    const posture = this.db
-      .query<{ posture: string }, [string]>("SELECT posture FROM sessions WHERE id = ?")
-      .get(session)?.posture;
     const rows = this.turnRows(track);
     const plan = this.turnPlan(track);
     const target = this.targetLevel(track);
@@ -265,7 +272,7 @@ export class Registrar {
     return ok({
       track,
       topic: topic ?? track,
-      posture: posture === "answer" ? "answer" : "teach",
+      posture: this.posture(session) ?? "teach",
       targetLevel: target,
       phase,
       placement: {
@@ -279,7 +286,9 @@ export class Registrar {
       owed: phase !== "done" && turnOwed(rows),
       endsIfCorrect: endsIfCorrect(plan, rows, target),
       weakest: weakestOf(plan, rows),
-      exchanges: rows.slice(-TRACK_STATE_EXCHANGES).map((r) => exchangeOf(r, rows)),
+      exchanges: lessonRows(rows)
+        .slice(-TRACK_STATE_EXCHANGES)
+        .map((r) => exchangeOf(r, rows)),
     });
   }
 
@@ -338,15 +347,15 @@ export class Registrar {
       .run(JSON.stringify(next), new Date(next.due).getTime(), track, card);
   }
 
-  // A new row that asks card `card` again (its question and Concept copied).
+  // A new row, turn `n`, that asks card `card` again (its question and Concept copied).
   private askAgain(
     track: string,
     session: string,
+    n: number,
     card: number,
     phase: "teach" | "review",
     now: number,
-  ): number {
-    const n = this.turnRows(track).length + 1;
+  ): void {
     this.db
       .query(
         `INSERT INTO turns (track_id, n, session_id, phase, concept_id, question, asked_ms, retest_of)
@@ -354,7 +363,6 @@ export class Registrar {
          FROM turns WHERE track_id = ? AND n = ?`,
       )
       .run(n, session, phase, now, track, card);
-    return n;
   }
 
   // Record the model's turn after the teaching rules pass: the plan (first turn), the grade of the
@@ -419,21 +427,20 @@ export class Registrar {
   // Record the learner's reply to the open lesson question, graded by the daemon when it can be
   // (gradeReply): an option of a multiple-choice question, code (its tests run through `runTests`), and
   // "just tell me" on a test question. A graded reply settles its card, and may bring the app's own
-  // re-test of another card (retestCard). When the tutor already owes a turn, nothing is recorded: the
-  // call only wakes the tutor again (`recorded: false`), which is also how a failed turn retries.
+  // re-test of another card (retestCard). An answer to another question than the open one is refused: the
+  // learner did not see that question. When the tutor already owes a turn, nothing is recorded: the call
+  // only wakes the tutor again (`recorded: false`), which is also how a failed turn retries.
   recordReply(
     session: string,
-    answer: AnswerParams,
+    { turn, ...answer }: AnswerParams,
     runTests: RunTests,
-  ): Result<
-    | { recorded: false }
-    | { recorded: true; verdict?: Verdict; changes: LevelChange[]; retest?: number }
-  > {
+  ): Result<{ recorded: false } | { recorded: true; verdict?: Verdict; changes: LevelChange[] }> {
     const track = this.trackOfSession(session);
     if (track === null) return refuse("answer", `session ${session} has no Track`);
     const rows = this.turnRows(track);
     const last = lessonRows(rows).at(-1);
     if (last === undefined || turnOwed(rows)) return ok({ recorded: false });
+    if (turn !== last.n) return refuse("answer", "the open question is not the one on your screen");
     const plan = this.turnPlan(track);
     const target = this.targetLevel(track);
     const before = levelsOf(plan, rows, target);
@@ -449,7 +456,6 @@ export class Registrar {
     if ("refuse" in graded) return refuse("answer", graded.refuse);
     const verdict = graded.verdict;
     const now = this.clock();
-    let retest: number | undefined;
     this.db.transaction(() => {
       this.db
         .query(
@@ -457,16 +463,16 @@ export class Registrar {
         )
         .run(JSON.stringify(reply), now, verdict ?? null, track, last.n);
       if (verdict === undefined) return;
-      this.settleCard(track, this.turnRows(track), last.n, now);
-      const card = retestCard(plan, this.turnRows(track), target);
-      if (card) retest = this.askAgain(track, session, card.n, "teach", now);
+      const replied = this.turnRows(track);
+      this.settleCard(track, replied, last.n, now);
+      const card = retestCard(plan, replied, target);
+      if (card) this.askAgain(track, session, rows.length + 1, card.n, "teach", now);
     })();
     const changes = levelChanges(before, this.levelsNow(track));
     return ok({
       recorded: true,
       ...(verdict ? { verdict } : {}),
       changes,
-      ...(retest ? { retest } : {}),
     });
   }
 
@@ -504,12 +510,12 @@ export class Registrar {
     return ok({ turn });
   }
 
-  // The lesson question waiting for the learner's reply, if one is.
-  openQuestion(session: string): Question | undefined {
+  // The lesson question `turn`, if it is the one waiting for the learner's reply.
+  openQuestion(session: string, turn: number): Question | undefined {
     const track = this.trackOfSession(session);
     if (track === null) return undefined;
-    const rows = this.turnRows(track);
-    return turnOwed(rows) ? undefined : lessonRows(rows).at(-1)?.question;
+    const last = lessonRows(this.turnRows(track)).at(-1);
+    return last?.n === turn && last.reply === undefined ? last.question : undefined;
   }
 
   // The question of turn `n` of a Track (a card's question), if the turn exists.
@@ -602,8 +608,9 @@ export class Registrar {
     const target = this.targetLevel(p.track);
     const before = levelsOf(plan, rows, target);
     const now = this.clock();
+    const n = rows.length + 1;
     this.db.transaction(() => {
-      const n = this.askAgain(p.track, session, p.card, "review", now);
+      this.askAgain(p.track, session, n, p.card, "review", now);
       this.db
         .query(
           "UPDATE turns SET reply = ?, replied_ms = ?, verdict = ? WHERE track_id = ? AND n = ?",
@@ -611,17 +618,15 @@ export class Registrar {
         .run(JSON.stringify(reply), now, verdict, p.track, n);
       this.settleCard(p.track, this.turnRows(p.track), n, now);
     })();
-    const dueMs = this.turnRows(p.track).find((r) => r.n === p.card)?.dueMs ?? now;
     return ok({
       verdict,
       changes: levelChanges(before, this.levelsNow(p.track)),
-      dueMs,
       ...(reply.kind === "code" ? { run: reply.run } : {}),
     });
   }
 }
 
-// How many recent turns trackState returns (the renderer repaints them on attach).
+// How many recent lesson questions trackState returns (the renderer repaints them on attach).
 const TRACK_STATE_EXCHANGES = 40;
 
 function exchangeOf(r: TurnRow, rows: TurnRow[]): Exchange {

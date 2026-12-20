@@ -6,7 +6,8 @@ import { fit, listWindow, muted, prose, shareBar, theme } from "./theme";
 
 // The home screen: bare `tuitor` lists the learner's courses, newest first, each with a bar of how
 // far the levels are toward the target and the due cards; they arrow to a course and press enter to
-// continue it. A full-screen page that runs before any Session opens.
+// continue it. A full-screen page that runs before any Session opens, and only when there is a course:
+// with none, `tuitor` prints one line instead.
 
 // The cells of a course row that are not its name: the mark, the bar, the percent, the check and the
 // due cards.
@@ -23,28 +24,17 @@ export class DashboardRenderable extends Page {
     private readonly onSelect: (track: string) => void,
     private readonly onQuit: () => void,
   ) {
-    super(
-      renderer,
-      "dashboard",
-      "Your courses",
-      tracks.length > 0
-        ? [
-            ["↑↓", "move"],
-            ["enter", "continue"],
-            ["q", "quit"],
-          ]
-        : [["q", "quit"]],
-    );
+    super(renderer, "dashboard", "Your courses", [
+      ["↑↓", "move"],
+      ["enter", "continue"],
+      ["q", "quit"],
+    ]);
     this.repaint();
     this.onKeyDown = (k) => this.handleKey(k);
   }
 
   // Draw the courses that fit the window, around the selected one.
   protected paint(): void {
-    if (this.tracks.length === 0) {
-      this.line(prose('Nothing yet. Run `tuitor learn "<topic>"` to start.'));
-      return;
-    }
     const nameWidth = Math.max(12, this.contentWidth - ROW_CHROME);
     const { start, end } = listWindow(
       this.tracks.length,
@@ -66,10 +56,6 @@ export class DashboardRenderable extends Page {
   }
 
   private handleKey(k: KeyEvent): void {
-    if (this.tracks.length === 0) {
-      if (k.name === "q" || k.name === "escape" || k.name === "return") this.onQuit();
-      return;
-    }
     if (k.name === "up") {
       this.selected = (this.selected - 1 + this.tracks.length) % this.tracks.length;
       this.repaint();

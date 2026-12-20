@@ -24,15 +24,16 @@ are clients; every call passes through one typed **Dispatch** seam.
   which callers may use a route, runs the route in one transaction with its **Journal** row, and only
   then pushes the Digest to the tutor process and the new state to the live screen.
 - **Journal (journal.ts)** — the flight recorder: one row per Dispatch round-trip, full request and
-  response envelopes. Rotation keeps the last 20 sessions full and thins older ones to request-only.
+  response envelopes. A forget leaves no row, and deletes each row that names its Track. Rotation keeps
+  the last 20 sessions full and thins older ones to request-only.
   `elapsedMs` is always 0: measuring wall-clock latency would break byte-identical replay.
 - **replay.ts** — verification re-drives a recording through a fresh Dispatch and deep-equals each
   response (any divergence reported, never thrown). The fixture under `test/fixtures/` is produced
   by `scripts/gen-fixture.ts` and verified in CI.
 - **fsrs.ts** — `schedule`: ts-fsrs (FSRS-6) for the cards.
 - **Sandbox (sandbox.ts, sandbox-worker.ts)** — `run_code`: QuickJS compiled to WASM on a Worker
-  thread, with a cycle budget, a memory cap and an output cap. The WASM sandbox is the boundary; the
-  caps are hygiene.
+  thread, with a cycle budget, a time limit, a memory cap and a text cap. Each run has a WASM instance
+  of its own. The WASM sandbox is the boundary; the caps are hygiene.
 - **server.ts** — the Unix socket (in a 0700 dir, the node 0600), the protocol handshake, and the
   two push topics.
 - **agent-supervisor.ts** — spawns the per-session `tuitor-agent` child by path and restarts an

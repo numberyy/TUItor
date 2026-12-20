@@ -4,15 +4,25 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # A third of the tests on each runner, at the same time: the journeys start real processes, and a runner
+  # has 2 cores.
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run lint
-      - run: bun test
+      - if: matrix.part == 1
+        run: bun run --parallel --no-exit-on-error typecheck lint
+      - run: bun run test:${{ matrix.part }}

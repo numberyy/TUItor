@@ -8,7 +8,7 @@ import {
   statSync,
 } from "node:fs";
 import { join } from "node:path";
-import { type DaemonPaths, probeLive, resolvePaths } from "@tuitor/daemon";
+import { type DaemonPaths, probeLive, resolvePaths } from "@tuitor/daemon/paths";
 import {
   type DispatchRequest,
   type DispatchResponse,
@@ -142,7 +142,7 @@ async function openSocket(socketPath: string): Promise<Socket<ClientState>> {
         };
       },
       data(socket, chunk) {
-        for (const line of socket.data.frames.push(chunk.toString("utf8"))) {
+        for (const line of socket.data.frames.push(chunk)) {
           let parsed: unknown;
           try {
             parsed = JSON.parse(line);
@@ -242,7 +242,9 @@ async function handshake(
   const parsed = HandshakeReply.parse(await reply);
   if (parsed.kind !== "welcome") {
     socket.end();
-    throw new Error(`handshake refused: ${parsed.refusal.reason}`);
+    throw new Error(
+      `handshake refused: ${parsed.refusal.reason}. Run \`tuitor stop\`, then run this command again`,
+    );
   }
   return parsed;
 }
@@ -271,28 +273,22 @@ async function spawnDaemon(
   mkdirSync(paths.runtimeDir, { recursive: true, mode: 0o700 });
   // The child writes its stderr from offset 0 without truncating, so a new spawn starts a new log.
   rmSync(paths.logPath, { force: true });
-  spawn({
+  const child = spawn({
     cmd: ["bun", new URL("../../daemon/src/main.ts", import.meta.url).pathname],
     env: env as Record<string, string>,
     stdio: ["ignore", "ignore", Bun.file(paths.logPath)],
     // Detach: the daemon is a shared service, not a child of this CLI invocation.
     detached: true,
-  }).unref();
+  });
+  child.unref();
 
-  if (await waitFor(async () => existsSync(paths.pidPath) && (await probeLive(paths.socketPath)))) {
-    return;
+  // A child that ended has lost the race to another daemon, which serves by then, or cannot start.
+  for (let tries = 0; tries < 500; tries++) {
+    const ended = child.exitCode !== null;
+    if (existsSync(paths.pidPath) && (await probeLive(paths.socketPath))) return;
+    if (ended) break;
+    await Bun.sleep(10);
   }
   const log = existsSync(paths.logPath) ? readFileSync(paths.logPath, "utf8").trim() : "";
   throw new Error(log || "tuitord did not become ready");
-}
-
-// Poll a condition on a fixed small interval up to a bound; false when the bound runs out. No
-// wall-clock assertions ride on this — it gates a spawn, and the daemon comes up in well under the
-// bound on any machine that can run the test at all.
-async function waitFor(cond: () => Promise<boolean>, tries = 200, stepMs = 25): Promise<boolean> {
-  for (let i = 0; i < tries; i++) {
-    if (await cond()) return true;
-    await Bun.sleep(stepMs);
-  }
-  return false;
 }

@@ -162,6 +162,7 @@ export class CodeBox extends BoxRenderable {
       verticalScrollbarOptions: SCROLLBAR,
       contentOptions: FIT_CONTENT,
     });
+    this.result.focusable = false;
     this.result.add(new TextRenderable(this.ctx, { wrapMode: "word", width: "100%", content }));
     this.add(this.result);
   }
@@ -180,7 +181,7 @@ function outputOf(result: RunResult): StyledText {
       lines.push([fg(theme.muted)("> "), fg(theme.text)(line)]);
     }
   }
-  if (result.truncated) lines.push([fg(theme.wrong)("… output truncated (cap reached)")]);
+  if (result.truncated) lines.push([fg(theme.wrong)("… cut, too long to show")]);
   if (result.error !== undefined) lines.push([fg(theme.wrong)(`error: ${result.error}`)]);
   else if (result.value !== undefined) {
     lines.push([fg(theme.accent)("=> "), fg(theme.text)(result.value)]);

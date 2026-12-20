@@ -11,24 +11,15 @@ import { RUNCODE_VERSION } from "@tuitor/schemas";
 // Worker crash (the Atomics.wait times out) all return a structured RunResult so the degradation
 // ladder lands on text, never a daemon crash (CONTEXT: degradation always lands somewhere useful).
 
-// The shared buffer carries a 2-int (8-byte) header then the JSON result bytes. 256 KiB is
-// comfortably above the 64 KiB output cap plus envelope. One comment: sized to hold a fully
-// capped run output plus its JSON wrapper with headroom, never resized per call.
-const SAB_BYTES = 256 * 1024;
+// The shared buffer carries a 2-int (8-byte) header then the JSON result bytes. The worker cuts each
+// text to 64 Ki characters, and a run has two at most: the output, and the value or the error. JSON
+// writes a character in up to 6 bytes, so the longest reply is 768 KiB and its wrapper.
+const SAB_BYTES = 1024 * 1024;
 const HEADER_BYTES = 8;
 // Wall-clock ceiling the driver waits for a worker reply before declaring a crash. This is the
-// backstop for a worker that died (segfault/OOM past the JS heap) and will never reply; the
-// in-guest cycle/memory limits cut a runaway off long before this. Generous so a cold first run
-// (WASM module load) is never mistaken for a crash.
+// backstop for a worker that died and will never reply, and for one native call that is so long that
+// the worker's own 5 s limit cannot end it.
 const WORKER_TIMEOUT_MS = 10_000;
-
-type WorkerOutcome = {
-  ok: boolean;
-  output: string;
-  value?: string;
-  error?: string;
-  truncated: boolean;
-};
 
 // Bun's built-in transpiler — no dependency, deterministic. Reused across runs.
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
@@ -36,14 +27,8 @@ const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 export class Sandbox {
   private worker: Worker | undefined;
 
-  // The wall-clock ceiling for a worker reply (default WORKER_TIMEOUT_MS). Injectable so a test under
-  // heavy full-suite CPU contention can widen it: the in-guest cycle/memory limits still win the race
-  // and report the structured outcome ("interrupted" / "out of memory"), they just need wall-clock
-  // slack to do so before this crash backstop fires. Production constructs it with the default.
-  constructor(private readonly workerTimeoutMs: number = WORKER_TIMEOUT_MS) {}
-
-  // Lazily spawn the worker on first run; reused for the session's lifetime. The worker owns
-  // the QuickJS WASM module (loaded once), so the spawn cost is paid once.
+  // Lazily spawn the worker on first run; reused for the session's lifetime, so the spawn cost is
+  // paid once.
   private ensureWorker(): Worker {
     if (!this.worker) {
       this.worker = new Worker(new URL("./sandbox-worker.ts", import.meta.url).href);
@@ -76,7 +61,7 @@ export class Sandbox {
 
     // Block synchronously until the worker stores the ready flag or the timeout elapses. A
     // timed-out wait means the worker never replied — a crash — so the run fails structurally.
-    const waited = Atomics.wait(header, 0, 0, this.workerTimeoutMs);
+    const waited = Atomics.wait(header, 0, 0, WORKER_TIMEOUT_MS);
     if (waited === "timed-out") {
       // The worker is in an unknown state (it may have crashed mid-run); drop it so the next run
       // spawns a fresh one rather than racing a possibly-dead worker.
@@ -85,15 +70,8 @@ export class Sandbox {
     }
     const len = Atomics.load(header, 1);
     const bytes = new Uint8Array(sab, HEADER_BYTES, len);
-    const outcome = JSON.parse(new TextDecoder().decode(bytes)) as WorkerOutcome;
-    return {
-      version: RUNCODE_VERSION,
-      ok: outcome.ok,
-      output: outcome.output,
-      value: outcome.value,
-      error: outcome.error,
-      truncated: outcome.truncated,
-    };
+    const outcome = JSON.parse(new TextDecoder().decode(bytes)) as Omit<RunResult, "version">;
+    return { version: RUNCODE_VERSION, ...outcome };
   }
 
   private fail(error: string): RunResult {

@@ -83,7 +83,7 @@ export function recordLessonSession(d: Dispatch, session = "lesson-fix"): void {
   );
   call("trackState", {});
   call("tutorTurn", { turn: 1, plan: PLAN, question: freeQuestion("halving", 2) });
-  call("answer", { kind: "text", text: "the left half" }, "renderer");
+  call("answer", { kind: "text", text: "the left half", turn: 1 }, "renderer");
   call("tutorTurn", {
     turn: 2,
     grade: { verdict: "correct" },
@@ -94,14 +94,13 @@ export function recordLessonSession(d: Dispatch, session = "lesson-fix"): void {
       answerIndex: 0,
     },
   });
-  call("answer", { kind: "text", text: "A" }, "renderer");
+  call("answer", { kind: "text", text: "A", turn: 2 }, "renderer");
   call("tutorTurn", { turn: 3, question: freeQuestion("bounds") });
-  call("answer", { kind: "tellMe" }, "renderer");
+  call("answer", { kind: "tellMe", turn: 3 }, "renderer");
   call("tutorTurn", { turn: 4, question: codeQuestion("sum") });
   call("runCode", { source: "1 + 1", language: "js" }, "renderer");
-  call("answer", { kind: "code", code: HALF_SUM }, "renderer");
+  call("answer", { kind: "code", code: HALF_SUM, turn: 4 }, "renderer");
   call("reportUsage", { inputTokens: 100, outputTokens: 20, costUsd: 0.01 });
-  call("sessionUsage", {}, "renderer");
   call("skillMap", { track: "track:bs" }, "renderer");
   call("closeSession", { session }, "renderer");
 }

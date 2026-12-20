@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import type { TrackState } from "@tuitor/schemas";
 import { stateBlock } from "../src/turn-prompt";
 
-// The per-turn state block the model reads: the final test's progress, the re-test and review tags on
-// the record, and the one turn that may leave its question out.
+// The per-turn state block the model reads: the final test's progress, the re-test tag on the record,
+// and the one turn that may leave its question out.
 
 const question = (concept: string) => ({
   concept,
@@ -30,7 +30,6 @@ const FINAL: TrackState = {
   weakest: [],
   exchanges: [
     { turn: 10, phase: "teach", retestOf: 3, question: question("halving"), verdict: "correct" },
-    { turn: 11, phase: "review", retestOf: 2, question: question("halving"), verdict: "wrong" },
     { turn: 12, phase: "final", question: question("halving"), reply: { kind: "text", text: "x" } },
   ],
 };
@@ -41,7 +40,7 @@ test("the final test's progress, and the rows the app asked again", () => {
     "Phase: final (4 of 5 final-test questions asked; not yet asked: none (ask the integrative question))",
   );
   expect(block).toContain("#10 [teach, re-test] free on halving");
-  expect(block).toContain("#11 [review] free on halving");
+  expect(block).toContain("#12 [final] free on halving");
   expect(block).not.toContain("course is complete");
 });
 

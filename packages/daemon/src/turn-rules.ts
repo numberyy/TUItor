@@ -386,14 +386,17 @@ export function endsIfCorrect(plan: PlanEntry[], rows: TurnRow[], target: number
   return phaseOf(plan, withGrade(rows, "correct"), target) === "done";
 }
 
-// The daemon's grade of a reply to a multiple-choice question: the option text, else a letter (A–E),
-// else a number (1–5) — the text first, so "5" picks the option "5" when the options are numbers.
-// Anything else is a message to the tutor, not an answer (undefined).
+// The daemon's grade of a reply to a multiple-choice question: the option text as typed, else with no
+// ")" or "." at its end, else a letter (A–E), else a number (1–5) — the text first, so "O(n)" picks the
+// option "O(n)", and "5." the option "5" when the options are numbers. Anything else is a message to the
+// tutor, not an answer (undefined).
 export function gradeChoice(question: Question, text: string): Verdict | undefined {
-  const options = question.options ?? [];
-  const t = text.trim().replace(/[).]$/, "");
-  let picked = options.findIndex((o) => o.trim().toLowerCase() === t.toLowerCase());
-  if (picked < 0 && /^[a-e]$/i.test(t)) picked = t.toUpperCase().charCodeAt(0) - 65;
+  const options = (question.options ?? []).map((o) => o.trim().toLowerCase());
+  const typed = text.trim().toLowerCase();
+  const t = typed.replace(/[).]$/, "");
+  let picked = options.indexOf(typed);
+  if (picked < 0) picked = options.indexOf(t);
+  if (picked < 0 && /^[a-e]$/.test(t)) picked = t.charCodeAt(0) - 97;
   else if (picked < 0 && /^[1-5]$/.test(t)) picked = Number(t) - 1;
   if (picked < 0 || picked >= options.length) return undefined;
   return picked === question.answerIndex ? "correct" : "wrong";

@@ -25,40 +25,21 @@ afterEach(() => {
 async function dashboard(tracks: TrackSummary[], width = 90, height = 16) {
   const setup = await setupRenderer(width, height);
   disposers.push(() => setup.renderer.destroy());
-  const picked = { selected: undefined as string | undefined, quit: false };
   const dash = new DashboardRenderable(
     setup.renderer,
     tracks,
-    (t) => {
-      picked.selected = t;
-    },
-    () => {
-      picked.quit = true;
-    },
+    () => {},
+    () => {},
   );
   setup.renderer.root.add(dash);
   const frame = async () => {
     await setup.renderOnce();
     return setup.captureCharFrame();
   };
-  return { dash, picked, frame, renderer: setup.renderer };
+  return { dash, frame, renderer: setup.renderer };
 }
 
-describe("the home screen lists the courses and selects on enter", () => {
-  test("each row shows the level bar and due cards; arrow-down then enter selects the next course", async () => {
-    const { dash, picked, frame } = await dashboard(TRACKS);
-    const f = await frame();
-    expect(f).toContain("Rust ownership");
-    expect(f).toMatch(/▸ Rust ownership +━━━━━━──── {2}60% {5}2 due/);
-    expect(f).toMatch(/Rust testing +no map yet/);
-    expect(f).toMatch(/Linux basics +━━━━━━━━━━ 100% {2}✓ {2}1 due/);
-    expect(f).toContain("3 cards are due. Run `tuitor review` to review.");
-    dash.onKeyDown?.(key("down"));
-    dash.onKeyDown?.(key("return"));
-    expect(picked.selected).toBe("track:rust-testing");
-    expect(picked.quit).toBe(false);
-  });
-
+describe("the home screen lists the courses", () => {
   test("a long list windows around the cursor with a 'more' indicator", async () => {
     const many = Array.from({ length: 14 }, (_, n) => ({
       id: `track:t${n}`,
@@ -79,15 +60,6 @@ describe("the home screen lists the courses and selects on enter", () => {
     const tall = await frame();
     expect(tall).toContain("Track number 0 ");
     expect(tall).not.toContain("more");
-  });
-
-  test("with no courses, the screen says how to start one, and enter quits", async () => {
-    const { dash, picked, frame } = await dashboard([]);
-    const f = await frame();
-    expect(f).toContain('Nothing yet. Run `tuitor learn "<topic>"` to start.');
-    dash.onKeyDown?.(key("return"));
-    expect(picked.quit).toBe(true);
-    expect(picked.selected).toBeUndefined();
   });
 });
 

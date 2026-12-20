@@ -1,105 +1,64 @@
 import {
-  assertTutorConfigured,
-  CODEX_PROVIDER,
-  type CodexAuthStatus,
   codexAuthPath,
   codexAuthStatus,
   codexLogout,
+  readProviderConfig,
   runCodexLogin,
 } from "@tuitor/agent";
-import { resolvePaths } from "@tuitor/daemon";
+import { resolvePaths } from "@tuitor/daemon/paths";
 
 // The Codex auth command surface: `tuitor login` (device-code browser flow), `tuitor logout`, and
-// `tuitor whoami`. The
-// credential persists under the daemon data dir (resolvePaths) so the tutor loop reads it; the token
-// is never printed (local-first — only presence + account id ever reach stdout). The pi model runtime
-// is injectable so a test swaps in a fake Codex provider whose login returns a credential immediately;
-// production uses the real runtime over the data dir (pi's device flow, a browser approval).
-
-// A minimal output sink so the command logic stays free of process globals and is testable. Defaults
-// to stdout/stderr in production.
-export type AuthIO = {
-  out: (s: string) => void;
-  err: (s: string) => void;
-};
-
-const stdio: AuthIO = {
-  out: (s) => process.stdout.write(s),
-  err: (s) => process.stderr.write(s),
-};
+// `tuitor whoami`. The credential persists under the daemon data dir (resolvePaths) so the tutor loop
+// reads it; the token is never printed (local-first — only presence + account id ever reach stdout).
 
 // Run the device-code login: print the verification URL + user code for the human to approve in a
-// browser, poll to completion (inside the injected flow), and persist the credential. The token
-// never touches stdout — only the approval URL/code and a non-secret confirmation.
-export async function runLogin(
-  env: Record<string, string | undefined> = process.env,
-  io: AuthIO = stdio,
-  runtime?: Parameters<typeof runCodexLogin>[2],
-): Promise<void> {
-  const { dataDir } = resolvePaths(env);
-  io.out("Starting Codex (ChatGPT) login...\n");
-  const { accountId } = await runCodexLogin(
-    dataDir,
-    (info) => {
-      io.out(
-        `\nTo authorize, open ${info.verificationUri} in a browser and enter this code:\n\n` +
-          `    ${info.userCode}\n\n` +
-          "Waiting for approval...\n",
-      );
-    },
-    runtime,
-  );
-  io.out(
+// browser, poll to completion (inside pi's flow), and persist the credential. The token never touches
+// stdout — only the approval URL/code and a non-secret confirmation.
+export async function runLogin(): Promise<void> {
+  const { dataDir } = resolvePaths(process.env);
+  process.stdout.write("Starting Codex (ChatGPT) login...\n");
+  const { accountId } = await runCodexLogin(dataDir, (info) => {
+    process.stdout.write(
+      `\nTo authorize, open ${info.verificationUri} in a browser and enter this code:\n\n` +
+        `    ${info.userCode}\n\n` +
+        "Waiting for approval...\n",
+    );
+  });
+  process.stdout.write(
     `\nLogged in to Codex${accountId ? ` (account ${accountId})` : ""}.\n` +
-      `Credential stored at ${codexAuthPath(dataDir)}.\n` +
-      `Run with TUITOR_AGENT_PROVIDER=${CODEX_PROVIDER} to use it.\n`,
+      `Credential stored at ${codexAuthPath(dataDir)}.\n`,
   );
 }
 
 // Delete the stored Codex credential. Idempotent: a logout with nothing stored is not an error.
-export async function runLogout(
-  env: Record<string, string | undefined> = process.env,
-  io: AuthIO = stdio,
-): Promise<void> {
-  const { dataDir } = resolvePaths(env);
+export async function runLogout(): Promise<void> {
+  const { dataDir } = resolvePaths(process.env);
   const { removed } = await codexLogout(dataDir);
-  io.out(removed ? "Logged out of Codex.\n" : "No Codex credential was stored.\n");
+  process.stdout.write(removed ? "Logged out of Codex.\n" : "No Codex credential was stored.\n");
 }
 
-// Format the non-secret auth status for `tuitor whoami`. Shows the provider and whether a credential
-// is present (and its account id), never the token values.
-export function formatWhoami(status: CodexAuthStatus): string {
-  if (!status.configured) {
-    return `not logged in (${status.provider}). Run \`tuitor login\` to authenticate.`;
-  }
-  return `logged in: ${status.provider}${status.accountId ? ` (account ${status.accountId})` : ""}`;
+// The non-secret auth status: the provider and whether a credential is present (and its account id),
+// never the token values.
+export function runWhoami(): void {
+  const { dataDir } = resolvePaths(process.env);
+  const status = codexAuthStatus(dataDir);
+  process.stdout.write(
+    status.configured
+      ? `logged in: ${status.provider}${status.accountId ? ` (account ${status.accountId})` : ""}\n`
+      : `not logged in (${status.provider}). Run \`tuitor login\` to authenticate.\n`,
+  );
 }
 
-export function runWhoami(
-  env: Record<string, string | undefined> = process.env,
-  io: AuthIO = stdio,
-): void {
-  const { dataDir } = resolvePaths(env);
-  io.out(`${formatWhoami(codexAuthStatus(dataDir))}\n`);
-}
-
-// The live-session pre-flight (v0.5 first-run robustness): before a command spawns the agent and
-// opens the alt-screen, verify the tutor provider RESOLVES (the SAME readProviderConfig the daemon's
-// agent child runs). The data dir is threaded through env so auto-detect reads the same auth.json the
-// daemon's child will. On a misconfig it prints readProviderConfig's actionable message to stderr and
-// returns false; the caller exits(1) BEFORE the alt-screen — so a never-configured learner gets a
-// clear setup message instead of an infinite "tutor is thinking" frame. Returns true when the tutor
-// is configured (the session may proceed). The secret is never printed (only the resolution checked).
-export function tutorConfiguredOrReport(
-  env: Record<string, string | undefined> = process.env,
-  io: AuthIO = stdio,
-): boolean {
+// The check before a lesson: does the tutor's provider resolve? The tutor process reads the same settings,
+// so a learner with no setup reads how to make one here, before any screen opens. Prints
+// readProviderConfig's message to stderr and returns false when it does not; the caller exits with 1.
+export function tutorConfiguredOrReport(env: Record<string, string | undefined>): boolean {
   const { dataDir } = resolvePaths(env);
   try {
-    assertTutorConfigured({ ...env, TUITOR_DATA_DIR: dataDir });
+    readProviderConfig({ ...env, TUITOR_DATA_DIR: dataDir });
     return true;
   } catch (e) {
-    io.err(`${(e as Error).message}\n`);
+    process.stderr.write(`${(e as Error).message}\n`);
     return false;
   }
 }

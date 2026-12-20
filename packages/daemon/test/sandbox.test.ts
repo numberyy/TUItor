@@ -2,10 +2,7 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { Sandbox } from "../src/sandbox";
 import { testRunOf, testSource } from "../src/turn-rules";
 
-// The resource-limit tests (memory cap, cycle budget) run a real WASM worker to a hard limit; under
-// full-suite CPU contention that wall-clock can exceed bun's 5s DEFAULT per-test timeout, which would
-// kill the test before the in-guest limit reports (it died at 5090ms in a stress run). Lift the file's
-// default well above that — the happy path still returns in milliseconds; this only widens the ceiling.
+// On a busy computer the endless loop can take as long as bun's default limit for a test.
 setDefaultTimeout(30_000);
 
 // run_code sandbox tests. The Worker + WASM is the boundary; these assert the daemon never crashes
@@ -13,11 +10,7 @@ setDefaultTimeout(30_000);
 // (require/process/fetch/fs/import); they check the boundary, they are not one. Determinism is load-bearing for replay (ADR-0010): the same source twice must
 // produce byte-identical output, with Date/Math.random frozen from the seed.
 
-// A generous worker deadline (vs the 10s production default): the resource-limit tests below assert
-// the IN-GUEST cutoff ("interrupted" / "out of memory"), which under full-suite CPU contention can
-// take longer in wall-clock to report than a starved 10s wait allows — widening the backstop lets the
-// in-guest limit win the race deterministically without weakening what is asserted.
-const sb = new Sandbox(60_000);
+const sb = new Sandbox();
 afterAll(() => sb.dispose());
 
 const run = (source: string, language: "js" | "ts" = "js", seed = 7) =>
@@ -30,6 +23,28 @@ test("captures console.log output and the final value", () => {
   expect(r.value).toBe("3");
   expect(r.truncated).toBe(false);
   expect(r.error).toBeUndefined();
+});
+
+for (const [source, text] of [
+  ["NaN", "NaN"],
+  ["-0", "-0"],
+  ["undefined", "undefined"],
+  ["10n", "10n"],
+  ["'a'", "a"],
+  ["[1, 'a']", '[ 1, "a" ]'],
+  ["({ a: { b: 1 } })", "{ a: { b: 1 } }"],
+] as const) {
+  test(`console.log and the final value show ${source} as ${text}`, () => {
+    const r = run(`console.log(${source}); ${source}`);
+    expect(r.output).toBe(text);
+    expect(r.value).toBe(text === "undefined" ? undefined : text);
+  });
+}
+
+test("code in a promise runs, also when the promise is the final value", () => {
+  const r = run("Promise.resolve(1).then((v) => console.log('then', v)); console.log('sync')");
+  expect(r.output).toBe("sync\nthen 1");
+  expect(run("(async () => { await null; console.log('late'); })()").output).toBe("late");
 });
 
 test("a guest throw is a structured failure, not a Dispatch error", () => {
@@ -78,26 +93,32 @@ test("a dynamic import is unavailable in the guest", () => {
 
 // --- Resource limits ----------------------------------------------------------------------
 
-test("cycle budget cuts off a runaway loop (not the crash path)", () => {
-  const r = run("while(true){}");
-  expect(r.ok).toBe(false);
-  // The structured interrupt, NOT the worker-timeout crash message — the in-guest budget wins.
-  expect(r.error).toContain("interrupted");
-  // The worker survived the cutoff and is reusable.
-  expect(run("1+1").value).toBe("2");
-});
+// After a limit the next run must still work, or right code is graded wrong.
+for (const [name, source, error] of [
+  ["an endless loop", "while (true) {}", "ran too long"],
+  [
+    "an endless loop in an async function",
+    "(async () => { while (true) {} })(); 1",
+    "ran too long",
+  ],
+  ["endless recursion", "function f() { return f() + 1; } f()", "call stack"],
+  ["large arrays", "let a = []; while (true) a.push(new Array(100000).fill(0))", "out of memory"],
+] as const) {
+  test(`${name} ends with its reason, and the next run works`, () => {
+    const r = run(source);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain(error);
+    expect(run("1+1").value).toBe("2");
+  });
+}
 
-test("memory cap stops unbounded allocation", () => {
-  const r = run("let a=[]; while(true){ a.push(new Array(100000).fill(0)); }");
-  expect(r.ok).toBe(false);
-  expect(r.error).toContain("out of memory");
-  expect(run("1+1").value).toBe("2");
-});
-
-test("output cap truncates and flags it", () => {
-  const r = run("for(let i=0;i<100000;i++) console.log('x'.repeat(100));");
-  expect(r.truncated).toBe(true);
-  expect(Buffer.byteLength(r.output, "utf8")).toBeLessThanOrEqual(64 * 1024);
+// A control character is 6 bytes in JSON, so these are the longest replies there are.
+test("an output, a value or an error of any length comes back, cut and flagged", () => {
+  const long = "'\\u0001'.repeat(200000)";
+  const value = run(`console.log(${long}); ${long}`);
+  expect([value.ok, value.truncated]).toEqual([true, true]);
+  const error = run(`console.log(${long}); throw new Error(${long})`);
+  expect([error.ok, error.truncated]).toEqual([false, true]);
 });
 
 // --- Determinism (replay; ADR-0010) -------------------------------------------------------
@@ -141,6 +162,11 @@ const passed = (code: string) => testRunOf(run(testSource(code, TESTS)), TESTS.l
 test("code tests: a right answer passes, a wrong one fails", () => {
   expect(passed("function add(a, b) { return a + b; }")).toEqual([true]);
   expect(passed("function add(a, b) { return a - b; }")).toEqual([false]);
+});
+
+test("code tests: a right answer that prints very much still passes", () => {
+  const print = "for (let i = 0; i < 100000; i++) console.log('x'.repeat(100));";
+  expect(passed(`${print}\nfunction add(a, b) { return a + b; }`)).toEqual([true]);
 });
 
 test("code tests: the learner's code cannot forge a pass", () => {

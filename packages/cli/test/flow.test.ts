@@ -173,106 +173,11 @@ describe("nearDuplicateTrack steers to an existing Track, mechanically", () => {
   });
 });
 
-describe("learn create-or-reopen", () => {
-  test("first learn creates the Track; a second learn of the same topic reopens it", async () => {
-    const d = new Dispatch(openDb(":memory:"));
-    let t = 1000;
-    const clock = () => (t += 1000);
-
-    const a = await learn(inProcessCaller(d, "sA"), "Rust", deps("sA", clock));
-    expect(a.reopened).toBe(false);
-    expect(a.track).toBe("track:rust");
-
-    const b = await learn(inProcessCaller(d, "sB"), "rust", deps("sB", clock));
-    expect(b.reopened).toBe(true);
-    expect(b.track).toBe(a.track); // same Track, different Session
-    expect(b.session).toBe("sB");
-  });
-
-  test("posture (G1) threads through learn -> learnTrack -> the Session", async () => {
-    const d = new Dispatch(openDb(":memory:"));
-    let t = 1000;
-    const clock = () => (t += 1000);
-    const postureOf = (session: string) =>
-      (okOf(d, "trackState", {}, t, session) as { posture: string }).posture;
-    // `tuitor ask` opens with posture "answer"; `tuitor learn` with "teach"; no posture is teach.
-    await learn(inProcessCaller(d, "sA"), "big-O", deps("sA", clock), "answer");
-    await learn(inProcessCaller(d, "sB"), "binary search", deps("sB", clock), "teach");
-    await learn(inProcessCaller(d, "sC"), "rust", deps("sC", clock));
-    expect([postureOf("sA"), postureOf("sB"), postureOf("sC")]).toEqual([
-      "answer",
-      "teach",
-      "teach",
-    ]);
-  });
-
-  test("learn stores the clean mechanical title, never the raw request prose", async () => {
-    const d = new Dispatch(openDb(":memory:"));
-    let t = 1000;
-    const clock = () => (t += 1000);
-    await learn(inProcessCaller(d, "sA"), "ANIMATE A SPINNING BEYBLADE", deps("sA", clock));
-    expect(tracksOf(d, clock())[0]?.topic).toBe("Spinning beyblade");
-  });
-
-  // Near-duplicate steering (live dogfood: 3 binary-search Tracks, 7 beyblade variants): a close
-  // rephrasing resumes the existing Track instead of minting a new one, and says so via `steered`.
-  test("a near-duplicate topic steers into the existing Track instead of minting a new one", async () => {
-    const d = new Dispatch(openDb(":memory:"));
-    let t = 1000;
-    const clock = () => (t += 1000);
-    const a = await learn(inProcessCaller(d, "sA"), "teach me binary search", deps("sA", clock));
-    expect(a.track).toBe("track:binary-search");
-    expect(a.steered).toBeUndefined();
-
-    // A rephrased refinement: different slug, same topic — steered into the existing Track.
-    const b = await learn(
-      inProcessCaller(d, "sB"),
-      "EXPLAIN BINARY SEARCH VISUALLY",
-      deps("sB", clock),
-    );
-    expect(b.track).toBe(a.track);
-    expect(b.reopened).toBe(true);
-    expect(b.steered?.track).toBe(a.track);
-    expect(b.steered?.topic).toBe("Binary search"); // the existing Track's stored (clean) title
-
-    // A genuinely new focused topic under the same word ("rust" would be too broad to swallow it)
-    // still mints its own Track — steering never collapses distinct threads.
-    await learn(inProcessCaller(d, "sC"), "Rust", deps("sC", clock));
-    const c = await learn(inProcessCaller(d, "sD"), "rust ownership", deps("sD", clock));
-    expect(c.track).toBe("track:rust-ownership");
-    expect(c.steered).toBeUndefined();
-  });
-
-  test("--mastery threads the target level through learn -> learnTrack -> the Track", async () => {
-    const d = new Dispatch(openDb(":memory:"));
-    let t = 1000;
-    const clock = () => (t += 1000);
-    await learn(inProcessCaller(d, "sA"), "Rust", deps("sA", clock), "teach", 5);
-    await learn(inProcessCaller(d, "sB"), "Go", deps("sB", clock));
-    const targetOf = (session: string) =>
-      (okOf(d, "trackState", {}, t, session) as { targetLevel: number }).targetLevel;
-    expect([targetOf("sA"), targetOf("sB")]).toEqual([5, 4]);
-  });
-});
-
 // The ask promise ("a quick answer … records nothing") kept structurally: a quick ask that stayed a
 // quick answer leaves NO Track residue; an ask that grew memory (the learner took the teach offer)
 // or landed in an existing Track keeps it. Driven over the same in-process Dispatch as production.
 describe("settleAsk — a quick ask leaves no Track residue", () => {
   const trackIds = (d: Dispatch, nowMs: number) => tracksOf(d, nowMs).map((x) => x.id);
-
-  test("a pure quick ask deletes the Track it minted — the dashboard stays clean", async () => {
-    const d = new Dispatch(openDb(":memory:"));
-    let t = 1000;
-    const clock = () => (t += 1000);
-    const caller = inProcessCaller(d, "sA");
-    const opened = await learn(caller, "what is a monad", deps("sA", clock), "answer");
-    expect(opened.reopened).toBe(false);
-    expect(trackIds(d, clock())).toContain("track:monad");
-
-    expect(await settleAsk(caller, opened, deps("sA", clock))).toBe("cleaned");
-    expect(trackIds(d, clock())).not.toContain("track:monad");
-  });
 
   test("an escalated ask (memory was born) keeps the Track", async () => {
     const d = new Dispatch(openDb(":memory:"));

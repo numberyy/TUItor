@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { connectAgent, disconnectAgent, runWakeLoop } from "./client";
 import { readProviderConfig } from "./config";
-import { modelCallFor } from "./model";
+import { type ModelCall, modelCallFor } from "./model";
 import type { AgentPort } from "./port";
 import { type Script, ScriptedAgent } from "./scripted";
 import { TutorAgent } from "./tutor";
@@ -27,7 +27,7 @@ const AgentConfig = z.object({
 });
 type AgentConfig = z.infer<typeof AgentConfig>;
 
-export function readConfig(env: Record<string, string | undefined>): AgentConfig {
+function readConfig(env: Record<string, string | undefined>): AgentConfig {
   return AgentConfig.parse({
     socket: env.TUITOR_AGENT_SOCKET,
     session: env.TUITOR_AGENT_SESSION,
@@ -55,33 +55,52 @@ const ScriptSchema = z.array(
   }),
 ) satisfies z.ZodType<Script>;
 
-export function loadScript(path: string): Script {
+function loadScript(path: string): Script {
   return ScriptSchema.parse(JSON.parse(readFileSync(path, "utf8")));
 }
 
 // Build the configured AgentPort: the scripted adapter from its fixture, or the model adapter over
 // the configured provider and model (one model per loop, ADR-0011).
-async function buildPort(
-  env: Record<string, string | undefined>,
-  config: AgentConfig,
-): Promise<AgentPort> {
+function buildPort(env: Record<string, string | undefined>, config: AgentConfig): AgentPort {
   if (config.adapter === "scripted") {
     if (!config.scriptPath) throw new Error("scripted adapter requires TUITOR_AGENT_SCRIPT");
     return new ScriptedAgent(loadScript(config.scriptPath));
   }
   if (!config.dataDir) throw new Error("model adapter requires TUITOR_DATA_DIR");
-  const model = await modelCallFor(readProviderConfig(env), config.dataDir);
-  return new TutorAgent({ model, now: Date.now });
+  return new TutorAgent({ model: configuredModel(env, config.dataDir), now: Date.now });
+}
+
+// The model that the environment and the sign-in name. A setup that cannot work is a failed call, so the
+// learner reads the reason in the lesson; a process that ended here would only be started again and again.
+// The load starts at once, so the first question does not wait for it, and a call after a failed load
+// tries again: a new `tuitor login` repairs it. A variable does not: this process has the environment
+// of the daemon.
+function configuredModel(env: Record<string, string | undefined>, dataDir: string): ModelCall {
+  const load = async (): Promise<ModelCall> => {
+    try {
+      return await modelCallFor(readProviderConfig(env), dataDir);
+    } catch (e) {
+      throw new Error(
+        `${(e as Error).message} — if you set it after the daemon started, run \`tuitor stop\` first`,
+      );
+    }
+  };
+  let loaded = load();
+  loaded.catch(() => {});
+  return async (context) => {
+    const model = await loaded.catch(() => (loaded = load()));
+    return model(context);
+  };
 }
 
 // Run the agent against a live daemon until the wake loop is stopped (the process exits when
 // tuitord kills it). ONE path for both adapters (ADR-0002, ADR-0017): connect, build the
 // configured AgentPort, drive it through the one shared wake loop. The loop's clock is a step
 // counter, so a scripted session replays byte-stably.
-export async function runAgent(env: Record<string, string | undefined>): Promise<void> {
+async function runAgent(env: Record<string, string | undefined>): Promise<void> {
   const config = readConfig(env);
   const conn = await connectAgent(config.socket, config.session);
-  const port = await buildPort(env, config);
+  const port = buildPort(env, config);
   let t = 0;
   const clock = () => (t += 1);
   const stop = { stopped: false };

@@ -15,6 +15,7 @@
       "@tuitor/schemas": ["./packages/schemas/src/index.ts"],
       "@tuitor/picture": ["./packages/picture/src/index.ts"],
       "@tuitor/daemon": ["./packages/daemon/src/index.ts"],
+      "@tuitor/daemon/paths": ["./packages/daemon/src/paths.ts"],
       "@tuitor/agent": ["./packages/agent/src/index.ts"],
       "@tuitor/renderer": ["./packages/renderer/src/index.ts"],
       "@tuitor/cli": ["./packages/cli/src/index.ts"]

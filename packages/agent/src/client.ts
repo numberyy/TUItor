@@ -20,7 +20,7 @@ import type { AgentMove, AgentPort, EmitTurnMove } from "./port";
 // the shared wake loop: each pushed Digest drives the configured AgentPort's turn, whose moves
 // are sent back as Dispatch envelopes (the agent caller). A move is one Dispatch call (AgentMove
 // === DispatchMove). The SAME loop drives both adapters — the deterministic scripted port and the
-// pi port — so production runs the path the integration suite exercises (ADR-0002, ADR-0017).
+// pi port (ADR-0002, ADR-0017).
 //
 // Two frame kinds arrive on this one connection after the handshake: Digest pushes (kind
 // "digest", out-of-band wakes) and Dispatch responses (no kind, the reply to a move we sent).
@@ -77,7 +77,7 @@ async function openSocket(socketPath: string): Promise<Socket<AgentState>> {
         };
       },
       data(socket, chunk) {
-        for (const line of socket.data.frames.push(chunk.toString("utf8"))) {
+        for (const line of socket.data.frames.push(chunk)) {
           let parsed: unknown;
           try {
             parsed = JSON.parse(line);
@@ -145,7 +145,7 @@ function nextResponse(socket: Socket<AgentState>): Promise<unknown> {
 
 // Await the next pushed Digest — a queued one if present, otherwise the next to arrive. A
 // connection already lost rejects rather than waiting forever.
-export function nextDigest(conn: AgentConn): Promise<Digest> {
+function nextDigest(conn: AgentConn): Promise<Digest> {
   const st = conn.socket.data;
   const ready = st.digests.shift();
   if (ready !== undefined) return Promise.resolve(ready);
@@ -176,7 +176,7 @@ function subscribe(socket: Socket<AgentState>, session: string): void {
 // into both the context and the params of every call — routes that don't declare a `session`
 // param ignore the extra key (Zod strips unknowns) — so a move never names wire framing or
 // which session it is in, the same single split the renderer makes (one mechanism, no flag).
-export async function emitMove(
+async function emitMove(
   conn: AgentConn,
   call: { method: string; params: Record<string, unknown> },
   nowMs: number,

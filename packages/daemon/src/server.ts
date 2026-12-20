@@ -94,7 +94,7 @@ export function startServer(
         };
       },
       data(socket, chunk) {
-        onData(dispatch, socket, chunk.toString("utf8"));
+        onData(dispatch, socket, chunk);
       },
       drain(socket) {
         socket.data.writer.flush(socket);
@@ -124,7 +124,7 @@ export function startServer(
   };
 }
 
-function onData(dispatch: Dispatch, socket: Socket<ConnState>, chunk: string): void {
+function onData(dispatch: Dispatch, socket: Socket<ConnState>, chunk: Uint8Array): void {
   const st = socket.data;
   if (st.phase === "closing") return;
 

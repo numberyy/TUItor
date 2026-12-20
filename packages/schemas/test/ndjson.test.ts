@@ -6,22 +6,33 @@ import { FrameBuffer, FrameWriter, MAX_FRAME_BYTES } from "../src/index";
 // One implementation, tested once: line splitting with the byte-accurate frame cap, and a
 // backpressure-aware writer that never silently truncates a frame under a short write.
 
+const bytes = (text: string) => Buffer.from(text, "utf8");
+
 describe("FrameBuffer", () => {
   test("splits complete lines and holds an unterminated remainder", () => {
     const b = new FrameBuffer();
-    expect(b.push("abc")).toEqual([]); // no newline yet — held, not parsed
-    expect(b.push("def\nghi")).toEqual(["abcdef"]); // first line completes; ghi held
-    expect(b.push("\n")).toEqual(["ghi"]);
+    expect(b.push(bytes("abc"))).toEqual([]); // no newline yet — held, not parsed
+    expect(b.push(bytes("def\nghi"))).toEqual(["abcdef"]); // first line completes; ghi held
+    expect(b.push(bytes("\n"))).toEqual(["ghi"]);
   });
 
   test("skips blank lines", () => {
     const b = new FrameBuffer();
-    expect(b.push("\n\nx\n\n")).toEqual(["x"]);
+    expect(b.push(bytes("\n\nx\n\n"))).toEqual(["x"]);
   });
 
   test("handles multiple complete lines in one chunk, in order", () => {
     const b = new FrameBuffer();
-    expect(b.push("one\ntwo\nthree\n")).toEqual(["one", "two", "three"]);
+    expect(b.push(bytes("one\ntwo\nthree\n"))).toEqual(["one", "two", "three"]);
+  });
+
+  test("a character that is cut between two chunks stays whole, at each place of the cut", () => {
+    const line = "é ≤ 힙 😀";
+    const frame = bytes(`${line}\n`);
+    for (let cut = 1; cut < frame.length; cut++) {
+      const b = new FrameBuffer();
+      expect([...b.push(frame.subarray(0, cut)), ...b.push(frame.subarray(cut))]).toEqual([line]);
+    }
   });
 
   test("overCap measures bytes, not UTF-16 code units, so multibyte input is bounded honestly", () => {
@@ -31,13 +42,13 @@ describe("FrameBuffer", () => {
     const cjk = "数".repeat(Math.ceil(MAX_FRAME_BYTES / 3) + 10); // each "数" is 3 UTF-8 bytes
     expect(cjk.length).toBeLessThan(MAX_FRAME_BYTES); // under cap in UTF-16 units
     expect(Buffer.byteLength(cjk, "utf8")).toBeGreaterThan(MAX_FRAME_BYTES); // over cap in bytes
-    b.push(cjk);
+    b.push(bytes(cjk));
     expect(b.overCap()).toBe(true);
   });
 
   test("overCap is false while a frame boundary is still in sight", () => {
     const b = new FrameBuffer();
-    b.push(`${"x".repeat(MAX_FRAME_BYTES + 100)}\n`); // a complete (over-cap) line is drained
+    b.push(bytes(`${"x".repeat(MAX_FRAME_BYTES + 100)}\n`)); // a complete (over-cap) line is drained
     expect(b.overCap()).toBe(false); // nothing unterminated remains over the cap
   });
 });

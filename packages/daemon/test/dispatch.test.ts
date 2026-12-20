@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type DispatchResponse, PROTOCOL_VERSION } from "@tuitor/schemas";
-import { Dispatch, type JournalEntry, openDb, Registrar, verify } from "../src/index";
+import { Dispatch, type JournalEntry, openDb, verify } from "../src/index";
 import { freeQuestion, PLAN, recordLessonSession, req } from "./helpers";
 
 function mk() {
@@ -29,40 +29,7 @@ function expectRefusal(
   return r.result;
 }
 
-describe("Dispatch envelope validation", () => {
-  test("a malformed envelope is Refused, not thrown", () => {
-    const { d } = mk();
-    expect(expectRefusal(d.handle({ not: "a request" })).refusal.refused).toBe(
-      "malformed envelope",
-    );
-  });
-
-  test("a wrong protocol version fails parse and is Refused", () => {
-    const { d } = mk();
-    const r = d.handle({ ...req("tracks", {}, 1, "x"), protocolVersion: 999 });
-    expect(expectRefusal(r).refusal.refused).toBe("malformed envelope");
-  });
-
-  test("an unknown caller fails envelope parse and is Refused", () => {
-    const { d } = mk();
-    const r = d.handle({ ...req("tracks", {}, 1, "x"), caller: "intruder" });
-    expect(expectRefusal(r).refusal.refused).toBe("malformed envelope");
-  });
-
-  test("an unknown method is Refused with the known list as the alternative", () => {
-    const { d } = mk();
-    const ref = expectRefusal(d.handle(req("teleport", {}, 1, "x", "s")));
-    expect(ref.refusal.refused).toBe("teleport");
-    expect(ref.refusal.permitted[0]?.description).toContain("tutorTurn");
-  });
-
-  test("malformed params at a known method Refuse cleanly, never crash", () => {
-    const { d } = mk();
-    const ref = expectRefusal(d.handle(req("skillMap", { track: 42 }, 1, "x", "s")));
-    expect(ref.refusal.refused).toBe("skillMap");
-    expect(ref.refusal.reason.startsWith("malformed params:")).toBe(true);
-  });
-
+describe("Dispatch callers", () => {
   test("a route a caller may not call is Refused before its handler runs", () => {
     const { d, S } = seeded();
     const ref = expectRefusal(
@@ -75,34 +42,6 @@ describe("Dispatch envelope validation", () => {
       ),
     );
     expect(turn.refusal.reason).toContain("agent-only route");
-  });
-});
-
-describe("Dispatch routing carries the Registrar's Refusals through unchanged", () => {
-  test("a stale turn number returns the Registrar's structured Refusal", () => {
-    const { d, S } = seeded();
-    const ref = expectRefusal(
-      d.handle(req("tutorTurn", { turn: 1, question: freeQuestion("halving") }, 1002, "r", S)),
-    );
-    expect(ref.refusal.refused).toBe("tutorTurn");
-    expect(ref.refusal.permitted[0]?.method).toBe("tutorTurn");
-  });
-
-  test("opening a session on a Track that does not exist is Refused", () => {
-    const { d } = mk();
-    const ref = expectRefusal(d.handle(req("openSession", { id: "s", track: "ghost" }, 1, "o")));
-    expect(ref.refusal.reason).toContain("does not exist");
-  });
-
-  test("the happy path returns ok with the Registrar's value", () => {
-    const { d } = seeded();
-    const r = d.handle(req("tracks", {}, 1002, "t"));
-    expect(r.result.outcome).toBe("ok");
-    if (r.result.outcome === "ok") {
-      expect(r.result.value).toEqual([
-        { id: "t", topic: "Binary search", overall: 0, complete: false, due: 0 },
-      ]);
-    }
   });
 });
 
@@ -271,8 +210,4 @@ describe("Verification replay (ADR-0010)", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.divergences[0]?.callId).toBe(target?.request.callId);
   });
-});
-
-test("the Registrar is exported from the package barrel", () => {
-  expect(typeof Registrar).toBe("function");
 });

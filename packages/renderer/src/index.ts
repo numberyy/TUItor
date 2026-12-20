@@ -16,7 +16,6 @@ export {
   AsciicastWriter,
   type CastHeader,
   KEEP_RECORDINGS,
-  type RecorderClock,
   recordingsDir,
   rotateRecordings,
   SessionRecorder,

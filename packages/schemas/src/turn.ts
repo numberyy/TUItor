@@ -146,8 +146,15 @@ const TextAnswer = z.object({
 const TellMe = z.object({ kind: z.literal("tellMe"), draft: Code.optional() });
 
 // One learner action in the loop: typed text (an answer, or a message to the tutor), "just tell me" on
-// the open question, or code for a code question.
-export const AnswerParams = z.discriminatedUnion("kind", [TextAnswer, TellMe, CodeAnswer]);
+// the open question, or code for a code question. `turn` is the open question on the learner's screen, so
+// an answer cannot land on a question that they did not see; there is none in an `ask` sitting, or while
+// the tutor owes a turn.
+const OnTurn = { turn: z.number().int().min(1).optional() };
+export const AnswerParams = z.discriminatedUnion("kind", [
+  TextAnswer.extend(OnTurn),
+  TellMe.extend(OnTurn),
+  CodeAnswer.extend(OnTurn),
+]);
 export type AnswerParams = z.infer<typeof AnswerParams>;
 
 // The code in the editor of the open code question when the learner quits: the daemon keeps it with the
@@ -190,10 +197,10 @@ export const Reply = z.discriminatedUnion("kind", [
 ]);
 export type Reply = z.infer<typeof Reply>;
 
-// One question and what the learner did with it. `retestOf` names the card (its turn) when the app
-// asked the question again from a card: a re-test in the lesson, or a review. `draft` is the code kept
-// from an earlier sitting while the question has no reply. `stepsSeen` counts the steps of the solution
-// that the learner opened before the reply; `stepsAllowed`, on the open question only, how many they can.
+// One lesson question and what the learner did with it. `retestOf` names the card (its turn) when the app
+// asked the question again from a card (a re-test). `draft` is the code kept from an earlier sitting
+// while the question has no reply. `stepsSeen` counts the steps of the solution that the learner opened
+// before the reply; `stepsAllowed`, on the open question only, how many they can.
 export const Exchange = z.object({
   turn: z.number().int().min(1),
   phase: RowPhase,
@@ -257,9 +264,10 @@ export type WeakArea = z.infer<typeof WeakArea>;
 
 // Everything the agent and the renderer need about a Track's Socratic loop, read in one call.
 // `owed` is true when the tutor must take the next turn: no turn yet, or the last lesson question has
-// a reply (never when the course is done). `exchanges` are the most recent turns, oldest first.
-// `final` counts the current final-test run and names the Concepts it has not asked about yet.
-// `endsIfCorrect`: grading the learner's last answer correct completes the course.
+// a reply (never when the course is done). `exchanges` are the most recent lesson questions, oldest
+// first: no reviews, though `turns` counts them. `final` counts the current final-test run and names the
+// Concepts it has not asked about yet. `endsIfCorrect`: grading the learner's last answer correct
+// completes the course.
 export const TrackState = z.object({
   track: z.string(),
   topic: z.string(),
@@ -311,7 +319,6 @@ export type ReviewCardParams = z.infer<typeof ReviewCardParams>;
 export const ReviewCardResult = z.object({
   verdict: Verdict,
   changes: z.array(LevelChange),
-  dueMs: z.number().int(),
   run: TestRun.optional(),
 });
 export type ReviewCardResult = z.infer<typeof ReviewCardResult>;
