@@ -1,7 +1,8 @@
-import type { Drawing, Graph, Picture, Plot } from "@tuitor/schemas";
+import type { Drawing, Formula, Graph, Picture, Plot } from "@tuitor/schemas";
+import { formulaShapes } from "./formula";
 
 // A picture as an SVG document. A plot and a graph are laid out here; a drawing is the tutor's own
-// shapes on the same canvas.
+// shapes on the same canvas; a formula has a canvas of its own size.
 
 export type Colors = {
   bg: string;
@@ -16,7 +17,7 @@ export type Svg = { svg: string; width: number; height: number };
 
 export const FONT_FAMILY = "DejaVu Sans";
 const FONT_SIZE = 16;
-// A canvas this wide is shown at its full size, so its text is about as high as the terminal's.
+// A canvas this wide is 64 columns on the screen, so its text is about as high as the terminal's.
 const WIDTH = 640;
 const HEIGHT = 400;
 
@@ -28,6 +29,8 @@ export function pictureSvg(p: Picture, colors: Colors): Svg {
       return graphSvg(p, colors);
     case "drawing":
       return drawingSvg(p, colors);
+    case "formula":
+      return formulaSvg(p, colors);
   }
 }
 
@@ -44,6 +47,19 @@ function canvas(view: Box, colors: Colors, shapes: string): Svg {
 
 function drawingSvg(p: Drawing, colors: Colors): Svg {
   return canvas({ x: 0, y: 0, width: WIDTH, height: HEIGHT }, colors, p.svg);
+}
+
+// The canvas of a formula has whole terminal cells (about 10 x 20), so that a small formula keeps its
+// size on the screen.
+function formulaSvg(p: Formula, colors: Colors): Svg {
+  const shapes = formulaShapes(p.tex, colors.text);
+  const width = Math.ceil(shapes.width / 10) * 10;
+  const height = Math.ceil(shapes.height / 20) * 20;
+  if (width > WIDTH || height > HEIGHT)
+    throw new Error(
+      `the formula is too large (${width} x ${height}, at most ${WIDTH} x ${HEIGHT}): make it shorter, or put it on more lines with \\begin{aligned}`,
+    );
+  return canvas({ x: 0, y: (shapes.height - height) / 2, width, height }, colors, shapes.svg);
 }
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };

@@ -34,6 +34,8 @@ model — so it runs **only inside the sandbox** below, never as part of TUItor 
 - **A picture is drawn in WASM too.** The tutor can send its own SVG for a question. The library that
   draws it (resvg) is compiled to WASM with no file or network access, and the app takes only plain
   shapes and text: no images, links, styles or scripts.
+  A formula is the exception: MathJax, a JavaScript library in the app's own process, reads the tutor's
+  TeX as data. It has only the math commands: none can define a command, load a file or make a link.
 
 ## NOT a security boundary (do not rely on these as one)
 

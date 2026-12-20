@@ -12,10 +12,12 @@ import { muted, prose, theme } from "./theme";
 
 // The picture of a question, with its caption. A terminal that shows real pictures (kitty, Ghostty) gets
 // the picture itself. Any other, and tmux, gets it in coarse blocks with no letters that one can read, so
-// there the caption also says what a plot or a graph holds. The terminal tells what it can do a moment
+// there the caption also says what a plot or a graph holds, and a formula is only text. The terminal tells what it can do a moment
 // after the start, and its size can change: the view follows both.
 
-// At this width the letters of a picture are about as high as the terminal's.
+// The part of a picture's canvas that one column shows: its letters are then about as high as the
+// terminal's. A larger canvas is made smaller to fit.
+const COLUMN = 10;
 const MAX_COLUMNS = 64;
 // The part of the window's height that a picture may take, so that its question stays on the screen.
 const MAX_HEIGHT = 0.5;
@@ -28,17 +30,25 @@ export function pictureView(renderer: CliRenderer, picture: Picture): BoxRendera
   box.add(caption);
   const fail = (e: unknown): void => {
     const why = e instanceof Error ? e.message : String(e);
+    caption.visible = true;
     caption.content = prose(`The picture could not be drawn: ${why}`, false, theme.wrong);
   };
   image.onError = fail;
 
-  let shape: number | undefined;
+  let size: { width: number; height: number } | undefined;
   const fit = (): void => {
-    const data = image.effectiveProtocol === "blocks" ? pictureData(picture) : undefined;
+    const blocks = image.effectiveProtocol === "blocks";
+    const data = blocks ? pictureData(picture) : undefined;
     caption.content = muted(data === undefined ? picture.caption : `${picture.caption} ${data}`);
-    if (shape === undefined) return;
-    const columnsPerRow = shape * image.cellAspectRatio;
-    const rows = Math.min(MAX_COLUMNS / columnsPerRow, renderer.height * MAX_HEIGHT);
+    if (picture.kind === "formula") {
+      image.visible = !blocks;
+      caption.visible = blocks;
+      caption.content = prose(picture.caption);
+    }
+    if (size === undefined) return;
+    const columnsPerRow = (size.width / size.height) * image.cellAspectRatio;
+    const columns = Math.min(size.width / COLUMN, MAX_COLUMNS);
+    const rows = Math.min(columns / columnsPerRow, renderer.height * MAX_HEIGHT);
     image.height = Math.max(1, Math.round(rows));
     image.width = Math.round(rows * columnsPerRow);
   };
@@ -50,7 +60,7 @@ export function pictureView(renderer: CliRenderer, picture: Picture): BoxRendera
 
   try {
     const { png, width, height } = drawPicture(picture, theme);
-    shape = width / height;
+    size = { width, height };
     image.source = png;
   } catch (e) {
     fail(e);

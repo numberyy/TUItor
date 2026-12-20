@@ -36,6 +36,7 @@ const graph = (nodes: string[], edges: [number, number, string?][], directed = t
   edges: edges.map(([from, to, label]) => ({ from, to, ...(label ? { label } : {}) })),
 });
 const drawing = (svg: string): Picture => ({ kind: "drawing", caption, svg });
+const formula = (tex: string): Picture => ({ kind: "formula", caption, tex });
 
 // Where each text stands in the SVG.
 function places(p: Picture): Record<string, { x: number; y: number }> {
@@ -189,6 +190,31 @@ describe("a plot's axes", () => {
     const point = ((rising["1"]?.x ?? 0) + (rising["3"]?.x ?? 0)) / 2;
     expect(rising.P?.x).toBeLessThan(point);
     expect(falling.P?.x).toBeGreaterThan(point);
+  });
+});
+
+describe("a formula", () => {
+  test("its canvas is as large as the formula, in whole terminal cells", () => {
+    const size = (tex: string) => {
+      expect(refusePicture(formula(tex))).toBeUndefined();
+      const { width, height } = drawPicture(formula(tex), COLORS);
+      return [width, height];
+    };
+    expect(size("x^2")).toEqual([30, 20]);
+    expect(size("\\frac{a}{b}")).toEqual([20, 40]);
+    expect(size("\\text{скорость} = \\frac{\\Delta x}{\\Delta t}")).toEqual([160, 60]);
+  });
+
+  test("the tutor learns why its TeX was refused", () => {
+    for (const [tex, why] of [
+      ["\\frac{a", "Missing close brace"],
+      ["\\href{http://a}{b}", "Undefined control sequence \\href"],
+      ["\\rule{9999em}{9999em}", "too large"],
+      ["$x$", "without $ signs"],
+      ["\\quad", "shows nothing"],
+    ] as const)
+      expect(refusePicture(formula(tex))).toContain(why);
+    expect(refusePicture(formula("\\text{5 \\$}"))).toBeUndefined();
   });
 });
 

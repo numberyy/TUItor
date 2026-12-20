@@ -187,6 +187,29 @@ test("a question shows its picture over its text; without real pictures the capt
   expect(f).not.toContain("8 – 3");
 });
 
+test("a formula is text, and a picture in a terminal that shows real pictures", async () => {
+  const { driver, frame, shell } = await lesson();
+  const picture = {
+    kind: "formula" as const,
+    caption: "m = (a + b) / 2",
+    tex: "m = \\frac{a+b}{2}",
+  };
+  driver.apply({
+    type: "track",
+    state: state([{ ...TREE, question: { ...TREE.question, picture } }]),
+    changes: [],
+  });
+  let f = await frame();
+  expect(f).toContain("m = (a + b) / 2");
+  expect(f).not.toMatch(/[▀-▟]{3}/);
+  setRendererCapabilities(shell.renderer, { kitty_graphics: true });
+  shell.renderer.emit(CliRenderEvents.CAPABILITIES);
+  f = await frame();
+  expect(f).not.toContain("m = (a + b) / 2");
+  const row = (text: string) => f.split("\n").findIndex((l) => l.includes(text));
+  expect(row("Where does 5 go?") - row("Placement test")).toBeGreaterThanOrEqual(4);
+});
+
 test("pushes print each line once, in order: reply, verdict, level change, next question", async () => {
   const { driver, frame } = await lesson();
   driver.apply({ type: "track", state: state([Q1]), changes: [] });

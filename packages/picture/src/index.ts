@@ -3,7 +3,7 @@ import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import type { Picture } from "@tuitor/schemas";
 import { type Colors, FONT_FAMILY, pictureSvg } from "./svg";
 
-// Draws the picture of a question as a PNG. The library (resvg) runs in WebAssembly: it cannot read a
+// Draws the picture of a question as a PNG. The library that draws (resvg) runs in WebAssembly: it cannot read a
 // file or reach the network, so a drawing that the tutor wrote cannot either. The font comes with the
 // app, so a picture is the same on each machine.
 

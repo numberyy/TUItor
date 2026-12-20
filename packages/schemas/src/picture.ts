@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-// The picture of a question. For a plot and a graph the tutor sends only the data, and the app draws it;
-// a drawing is the tutor's own SVG. The picture is part of the question, so a re-test and a review show
+// The picture of a question. For a plot, a graph and a formula the tutor sends only the data, and the app
+// draws it; a drawing is the tutor's own SVG. The picture is part of the question, so a re-test and a review show
 // it again. The limits are small because the learner waits while the tutor writes the picture.
 
 const caption = z
@@ -65,13 +65,26 @@ const Drawing = z.object({
 });
 export type Drawing = z.infer<typeof Drawing>;
 
-export const Picture = z.discriminatedUnion("kind", [Plot, Graph, Drawing]);
+const Formula = z.object({
+  kind: z.literal("formula"),
+  caption: caption.describe(
+    "the same formula as plain text, for a terminal with no pictures: x = (-b ± √(b² - 4ac)) / 2a",
+  ),
+  tex: z
+    .string()
+    .min(1)
+    .max(300)
+    .describe("the formula in TeX (amsmath), without $; use aligned for more than one line"),
+});
+export type Formula = z.infer<typeof Formula>;
+
+export const Picture = z.discriminatedUnion("kind", [Plot, Graph, Drawing, Formula]);
 export type Picture = z.infer<typeof Picture>;
 
 // What a plot or a graph shows, in words: the tutor reads it in the state of the course, and the learner
-// when the terminal cannot show a real picture. A drawing has only its caption.
+// when the terminal cannot show a real picture. A drawing and a formula have only their caption.
 export function pictureData(p: Picture): string | undefined {
-  if (p.kind === "drawing") return undefined;
+  if (p.kind === "drawing" || p.kind === "formula") return undefined;
   if (p.kind === "graph") {
     const arrow = p.directed ? "→" : "–";
     return p.edges

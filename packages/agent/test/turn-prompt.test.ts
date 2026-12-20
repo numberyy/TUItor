@@ -163,6 +163,14 @@ test("a picture comes back as its caption and its data; the last drawing as its 
         },
       },
       drawn(3, "A lens."),
+      {
+        turn: 5,
+        phase: "teach",
+        question: {
+          ...question("halving"),
+          picture: { kind: "formula", caption: "m = (a + b) / 2", tex: "m = \\frac{a+b}{2}" },
+        },
+      },
       drawn(4, "A prism."),
     ],
   });

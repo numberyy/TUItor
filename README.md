@@ -25,9 +25,9 @@ machine except the model call itself.
 - **It grades code by running it.** For JavaScript or TypeScript the tutor can ask you to write a
   small program in an editor; the app runs the question's tests on your code in a WASM sandbox and
   grades it, with no model call.
-- **It shows pictures.** A question can have a curve, a tree, a network or a drawing. You see a real
-  picture in kitty and Ghostty; tmux and other terminals show it in coarse blocks, with the data in
-  words.
+- **It shows pictures and formulas.** A question can have a curve, a tree, a network, a drawing or a
+  formula. You see a real picture in kitty and Ghostty; tmux and other terminals show it in coarse
+  blocks with the data in words, and a formula as text.
 - **It's local-first.** Learner data never leaves your machine — the only egress is the LLM API call.
   `tuitor forget` deletes a course and everything under it.
 
@@ -93,7 +93,7 @@ A Bun + TypeScript monorepo:
 |---|---|
 | `packages/schemas`  | Zod schemas for the Dispatch protocol, the tutor turn, the course state and the live pushes |
 | `packages/daemon`   | `tuitord` — the Registrar (learner memory + teaching rules), Dispatch, FSRS, the sandbox |
-| `packages/picture`  | draws the picture of a question (its data or the tutor's SVG) as a PNG |
+| `packages/picture`  | draws the picture of a question (its data, its TeX or the tutor's SVG) as a PNG |
 | `packages/agent`    | the `tuitor-agent` process: one model call per learner action (Codex/Anthropic), the scripted adapter |
 | `packages/renderer` | opentui screens — the lesson, the code editor, review, home and the skill map |
 | `packages/cli`      | the `tuitor` command, the live session, the MCP server |
