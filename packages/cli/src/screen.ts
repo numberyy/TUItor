@@ -1,4 +1,4 @@
-import { type CliRenderer, createCliRenderer } from "@opentui/core";
+import { type CliRenderer, createCliRenderer, getTreeSitterClient } from "@opentui/core";
 import {
   KEEP_RECORDINGS,
   type RecorderClock,
@@ -48,10 +48,16 @@ export async function sessionScreen(
   session: string,
   deps: ScreenDeps,
 ): Promise<{ renderer: CliRenderer; closed: Promise<void> }> {
-  const make = deps.makeRenderer ?? createCliRenderer;
+  const make = async (stdout: NodeJS.WriteStream): Promise<CliRenderer> => {
+    const renderer = await (deps.makeRenderer ?? createCliRenderer)({ exitOnCtrlC: false, stdout });
+    // The parser that colors code (renderer code.ts) makes a folder for its files: with ours, not in
+    // a data dir of its own.
+    await getTreeSitterClient().setDataPath(conn.paths.dataDir);
+    return renderer;
+  };
   const out = deps.out ?? process.stdout;
   if (deps.record === false) {
-    const renderer = await make({ exitOnCtrlC: false, stdout: out });
+    const renderer = await make(out);
     return { renderer, closed: renderer.closed };
   }
   const recorder = new SessionRecorder(
@@ -62,7 +68,7 @@ export async function sessionScreen(
     deps.recordingClock ?? Date.now,
     KEEP_RECORDINGS,
   );
-  const renderer = await make({ exitOnCtrlC: false, stdout: teeStream(out, recorder) });
+  const renderer = await make(teeStream(out, recorder));
   // opentui follows the terminal's size only when its stdout is process.stdout itself, not a tee.
   const onResize = (): void => {
     recorder.resize(out.columns, out.rows);

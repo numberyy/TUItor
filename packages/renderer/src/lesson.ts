@@ -12,7 +12,7 @@ import type {
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { CODE_KEYS, CodeBox } from "./codebox";
-import { type Shell, SIDEBAR_TEXT_WIDTH } from "./shell";
+import { type Content, type Shell, SIDEBAR_TEXT_WIDTH } from "./shell";
 import {
   headerLine,
   LEVEL_SKILL,
@@ -261,10 +261,10 @@ export class Lesson {
     if (e.phase === "review") return;
     if (e.reply && e.turn > this.shown.reply) {
       this.block?.settle();
-      this.shell.echoLearnerMessage(replyText(e.reply));
+      this.shell.echoLearnerMessage(said(e.reply));
       if (e.reply.kind !== "code" && e.reply.draft !== undefined) {
         this.shell.printLine(muted("Your code (not submitted, so not graded):"));
-        this.shell.printLine(new StyledText([fg(theme.text)(e.reply.draft)]));
+        this.shell.printLine({ code: e.reply.draft });
       }
       this.shown.reply = e.turn;
     }
@@ -299,7 +299,7 @@ export function printQuestion(
   label: string,
   explain?: string,
 ): { settle: () => void } {
-  const parts = [muted(label)];
+  const parts: Content[] = [muted(label)];
   if (explain) parts.push(prose(explain), muted(""));
   parts.push(prose(q.text, true));
   if (q.options) parts.push(muted(""));
@@ -310,7 +310,7 @@ export function printQuestion(
   });
   if (q.code !== undefined) {
     parts.push(muted(""), muted("The app runs these tests on your code:"));
-    for (const test of q.code.tests) parts.push(new StyledText([fg(theme.accent)(`  ${test}`)]));
+    parts.push({ code: q.code.tests.map((test) => `  ${test}`).join("\n") });
   }
   return shell.printBlock(parts, true);
 }
@@ -329,9 +329,9 @@ export function printTestRun(shell: Shell, q: Question, run: TestRun): void {
   });
 }
 
-export function replyText(reply: Reply): string {
+function said(reply: Reply): string | { code: string } {
   if (reply.kind === "tellMe") return "just tell me";
-  return reply.kind === "code" ? reply.code : reply.text;
+  return reply.kind === "code" ? { code: reply.code } : reply.text;
 }
 
 // How far the loop has moved: turns, then whether the last turn has its reply and its verdict.

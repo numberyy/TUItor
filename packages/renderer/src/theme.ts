@@ -34,6 +34,24 @@ export const theme: Record<ThemeRole, string> = {
   warn: "#e8bd6d",
 };
 
+// The colors of program code, by the names that opentui's parser gives its parts ("keyword" also covers
+// "keyword.function"). A part with no name here has the text color. Green and red stay free: they mean
+// right and wrong.
+const literal = { fg: "#e0b58a" };
+const type = { fg: "#7fcad0" };
+export const codeColors: Record<string, { fg: string }> = {
+  default: { fg: theme.text },
+  comment: { fg: theme.muted },
+  keyword: { fg: "#c3a6f2" },
+  function: { fg: theme.accent },
+  string: literal,
+  number: literal,
+  boolean: literal,
+  constant: literal,
+  type,
+  constructor: type,
+};
+
 // The left bar of a tutor block: a heavy line, so it reads as a mark and not as a frame.
 export const BAR: BorderCharacters = { ...BorderChars.single, vertical: "┃" };
 

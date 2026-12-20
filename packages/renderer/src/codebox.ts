@@ -13,6 +13,7 @@ import {
 } from "@opentui/core";
 import type { CodeTask, RunResult } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
+import { colorEditor } from "./code";
 import { FIT_CONTENT, SCROLLBAR, stageRows } from "./shell";
 import { type KeyHint, theme } from "./theme";
 
@@ -84,6 +85,9 @@ export class CodeBox extends BoxRenderable {
       cursorColor: theme.accent,
     });
     this.add(this.editor);
+    colorEditor(this.editor, (why) =>
+      this.show(new StyledText([fg(theme.muted)(`The code has no colors: ${why}`)])),
+    );
     ctx.on(CliRenderEvents.RESIZE, this.fit);
     this.editor.onKeyDown = (k) => this.key(k);
     this.editor.on(RenderableEvents.FOCUSED, () => {

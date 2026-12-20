@@ -97,7 +97,7 @@ export class CardReview {
     if (typeof graded === "string") throw new Error(graded);
     if (this.code !== undefined) this.shell.unmount(this.code.id);
     this.code = undefined;
-    this.echo(code);
+    this.echo({ code });
     this.next(graded);
   }
 
@@ -116,7 +116,7 @@ export class CardReview {
     return res.outcome === "refusal" ? res.refusal.reason : res.error.message;
   }
 
-  private echo(answer: string): void {
+  private echo(answer: string | { code: string }): void {
     this.block?.settle();
     this.shell.echoLearnerMessage(answer);
   }

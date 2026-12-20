@@ -40,6 +40,8 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 - **The next question comes faster.** The tutor uses low reasoning effort by default
   (`TUITOR_AGENT_REASONING_EFFORT` changes it), and it writes smaller programs and shorter tests for a
   code question.
+- **Code has colors.** The code editor, the tests of a code question and the code that you sent show
+  keywords, values, functions, types and comments in different colors.
 - **Level 4 asks more code questions.** On a JavaScript or TypeScript topic, the tutor more often gives
   a program with a bug to find and fix, and the app's tests grade it.
 - **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 2.

@@ -2,6 +2,7 @@ import {
   BoxRenderable,
   CliRenderEvents,
   type CliRenderer,
+  type CodeRenderable,
   fg,
   InputRenderable,
   InputRenderableEvents,
@@ -11,6 +12,7 @@ import {
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
+import { codeView } from "./code";
 import { BAR, type KeyHint, keyHints, muted, prose, theme } from "./theme";
 
 // The app shell: the screen frame of a lesson, an `ask` sitting and a review.
@@ -57,6 +59,9 @@ const COMPOSER_KEYS: KeyHint[] = [
 // A ScrollBox's content is at least as tall as its viewport, so a box of height "auto" opens at its
 // maxHeight. Without that minimum the box is as tall as its content.
 export const FIT_CONTENT = { minHeight: 0 };
+
+// What a transcript line or paragraph holds: styled text, or program code, which gets its colors here.
+export type Content = StyledText | { code: string };
 
 export type ShellOptions = {
   // The learner's composer. When provided, the Shell adds a single-line input below the stage; on Enter
@@ -412,8 +417,8 @@ export class Shell {
 
   // Append the learner's words to the transcript, after the mark the composer shows. The learner may
   // have scrolled back to read before the answer: the view goes to the end, where the reply comes.
-  echoLearnerMessage(text: string): void {
-    this.printLine(new StyledText([fg(theme.text)(text)]), {
+  echoLearnerMessage(said: string | { code: string }): void {
+    this.printLine(typeof said === "string" ? new StyledText([fg(theme.text)(said)]) : said, {
       mark: fg(theme.accent)("❯"),
       gap: true,
     });
@@ -422,7 +427,7 @@ export class Shell {
 
   // Append one line to the transcript. The text wraps in its own column, two cells in, after an
   // optional one-cell `mark`; `gap` puts an empty row above it.
-  printLine(content: StyledText, options: { mark?: TextChunk; gap?: boolean } = {}): void {
+  printLine(content: Content, options: { mark?: TextChunk; gap?: boolean } = {}): void {
     const row = new BoxRenderable(this.renderer, {
       flexDirection: "row",
       width: "100%",
@@ -436,15 +441,23 @@ export class Shell {
         content: new StyledText(options.mark ? [options.mark] : []),
       }),
     );
-    row.add(new TextRenderable(this.renderer, { wrapMode: "word", flexGrow: 1, content }));
+    const text = this.contentView(content);
+    text.flexGrow = 1;
+    row.add(text);
     this.transcript.add(row);
     this.renderer.requestRender();
+  }
+
+  private contentView(content: Content): TextRenderable | CodeRenderable {
+    return content instanceof StyledText
+      ? new TextRenderable(this.renderer, { wrapMode: "word", content })
+      : codeView(this.renderer, content.code);
   }
 
   // Append a tutor block to the transcript: paragraphs beside a bar. The bar of an `open` block is
   // bright, for the question the learner must answer now; `settle` dims it and takes the bold off its
   // text, so only the open question stands out.
-  printBlock(parts: StyledText[], open = false): { settle: () => void } {
+  printBlock(parts: Content[], open = false): { settle: () => void } {
     const block = new BoxRenderable(this.renderer, {
       flexDirection: "column",
       width: "100%",
@@ -455,23 +468,20 @@ export class Shell {
       borderColor: open ? theme.accent : theme.border,
       paddingLeft: 1,
     });
-    const texts = parts.map(
-      (content) =>
-        new TextRenderable(this.renderer, {
-          wrapMode: "word",
-          width: "100%",
-          flexShrink: 0,
-          content,
-        }),
-    );
-    for (const text of texts) block.add(text);
+    const views = parts.map((part) => this.contentView(part));
+    for (const view of views) {
+      view.width = "100%";
+      view.flexShrink = 0;
+      block.add(view);
+    }
     this.transcript.add(block);
     this.renderer.requestRender();
     return {
       settle: () => {
         block.borderColor = theme.border;
-        texts.forEach((text, i) => {
-          text.content = plain(parts[i] as StyledText);
+        views.forEach((view, i) => {
+          const part = parts[i];
+          if (part instanceof StyledText) view.content = plain(part);
         });
       },
     };

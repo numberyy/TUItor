@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { getTreeSitterClient } from "@opentui/core";
 import { createTestRenderer, type TestRendererSetup } from "@opentui/core/testing";
 import { type DispatchResponse, PROTOCOL_VERSION, type Refusal } from "@tuitor/schemas";
 import type { DispatchCall, DispatchClient } from "../src/client";
@@ -12,6 +14,8 @@ export async function setupRenderer(width = 80, height = 24): Promise<TestRender
   // race the manual renderOnce frame stepping and make golden frames nondeterministic. Paused, only
   // renderOnce drives frames.
   setup.renderer.pause();
+  // The parser of code colors makes its folder here, not in the home of whoever runs the tests.
+  await getTreeSitterClient().setDataPath(tmpdir());
   return setup;
 }
 
