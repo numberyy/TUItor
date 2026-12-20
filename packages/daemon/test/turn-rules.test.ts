@@ -18,6 +18,7 @@ import {
   type RunTests,
   refuseTurn,
   retestCard,
+  stepsAllowed,
   type TurnRow,
   testRunOf,
   turnOwed,
@@ -339,6 +340,127 @@ describe("explain allowance (spec 12 §6.3)", () => {
       ["teach", q("invariant", 3), tellMe],
     );
     expect(explainAllowed(PLAN, told, T)).toEqual(["invariant"]);
+  });
+});
+
+describe("a question with its solution in steps (spec 13 R2–R8)", () => {
+  const steps = (n: number) => Array.from({ length: n }, (_, i) => ({ text: `do part ${i + 1}` }));
+  const problem = (concept: string, n = 3) =>
+    q(concept, 3, { steps: steps(n), modelAnswer: "[2, 3]" });
+  // Each earlier solution as [verdict, steps opened], then the open question with `n` steps.
+  const allowedAfter = (before: [Verdict | "tellMe", number][], n = 3, over = {}) => {
+    const all: TurnRow[] = before.map(([verdict, stepsSeen], i) => ({
+      n: i + 1,
+      phase: "teach",
+      question: problem("bounds"),
+      stepsSeen,
+      ...(verdict === "tellMe" ? { reply: tellMe } : { reply: said("a"), verdict }),
+    }));
+    const open: TurnRow = {
+      n: before.length + 1,
+      phase: "teach",
+      question: problem("bounds", n),
+      ...over,
+    };
+    return stepsAllowed([...all, open], open);
+  };
+
+  test("the learner does the last step first, then twice as many after a right answer, half after a miss", () => {
+    expect(allowedAfter([])).toBe(2);
+    expect(allowedAfter([["correct", 2]])).toBe(1);
+    expect(
+      allowedAfter([
+        ["correct", 2],
+        ["correct", 1],
+      ]),
+    ).toBe(0);
+    expect(
+      allowedAfter([
+        ["correct", 2],
+        ["wrong", 1],
+      ]),
+    ).toBe(2);
+    expect(
+      allowedAfter([
+        ["correct", 2],
+        ["partial", 1],
+      ]),
+    ).toBe(2);
+    expect(
+      allowedAfter([
+        ["correct", 2],
+        ["tellMe", 1],
+      ]),
+    ).toBe(2);
+    expect(allowedAfter([["wrong", 2]])).toBe(2);
+  });
+
+  test("a learner who opened no step did it all alone, so a right answer opens none the next time", () => {
+    expect(allowedAfter([["correct", 0]])).toBe(0);
+    expect(allowedAfter([["wrong", 0]])).toBe(2);
+  });
+
+  test("the part counts steps, so a longer solution opens more of them", () => {
+    expect(allowedAfter([], 6)).toBe(5);
+    expect(allowedAfter([["correct", 2]], 6)).toBe(4);
+  });
+
+  test("another concept, a question with no steps and a re-test do not change the part", () => {
+    const open: TurnRow = { n: 9, phase: "teach", question: problem("bounds") };
+    const other = rows(["teach", problem("halving"), said("a"), "correct"]);
+    const plain = rows(["teach", q("bounds", 3), said("a"), "correct"]);
+    const again = rows(["teach", problem("bounds"), said("a"), "correct"]);
+    for (const r of again) r.retestOf = 1;
+    for (const before of [other, plain, again])
+      expect(stepsAllowed([...before, open], open)).toBe(2);
+  });
+
+  test("a step that gives the answer away stays closed, and the steps after it", () => {
+    const allowed = (modelAnswer: string, ...texts: string[]) => {
+      const question = q("bounds", 3, { steps: texts.map((text) => ({ text })), modelAnswer });
+      return allowedAfter([], 3, { question });
+    };
+    expect(allowed("[2, 3]", "Append it.", "Swap: [2,3].", "No more swaps.", "Done.")).toBe(1);
+    expect(allowed("[2, 3]", "It is [2, 3]. Now check it.", "Done.", "Done.")).toBe(0);
+    expect(allowed("[2, 3]", "Append it.", "Swap.", "The result is [2, 3].")).toBe(2);
+    expect(allowed("O(log n)", "Halve it.", "So it is o(log n)", "Done.")).toBe(1);
+    expect(allowed("x = -3", "x + 3 = 0.", "x=-3", "Check it.")).toBe(1);
+    expect(allowed("5", "A is 2 + 5 = 7 and C is 3.", "A is 3 + 2.", "A is 5.")).toBe(2);
+    expect(allowed("3", "13 - 10 = x3 - 13", "It is 3.5.", "x = 3")).toBe(2);
+  });
+
+  test("a re-test and a question outside the teach phase open none", () => {
+    expect(allowedAfter([], 3, { retestOf: 1 })).toBe(0);
+    expect(allowedAfter([], 3, { phase: "review" })).toBe(0);
+  });
+
+  test("an opened step prompts the check: no card, and no level from it alone", () => {
+    const opened = rows(["teach", problem("bounds"), said("a"), "correct"]);
+    const alone = rows(["teach", problem("bounds"), said("a"), "correct"]);
+    for (const r of opened) r.stepsSeen = 1;
+    expect([checksOf(opened)[0]?.prompted, makesCard(opened, 1)]).toEqual([true, false]);
+    expect([checksOf(alone)[0]?.prompted, makesCard(alone, 1)]).toEqual([false, true]);
+  });
+
+  test("steps belong to a free question of the teach phase; two of them can have a picture", () => {
+    const ask = (rs: TurnRow[], question: Question) =>
+      refuseTurn(PLAN, rs, T, { turn: rs.length + 1, question });
+    expect(ask(placementDone, problem("bounds"))).toBeUndefined();
+    expect(ask(placementDone.slice(0, 3), problem("complexity"))).toContain(
+      "only in the teach phase",
+    );
+    const options = { kind: "mcq" as const, options: ["a", "b", "c"], answerIndex: 0 };
+    expect(ask(placementDone, { ...problem("bounds"), ...options })).toContain("has no steps");
+    const drawn = (count: number, to = 1) => {
+      const edges = [{ from: 0, to }];
+      const nodes = ["8", "3"];
+      const picture = { kind: "graph" as const, caption: "a tree", directed: false, nodes, edges };
+      const drawnSteps = steps(3).map((s, i) => (i < count ? { ...s, picture } : s));
+      return { ...problem("bounds"), steps: drawnSteps };
+    };
+    expect(ask(placementDone, drawn(2))).toBeUndefined();
+    expect(ask(placementDone, drawn(3))).toContain("at most 2 steps");
+    expect(ask(placementDone, drawn(1, 2))).toContain("names a node that is not there");
   });
 });
 

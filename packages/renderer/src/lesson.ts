@@ -12,7 +12,7 @@ import type {
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { CODE_KEYS, CodeBox } from "./codebox";
-import { type Content, type Shell, SIDEBAR_TEXT_WIDTH } from "./shell";
+import { type Block, type Content, type Shell, SIDEBAR_TEXT_WIDTH } from "./shell";
 import {
   headerLine,
   LEVEL_SKILL,
@@ -32,7 +32,8 @@ import { muted, prose, theme } from "./theme";
 // and the `track` op each tutorTurn or answer pushes. The composer sends the learner's text through
 // the `answer` route; an open code question has its editor on the stage, which sends the code. A
 // message during a code question takes the unfinished code with it, because the editor closes with the
-// question; when the learner quits, the daemon keeps that code. An `ask` sitting has no exchanges: its
+// question; when the learner quits, the daemon keeps that code. Enter with no text opens the next step
+// of a question's solution, in the block of the question. An `ask` sitting has no exchanges: its
 // lines are the learner's questions (echoed here) and the tutor's `text` answers.
 
 export const OPTION_LETTERS = "ABCDE";
@@ -45,11 +46,15 @@ export class Lesson {
   private readonly shown = { question: 0, reply: 0, verdict: 0 };
   // The phase whose opening line is on screen (a new course, the final test, the end of the course).
   private phaseShown?: LoopPhase;
-  // The last question block on screen: its bar is bright until the learner answers it.
-  private block?: { settle: () => void };
+  // The last question block on screen, with the steps of its solution that it shows: its bar is bright
+  // until the learner answers it.
+  private block?: Block & { turn: number; steps: number };
   // The turn of the open question, and the editor when it is a code question.
   private openTurn?: number;
   private code?: CodeBox;
+  // The question that the learner's last answer went to. Until its reply is on screen, Enter with no text
+  // (a key pressed twice) opens no step.
+  private answeredTurn?: number;
 
   constructor(
     private readonly shell: Shell,
@@ -61,7 +66,11 @@ export class Lesson {
   apply(state: TrackState, changes: LevelChange[]): void {
     if (this.state && progressOf(state) < progressOf(this.state)) return;
     this.state = state;
-    for (const e of state.exchanges) if (e.turn <= this.shown.question) this.printAnswer(e);
+    for (const e of state.exchanges) {
+      if (e.turn > this.shown.question) continue;
+      this.printSteps(e);
+      this.printAnswer(e);
+    }
     for (const c of changes) printChange(this.shell, c);
     for (const e of state.exchanges) {
       if (e.turn <= this.shown.question) continue;
@@ -159,6 +168,19 @@ export class Lesson {
     await this.send(answer, text);
   }
 
+  // The composer's Enter with no text: open the next step of the solution, if the learner can.
+  async nextStep(): Promise<void> {
+    const open = this.state && openOf(this.state);
+    const step = open && stepToOpen(open);
+    if (open === undefined || step === undefined || open.turn === this.answeredTurn) return;
+    const params = { turn: open.turn, step };
+    const res = (await this.client.call({ method: "showStep", params })).result;
+    if (res.outcome === "refusal")
+      this.shell.showNotice(`No step opened: ${res.refusal.reason}`, "error");
+    else if (res.outcome === "error")
+      this.shell.showNotice(`No step opened: ${res.error.message}`, "error");
+  }
+
   async tellMe(): Promise<void> {
     await this.send({ kind: "tellMe" }, "just tell me");
   }
@@ -189,13 +211,12 @@ export class Lesson {
     }
     const draft = answer.kind === "code" ? undefined : this.code?.draft;
     const params = draft === undefined ? answer : { ...answer, draft };
+    this.answeredTurn = this.openTurn;
     const res = (await this.client.call({ method: "answer", params })).result;
-    if (res.outcome === "refusal") {
-      this.shell.showNotice(`Not sent: ${res.refusal.reason}`, "error");
-      return;
-    }
-    if (res.outcome === "error") {
-      this.shell.showNotice(`Not sent: ${res.error.message}`, "error");
+    if (res.outcome !== "ok") {
+      this.answeredTurn = undefined;
+      const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
+      this.shell.showNotice(`Not sent: ${why}`, "error");
       return;
     }
     if (!ask && (res.value as { recorded: boolean }).recorded === false) {
@@ -253,8 +274,26 @@ export class Lesson {
   }
 
   private printQuestion(e: Exchange, state: TrackState): void {
-    this.block = printQuestion(this.shell, e.question, questionLabel(e, state), e.explain);
+    const block = printQuestion(this.shell, e.question, questionLabel(e, state), e.explain);
+    this.block = { ...block, turn: e.turn, steps: 0 };
     this.shown.question = e.turn;
+    this.printSteps(e);
+  }
+
+  // The steps of the solution that the learner opened, below their question.
+  private printSteps(e: Exchange): void {
+    const seen = e.stepsSeen ?? 0;
+    if (this.block?.turn !== e.turn || seen <= this.block.steps) return;
+    const gap = this.block.steps === 0 ? [muted("")] : [];
+    this.block.add([...gap, ...stepParts(e.question, this.block.steps, seen)]);
+    this.block.steps = seen;
+  }
+
+  // The steps that the learner did alone: after a right answer, or when they gave up. After a miss the
+  // next question leads them on, so the steps stay closed.
+  private printOtherSteps(e: Exchange): void {
+    const other = stepParts(e.question, e.stepsSeen ?? 0);
+    if (other.length > 0) this.shell.printBlock(other);
   }
 
   private printAnswer(e: Exchange): void {
@@ -266,11 +305,13 @@ export class Lesson {
         this.shell.printLine(muted("Your code (not submitted, so not graded):"));
         this.shell.printLine({ code: e.reply.draft });
       }
+      if (e.reply.kind === "tellMe") this.printOtherSteps(e);
       this.shown.reply = e.turn;
     }
     if (e.verdict && e.turn > this.shown.verdict) {
       printVerdict(this.shell, e.verdict, e.misconception);
       if (e.reply?.kind === "code") printTestRun(this.shell, e.question, e.reply.run);
+      if (e.verdict === "correct") this.printOtherSteps(e);
       this.shown.verdict = e.turn;
     }
   }
@@ -293,12 +334,7 @@ function conceptLabel(e: Exchange, state: TrackState): string {
 
 // An open question as a transcript block: its label, the explanation that leads to it, its picture, its
 // text, then its options lettered A–E, or the tests a code answer must pass.
-export function printQuestion(
-  shell: Shell,
-  q: Question,
-  label: string,
-  explain?: string,
-): { settle: () => void } {
+export function printQuestion(shell: Shell, q: Question, label: string, explain?: string): Block {
   const parts: Content[] = [muted(label)];
   if (explain) parts.push(prose(explain), muted(""));
   if (q.picture) parts.push({ picture: q.picture }, muted(""));
@@ -314,6 +350,26 @@ export function printQuestion(
     parts.push({ code: q.code.tests.map((test) => `  ${test}`).join("\n") });
   }
   return shell.printBlock(parts, true);
+}
+
+// Steps `from` to `to` of a question's solution, each with its number.
+function stepParts(q: Question, from: number, to?: number): Content[] {
+  const steps = q.steps ?? [];
+  return steps
+    .slice(from, to)
+    .flatMap((step, i): Content[] => [
+      new StyledText([
+        fg(theme.muted)(`Step ${from + i + 1} of ${steps.length}  `),
+        ...prose(step.text).chunks,
+      ]),
+      ...(step.picture ? [{ picture: step.picture }] : []),
+    ]);
+}
+
+// The next step of an open question's solution that the learner can open, if there is one.
+function stepToOpen(open: Exchange): number | undefined {
+  const next = (open.stepsSeen ?? 0) + 1;
+  return next <= (open.stepsAllowed ?? 0) ? next : undefined;
 }
 
 // The result of a code answer's tests: how many passed, and the tests it failed (or why the code did
@@ -355,13 +411,17 @@ function currentOf(state: TrackState): string | undefined {
 function placeholderOf(state: TrackState): string {
   if (state.posture === "answer") return "Ask a question";
   if (state.phase === "done") return "The course is complete. Press tab, then q to quit";
-  const open = openOf(state)?.question;
+  const open = openOf(state);
   if (!open) return "Wait for the next question";
-  if (open.kind === "code") return 'Write your code above, or type "just tell me"';
-  if (open.kind === "mcq") {
-    const last = OPTION_LETTERS[(open.options?.length ?? 1) - 1];
+  if (open.question.kind === "code") return 'Write your code above, or type "just tell me"';
+  if (open.question.kind === "mcq") {
+    const last = OPTION_LETTERS[(open.question.options?.length ?? 1) - 1];
     return `Type A–${last}, or say what you think, or "just tell me"`;
   }
+  const step = stepToOpen(open);
+  if (step !== undefined)
+    return `Type your answer, or press enter for step ${step} of ${open.question.steps?.length}`;
+  if ((open.stepsSeen ?? 0) > 0) return 'You do the rest. Type your answer, or "just tell me"';
   return 'Type your answer, or "just tell me"';
 }
 

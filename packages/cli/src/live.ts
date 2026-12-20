@@ -75,7 +75,12 @@ export async function startLiveSession(
   const submit = (text: string): void => {
     driver.lesson.submit(text).catch((e) => shell.showNotice(`Not sent: ${String(e)}`, "error"));
   };
-  const shell = new Shell(renderer, { input: { submit }, clock });
+  const empty = (): void => {
+    driver.lesson
+      .nextStep()
+      .catch((e) => shell.showNotice(`No step opened: ${String(e)}`, "error"));
+  };
+  const shell = new Shell(renderer, { input: { submit, empty }, clock });
   const source: LiveSource = { next: () => nextLiveOp(conn) };
   const driver = driveLive(shell, client, source);
   subscribeLive(conn, session);

@@ -486,3 +486,92 @@ test("a quit says why the code was not kept", async () => {
   await input.typeText("x");
   await expect(driver.lesson.keepDraft()).rejects.toThrow("question 1 is not the open question");
 });
+
+const PROBLEM: Exchange = {
+  turn: 1,
+  phase: "teach",
+  stepsAllowed: 2,
+  question: {
+    ...Q1.question,
+    text: "Insert 3 into the heap. What is the array?",
+    steps: [{ text: "Put 3 at the end." }, { text: "Swap 3 and 9." }, { text: "Swap 3 and 5." }],
+    modelAnswer: "[2, 3, 4]",
+  },
+};
+
+test("Enter with no text opens the next step below the question, and the rest is for the learner", async () => {
+  const client = new ScriptedClient();
+  const { driver, frame } = await lesson(client);
+  const show = (over: Partial<Exchange>) =>
+    driver.apply({
+      type: "track",
+      state: state([{ ...PROBLEM, ...over }], { phase: "teach" }),
+      changes: [],
+    });
+  show({});
+  let f = await frame();
+  expect(f).toContain("press enter for step 1 of 3");
+  expect(f).not.toContain("Put 3 at the end.");
+  await driver.lesson.nextStep();
+  expect(client.last("showStep")?.params).toEqual({ turn: 1, step: 1 });
+
+  show({ stepsSeen: 1 });
+  f = await frame();
+  expect(f).toContain("Step 1 of 3  Put 3 at the end.");
+  expect(f).toContain("press enter for step 2 of 3");
+  show({ stepsSeen: 2 });
+  f = await frame();
+  expect(f.match(/Step 1 of 3/g)).toHaveLength(1);
+  expect(f).toContain("Step 2 of 3  Swap 3 and 9.");
+  expect(f).not.toContain("Swap 3 and 5.");
+  expect(f).toContain("You do the rest.");
+  // A resume paints the steps the same way.
+  const resumed = await lesson();
+  const exchange = { ...PROBLEM, stepsSeen: 2 };
+  resumed.driver.apply({
+    type: "track",
+    state: state([exchange], { phase: "teach" }),
+    changes: [],
+  });
+  expect(await resumed.frame()).toBe(f);
+  await driver.lesson.nextStep();
+  expect(client.count("showStep")).toBe(1);
+});
+
+test("Enter pressed again on the sent answer opens no step", async () => {
+  const client = new ScriptedClient([{ method: "answer", reply: { ok: { recorded: true } } }]);
+  const { driver } = await lesson(client);
+  driver.apply({ type: "track", state: state([PROBLEM], { phase: "teach" }), changes: [] });
+  const sent = driver.lesson.submit("[2, 3, 4]");
+  await driver.lesson.nextStep();
+  await sent;
+  expect(client.count("showStep")).toBe(0);
+});
+
+test("the other steps show after a right answer or just tell me, and not after a miss", async () => {
+  const reply = { kind: "text" as const, text: "x" };
+  const shown = async (over: Partial<Exchange>) => {
+    const { driver, frame } = await lesson();
+    const exchange = { ...PROBLEM, stepsSeen: 1, ...over };
+    driver.apply({ type: "track", state: state([exchange], { phase: "teach" }), changes: [] });
+    const f = await frame();
+    return [1, 2, 3].filter((n) => f.includes(`Step ${n} of 3`));
+  };
+  expect(await shown({ reply, verdict: "correct" })).toEqual([1, 2, 3]);
+  expect(await shown({ reply: { kind: "tellMe" } })).toEqual([1, 2, 3]);
+  expect(await shown({ reply, verdict: "wrong" })).toEqual([1]);
+  expect(await shown({ reply })).toEqual([1]);
+});
+
+test("a step that cannot open says why", async () => {
+  const refused = {
+    refused: "showStep",
+    reason: "question 1 is not the open question",
+    permitted: [],
+  };
+  const client = new ScriptedClient([{ method: "showStep", reply: { refusal: refused } }]);
+  const { driver, frame } = await lesson(client);
+  driver.apply({ type: "track", state: state([PROBLEM], { phase: "teach" }), changes: [] });
+  await driver.lesson.nextStep();
+  expect(await frame()).toContain("No step opened: question 1 is not the open question");
+});

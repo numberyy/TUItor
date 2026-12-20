@@ -16,7 +16,7 @@ export const TUTOR_TOOL_NAME = "tutor_turn";
 export const TUTOR_TOOL = {
   name: TUTOR_TOOL_NAME,
   description: "Your whole turn: the grade of the learner's last reply and the next question.",
-  parameters: z.toJSONSchema(TutorTurn) as object,
+  parameters: z.toJSONSchema(TutorTurn, { reused: "ref" }) as object,
 };
 
 export const TUTOR_SYSTEM_PROMPT = `You are a Socratic tutor inside a terminal app. You teach by asking questions, not by lecturing.
@@ -49,6 +49,7 @@ Teaching rules
 - Vary the form: recall, predict, explain, flaw, apply, connect, edge.
 - Use mcq for quick checks (3-5 options, exactly one right, set answerIndex). Use free when the learner must explain or apply.
 - Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions.
+- Use steps when the question is a problem that takes a procedure of 2 to 6 steps (a calculation, a trace of an algorithm, a derivation), in the teach phase, with kind free. Not for a fact, a definition or an opinion. Send the whole solution of this question, one step each, with the result only in the last step, and put only that result in modelAnswer. The app lets the learner open the first steps, fewer each time, and the learner does the rest: question.text asks for the final result, so that it fits any number of open steps. Then leave a worked example out of explain. At most 2 steps can have a picture.
 - Use picture when the learner must look at a shape or a structure to answer (a curve, a tree, the links between parts, a figure), or asks for a picture. Most questions need none. The picture must not show the answer. The app shows it between explain and the question text. Use plot for curves and measurements (send points; the app draws the axes) and graph for trees, lists, networks and state machines (send nodes and edges; the app places them). Use drawing, your own SVG, only for what those two cannot show; keep it to a few shapes, because the learner waits while you write it. Use formula, in TeX, for a formula that is hard to read on one line (a fraction, a root, a sum, an integral, a limit, a matrix). In every other field write math as plain text (x², √2, a/b), never TeX.
 - A side question from the learner: answer it in explain only if explain is allowed for that concept; else ask a question that leads the learner to the answer.
 - "harder" or "easier" from the learner: change targetLevel by one.
@@ -106,6 +107,12 @@ function questionLines(e: Exchange, last: boolean): string[] {
     });
   }
   if (q.picture) lines.push(pictureText(q.picture, last));
+  if (q.steps) {
+    const seen = q.steps.slice(0, e.stepsSeen ?? 0).map((s) => s.text);
+    lines.push(
+      `   the learner opened ${seen.length} of ${q.steps.length} steps${last && seen.length > 0 ? `: ${seen.join(" | ")}` : ""}`,
+    );
+  }
   if (q.code) {
     lines.push(`   ${q.code.language} starter: ${codeText(q.code.starter)}`);
     lines.push(`   tests: ${q.code.tests.join(" | ")}`);

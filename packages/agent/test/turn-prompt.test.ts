@@ -179,3 +179,18 @@ test("a picture comes back as its caption and its data; the last drawing as its 
   expect(block).toContain("   picture (drawing): A lens.\n");
   expect(block).toContain('   picture (drawing): A prism. <circle r="4"/>\n');
 });
+
+test("a question in steps says how many the learner opened, and the last one says which", () => {
+  const steps = [{ text: "put 3 at the end" }, { text: "swap it" }, { text: "done" }];
+  const solved = { phase: "teach" as const, question: { ...question("halving"), steps } };
+  const reply = { kind: "text" as const, text: "x" };
+  const block = stateBlock({
+    ...FINAL,
+    exchanges: [
+      { ...solved, turn: 1, stepsSeen: 1, reply, verdict: "correct" },
+      { ...solved, turn: 2, stepsSeen: 2, reply },
+    ],
+  });
+  expect(block).toContain("the learner opened 1 of 3 steps\n");
+  expect(block).toContain("the learner opened 2 of 3 steps: put 3 at the end | swap it\n");
+});

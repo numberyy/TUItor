@@ -28,6 +28,8 @@ export type TurnRow = {
   explain?: string;
   // On an open code question: the learner's code, kept when they quit.
   draft?: string;
+  // How many steps of the question's solution the learner opened before they replied.
+  stepsSeen?: number;
   reply?: Reply;
   verdict?: Verdict;
   misconception?: string;
@@ -38,7 +40,8 @@ export type TurnRow = {
 };
 
 // A Check: one graded answer, with `prompted` true when the tutor explained this Concept, or the
-// learner said "just tell me" on it, since the previous Check on it. `repeat` marks a card asked again
+// learner said "just tell me" or opened a step of a solution on it, since the previous Check on it.
+// `repeat` marks a card asked again
 // (a re-test or a review): it can only lower a level. `drop` marks a miss that lowers the level: in the
 // final test, or on a repeat.
 export type Check = {
@@ -57,6 +60,9 @@ export const MIN_PLACEMENT = 3;
 export const MAX_PLACEMENT = 5;
 // The app asks a card again in the lesson after this many teach questions.
 export const RETEST_EVERY = 5;
+
+// How many steps of one solution can have a picture: the learner waits while the tutor writes them.
+const MAX_STEP_PICTURES = 2;
 
 // A card's FSRS grade from a verdict (spec 12 §6.5). "Partial" counts as wrong, as it does for the
 // levels: FSRS takes "hard" as a right answer, and makes the card wait longer.
@@ -141,7 +147,8 @@ export function checksOf(rows: TurnRow[]): Check[] {
   const promptedSince = new Map<string, boolean>();
   for (const r of rows) {
     const c = r.question.concept;
-    if (explained(r) || r.reply?.kind === "tellMe") promptedSince.set(c, true);
+    const helped = explained(r) || r.reply?.kind === "tellMe" || (r.stepsSeen ?? 0) > 0;
+    if (helped) promptedSince.set(c, true);
     if (r.verdict === undefined) continue;
     checks.push({
       n: r.n,
@@ -265,6 +272,39 @@ export function explainAllowed(plan: PlanEntry[], rows: TurnRow[], target: numbe
       if (sinceCorrect.filter((r) => r.verdict !== undefined).length >= 2) return true;
       return (levels.get(id) ?? 0) <= 1 && !on.some(explained);
     });
+}
+
+// How many steps of its solution the learner can open on the open question `open`. They do the last
+// step alone at first. A right answer doubles the part they do on the next solution in steps on that
+// Concept; a miss, or "just tell me", halves it. A step that gives the answer away stays closed, and
+// the steps after it. Only the teach loop opens steps: a re-test opens none.
+export function stepsAllowed(rows: TurnRow[], open: TurnRow): number {
+  const { concept, steps, modelAnswer } = open.question;
+  if (steps === undefined || open.phase !== "teach" || open.retestOf !== undefined) return 0;
+  const before = rows.findLast(
+    (r) =>
+      r.n < open.n &&
+      r.question.concept === concept &&
+      r.question.steps !== undefined &&
+      r.retestOf === undefined &&
+      (r.verdict !== undefined || r.reply?.kind === "tellMe"),
+  );
+  const alone = (before?.question.steps?.length ?? 0) - (before?.stepsSeen ?? 0);
+  const part =
+    before === undefined ? 1 : before.verdict === "correct" ? alone * 2 : Math.floor(alone / 2);
+  const shown = Math.max(0, steps.length - Math.max(1, part));
+  const answer = steps.findIndex((s) => givesAway(s.text, modelAnswer));
+  return answer < 0 ? shown : Math.min(shown, answer);
+}
+
+// Whether a sentence of `text` ends with `answer`, with any spaces and any case: "Swap them: [2,3]."
+// gives "[2, 3]" away, but "2 + 5 = 7, so go on" does not give "5" away.
+function givesAway(text: string, answer: string): boolean {
+  const chars = [...answer.replace(/\s+/g, "")].map((c) =>
+    c.replace(/[\\^$.*+?()[\]{}|/]/, "\\$&"),
+  );
+  const result = `(?<![\\p{L}\\p{N}])${chars.join("\\s*")}`;
+  return new RegExp(`${result}(?=[.;!?]?\\s*$|[.;!?]\\s)`, "iu").test(text);
 }
 
 // Whether a graded row makes a new card: an unprompted Check on a question the tutor asked (a row
@@ -434,7 +474,7 @@ export function gradeReply(
 
 // Check one model turn against the rules. Returns the refusal reason, or undefined when the turn
 // may be recorded. `plan` is the Track's plan before this turn (empty in the start phase). A code
-// question needs `runTests`: its model answer must pass every test, and its starter must fail one. A
+// question needs `runTests`: its model answer must pass every test, and its starter must fail one. Each
 // picture must be one that the app can draw.
 export function refuseTurn(
   plan: PlanEntry[],
@@ -504,8 +544,16 @@ export function refuseTurn(
     if (runTests(task.starter, task).passed.every(Boolean))
       return "the starter already passes every test: give a stub to complete or a version with a bug";
   }
-  const picture = q.picture && refusePicture(q.picture);
-  if (picture !== undefined) return picture;
+  if (q.steps !== undefined) {
+    if (q.kind !== "free") return `a ${q.kind} question has no steps; use kind free for steps`;
+    if (phase !== "teach") return "a question has steps only in the teach phase: leave steps out";
+    if (q.steps.filter((s) => s.picture !== undefined).length > MAX_STEP_PICTURES)
+      return `at most ${MAX_STEP_PICTURES} steps can have a picture`;
+  }
+  for (const picture of [q.picture, ...(q.steps ?? []).map((s) => s.picture)]) {
+    const reason = picture && refusePicture(picture);
+    if (reason !== undefined) return reason;
+  }
   if (phase === "final") {
     const left = finalLeft(fullPlan, graded);
     if (left.length > 0 && !left.includes(q.concept))

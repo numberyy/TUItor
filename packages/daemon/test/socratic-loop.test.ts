@@ -250,6 +250,82 @@ describe("the Socratic loop through Dispatch", () => {
     expect(refusal(save({ turn: 2, code: "x" }))).toBe("question 2 is not a code question");
   });
 
+  test("the learner opens steps of a solution: the daemon counts them, and the answer is prompted", () => {
+    const { call, state, digests, ops } = setup();
+    PLAN.forEach((p, i) => {
+      const plan = i === 0 ? { plan: PLAN } : {};
+      okValue(call("tutorTurn", { turn: i + 1, ...plan, question: mcq(p.id) }));
+      okValue(call("answer", { kind: "text", text: "B" }, "renderer"));
+    });
+    const steps = ["put 3 at the end", "swap it with 9", "now it is a heap"].map((text) => ({
+      text,
+    }));
+    const ask = (turn: number, grade = {}) =>
+      okValue(call("tutorTurn", { turn, ...grade, question: { ...free("halving", 2), steps } }));
+    const open = (turn: number, step: number, caller: "agent" | "renderer" = "renderer") =>
+      call("showStep", { turn, step }, caller);
+    const answer = () => okValue(call("answer", { kind: "text", text: "x" }, "renderer"));
+    const last = () => state().exchanges.at(-1);
+    ask(5);
+    expect(last()).toMatchObject({ turn: 5, stepsAllowed: 2 });
+    expect(last()?.stepsSeen).toBeUndefined();
+
+    const woken = digests.length;
+    okValue(open(5, 1));
+    okValue(open(5, 1));
+    expect(last()).toMatchObject({ stepsSeen: 1, stepsAllowed: 2 });
+    expect(ops.at(-1)).toMatchObject({ type: "track", changes: [] });
+    expect(digests.length).toBe(woken);
+    okValue(open(5, 2));
+    expect(refusal(open(5, 3))).toBe("step 3 is for the learner to do (2 can open)");
+    expect(refusal(open(4, 1))).toBe("question 4 is not the open question");
+    expect(refusal(open(5, 1, "agent"))).toContain("may not call showStep");
+
+    // A new sitting on the same course has the same count.
+    call("openSession", { id: "sess:2", track: "track:bs" }, "renderer");
+    expect(last()).toMatchObject({ stepsSeen: 2 });
+
+    answer();
+    expect(refusal(open(5, 1))).toBe("question 5 is not the open question");
+    ask(6, { grade: { verdict: "correct" } });
+    expect(state().exchanges.at(-2)).toMatchObject({ verdict: "correct", stepsSeen: 2 });
+    expect(last()).toMatchObject({ turn: 6, stepsAllowed: 1 });
+    answer();
+    okValue(
+      call("tutorTurn", { turn: 7, grade: { verdict: "correct" }, question: free("bounds") }),
+    );
+    expect(state().concepts[0]).toMatchObject({ id: "halving", level: 2 });
+    // Only the answer with no opened step is a card, next to the missed placement questions.
+    const due = okValue(call("dueCards", {}, "renderer", 60 * DAY)) as DueCard[];
+    expect(due.map((c) => c.card).sort()).toEqual([1, 2, 3, 4, 6]);
+  });
+
+  test("a re-test of a question in steps opens none of them", () => {
+    const { call, state } = setup();
+    PLAN.forEach((p, i) => {
+      const plan = i === 0 ? { plan: PLAN } : {};
+      okValue(call("tutorTurn", { turn: i + 1, ...plan, question: mcq(p.id) }));
+      okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    });
+    const steps = [{ text: "first" }, { text: "then" }];
+    okValue(call("tutorTurn", { turn: 5, question: { ...free("halving"), steps } }));
+    okValue(call("answer", { kind: "text", text: "x" }, "renderer"));
+    const grade = { grade: { verdict: "wrong" } };
+    for (let turn = 6; state().exchanges.at(-1)?.retestOf !== 5; turn = state().turns + 1) {
+      if (turn > 20) throw new Error("the missed card did not come back");
+      if (state().owed) {
+        const own = turn === 6 ? grade : {};
+        okValue(call("tutorTurn", { turn, ...own, question: mcq("bounds") }));
+      }
+      okValue(call("answer", { kind: "text", text: "A" }, "renderer"));
+    }
+    const retest = state().exchanges.at(-1);
+    expect(retest).toMatchObject({ question: { steps }, stepsAllowed: 0 });
+    expect(refusal(call("showStep", { turn: retest?.turn, step: 1 }, "renderer"))).toContain(
+      "0 can open",
+    );
+  });
+
   test("an ask sitting never records replies: every message just wakes the tutor", () => {
     const d = new Dispatch(openDb(":memory:"));
     const call = (method: string, params: unknown, caller: "agent" | "renderer" = "renderer") =>

@@ -19,6 +19,7 @@ import {
   RowPhase as RowPhaseSchema,
   type SaveDraftParams,
   type SessionPosture,
+  type ShowStepParams,
   type SkillMap,
   type TrackState,
   type TrackSummary,
@@ -45,6 +46,7 @@ import {
   type RunTests,
   refuseTurn,
   retestCard,
+  stepsAllowed,
   type TurnRow,
   turnOwed,
   weakestOf,
@@ -197,6 +199,7 @@ export class Registrar {
           question: string;
           explain: string | null;
           draft: string | null;
+          steps_seen: number;
           reply: string | null;
           verdict: string | null;
           misconception: string | null;
@@ -205,7 +208,8 @@ export class Registrar {
         },
         [string]
       >(
-        `SELECT n, phase, question, explain, draft, reply, verdict, misconception, retest_of, due_ms
+        `SELECT n, phase, question, explain, draft, steps_seen, reply, verdict, misconception,
+                retest_of, due_ms
          FROM turns WHERE track_id = ? ORDER BY n`,
       )
       .all(track)
@@ -216,6 +220,7 @@ export class Registrar {
           question: QuestionSchema.parse(JSON.parse(r.question)),
           ...(r.explain ? { explain: r.explain } : {}),
           ...(r.draft ? { draft: r.draft } : {}),
+          ...(r.steps_seen > 0 ? { stepsSeen: r.steps_seen } : {}),
           ...(r.reply ? { reply: ReplySchema.parse(JSON.parse(r.reply)) } : {}),
           ...(r.verdict ? { verdict: VerdictSchema.parse(r.verdict) } : {}),
           ...(r.misconception ? { misconception: r.misconception } : {}),
@@ -274,7 +279,7 @@ export class Registrar {
       owed: phase !== "done" && turnOwed(rows),
       endsIfCorrect: endsIfCorrect(plan, rows, target),
       weakest: weakestOf(plan, rows),
-      exchanges: rows.slice(-TRACK_STATE_EXCHANGES).map(exchangeOf),
+      exchanges: rows.slice(-TRACK_STATE_EXCHANGES).map((r) => exchangeOf(r, rows)),
     });
   }
 
@@ -481,6 +486,24 @@ export class Registrar {
     return ok({ turn });
   }
 
+  // Open a step of the open question's solution. The daemon counts them, so the steps that the learner
+  // saw stay part of the record when they quit and come back.
+  showStep(session: string, { turn, step }: ShowStepParams): Result<{ turn: number }> {
+    const track = this.trackOfSession(session);
+    if (track === null) return refuse("showStep", `session ${session} has no Track`);
+    const rows = this.turnRows(track);
+    const last = lessonRows(rows).at(-1);
+    if (last?.n !== turn || last.reply !== undefined)
+      return refuse("showStep", `question ${turn} is not the open question`);
+    const allowed = stepsAllowed(rows, last);
+    if (step > allowed)
+      return refuse("showStep", `step ${step} is for the learner to do (${allowed} can open)`);
+    this.db
+      .query("UPDATE turns SET steps_seen = MAX(steps_seen, ?) WHERE track_id = ? AND n = ?")
+      .run(step, track, turn);
+    return ok({ turn });
+  }
+
   // The lesson question waiting for the learner's reply, if one is.
   openQuestion(session: string): Question | undefined {
     const track = this.trackOfSession(session);
@@ -601,7 +624,7 @@ export class Registrar {
 // How many recent turns trackState returns (the renderer repaints them on attach).
 const TRACK_STATE_EXCHANGES = 40;
 
-function exchangeOf(r: TurnRow): Exchange {
+function exchangeOf(r: TurnRow, rows: TurnRow[]): Exchange {
   return {
     turn: r.n,
     phase: r.phase,
@@ -609,6 +632,8 @@ function exchangeOf(r: TurnRow): Exchange {
     question: r.question,
     ...(r.explain ? { explain: r.explain } : {}),
     ...(r.draft ? { draft: r.draft } : {}),
+    ...(r.stepsSeen ? { stepsSeen: r.stepsSeen } : {}),
+    ...(r.question.steps && !r.reply ? { stepsAllowed: stepsAllowed(rows, r) } : {}),
     ...(r.reply ? { reply: r.reply } : {}),
     ...(r.verdict ? { verdict: r.verdict } : {}),
     ...(r.misconception ? { misconception: r.misconception } : {}),

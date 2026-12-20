@@ -10,7 +10,7 @@ import { req } from "./helpers";
 // Every other test opens a new database, where all migrations run at once. A learner's database has the
 // first one already, with their turns in it.
 
-test("a database from before migration 2 keeps its open question, and then keeps a draft on it", () => {
+test("a database from before migrations 2 and 3 keeps its open question, and then a draft on it", () => {
   const dir = mkdtempSync(join(tmpdir(), "tuitor-migrate-"));
   const path = join(dir, "tuitor.db");
   const send = (d: Dispatch, method: string, params: unknown, caller: "agent" | "renderer") => {
@@ -37,7 +37,8 @@ test("a database from before migration 2 keeps its open question, and then keeps
     before.close();
 
     const old = new Database(path);
-    old.exec("ALTER TABLE turns DROP COLUMN draft; DELETE FROM schema_migrations WHERE id = 2;");
+    old.exec(`ALTER TABLE turns DROP COLUMN draft; ALTER TABLE turns DROP COLUMN steps_seen;
+      DELETE FROM schema_migrations WHERE id > 1;`);
     old.close();
 
     const after = openDb(path);

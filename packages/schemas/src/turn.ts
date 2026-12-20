@@ -45,6 +45,13 @@ export const CodeTask = z.object({
 });
 export type CodeTask = z.infer<typeof CodeTask>;
 
+// One step of a question's solution.
+export const SolutionStep = z.object({
+  text: z.string().min(1).max(200).describe("one step, plain text"),
+  picture: Picture.optional().describe("only when this step changes what the learner must see"),
+});
+export type SolutionStep = z.infer<typeof SolutionStep>;
+
 export const Question = z.object({
   concept: ConceptKey.describe("the id of the Concept this question checks"),
   targetLevel: z
@@ -67,6 +74,14 @@ export const Question = z.object({
     .optional()
     .describe("mcq only: the index of the right option"),
   code: CodeTask.optional().describe("code only: the starter code and the tests"),
+  steps: z
+    .array(SolutionStep)
+    .min(2)
+    .max(6)
+    .optional()
+    .describe(
+      "free only: the whole solution of this question, one step each, the result only in the last one",
+    ),
   modelAnswer: z
     .string()
     .min(1)
@@ -140,6 +155,14 @@ export type AnswerParams = z.infer<typeof AnswerParams>;
 export const SaveDraftParams = z.object({ turn: z.number().int().min(1), code: Code.optional() });
 export type SaveDraftParams = z.infer<typeof SaveDraftParams>;
 
+// The learner opens step `step` (from 1) of the solution of the open question. A step that is open
+// already stays open, so a key pressed twice opens one step.
+export const ShowStepParams = z.object({
+  turn: z.number().int().min(1),
+  step: z.number().int().min(1),
+});
+export type ShowStepParams = z.infer<typeof ShowStepParams>;
+
 // The phase the next question is asked in: no plan yet, the placement test, the teach loop, the final
 // mixed test (every Concept at the target level), and done (the final test passed).
 export const LoopPhase = z.enum(["start", "placement", "teach", "final", "done"]);
@@ -169,7 +192,8 @@ export type Reply = z.infer<typeof Reply>;
 
 // One question and what the learner did with it. `retestOf` names the card (its turn) when the app
 // asked the question again from a card: a re-test in the lesson, or a review. `draft` is the code kept
-// from an earlier sitting while the question has no reply.
+// from an earlier sitting while the question has no reply. `stepsSeen` counts the steps of the solution
+// that the learner opened before the reply; `stepsAllowed`, on the open question only, how many they can.
 export const Exchange = z.object({
   turn: z.number().int().min(1),
   phase: RowPhase,
@@ -177,6 +201,8 @@ export const Exchange = z.object({
   explain: z.string().optional(),
   question: Question,
   draft: Code.optional(),
+  stepsSeen: z.number().int().min(0).optional(),
+  stepsAllowed: z.number().int().min(0).optional(),
   reply: Reply.optional(),
   verdict: Verdict.optional(),
   misconception: z.string().optional(),

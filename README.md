@@ -19,6 +19,8 @@ machine except the model call itself.
   question. The rules live in the daemon, not the prompt: a placement question may not explain, and
   the tutor cannot claim a level — the daemon computes it from your answers (a level needs two right
   answers, one of them given with no help).
+- **It shows you how, then you do it.** A problem can have its solution in steps: you open the first
+  ones and do the rest, and each right answer leaves more of the next one to you.
 - **It remembers you.** A right answer you gave on your own becomes a card. Cards come back in the
   lesson (re-tests) and in `tuitor review`; a miss lowers that concept's level, so the next lesson
   goes back to it.
@@ -59,7 +61,8 @@ tuitor mcp                 # the read-only learner-model MCP server (stdio)
 tuitor --help
 ```
 
-In a lesson, type your answer and press Enter (a letter picks a multiple-choice option). Tab moves
+In a lesson, type your answer and press Enter (a letter picks a multiple-choice option). When a
+question has its solution in steps, Enter on an empty line opens the next step. Tab moves
 focus out of the composer; then `p` shows your progress, `r` asks the tutor to just tell you, and `q`
 quits. Page Up and Page Down scroll the lesson. In a code question's editor, ctrl-s sends your code; a
 message to the tutor takes your unfinished code with it, and if you quit, it is in the editor when you

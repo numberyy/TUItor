@@ -50,6 +50,11 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
   tmux, shows it in coarse blocks with its data in words.
 - **A question can have a formula.** The tutor writes it in TeX and the app sets it like a book: fractions,
   roots, sums, limits and matrices. A terminal with no real pictures shows the same formula as text.
+- **A problem can have its solution in steps.** On a calculation or a trace you can open the first steps,
+  one at a time, with Enter on an empty line, and do the rest. You do only the last step at first; after
+  each right answer you do twice as many, after a miss half. An answer with an opened step counts as
+  helped: it makes no card and cannot give a level alone. After a right answer, or "just tell me", the
+  lesson shows the other steps.
 - **Level 4 asks more code questions.** On a JavaScript or TypeScript topic, the tutor more often gives
   a program with a bug to find and fix, and the app's tests grade it.
 - **The Digest is the learner's words** (Digest version 2), and the Dispatch protocol is version 2.

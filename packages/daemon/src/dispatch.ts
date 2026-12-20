@@ -18,6 +18,7 @@ import {
   SaveDraftParams,
   SessionPosture,
   type SessionUsage,
+  ShowStepParams,
   type TrackState,
   TutorTurnParams,
   UsageReport,
@@ -217,6 +218,20 @@ const ROUTES = {
       return reg.saveDraft(session, p);
     },
   }),
+  // showStep: the learner opens a step of the open question's solution. It is not a reply: the question
+  // stays open and the tutor is not woken. The screen prints the step from the pushed state.
+  showStep: route({
+    params: ShowStepParams,
+    callers: ["renderer"],
+    handle: ({ reg }, p, session) => {
+      if (!session) return refuseResult("showStep", "a step must name its session");
+      const shown = reg.showStep(session, p);
+      if (!shown.ok) return shown;
+      const state = reg.trackState(session);
+      if (!state.ok) return state;
+      return ok({ state: state.value });
+    },
+  }),
   // dueCards: the cards due now across every Track (`tuitor review`).
   dueCards: route({
     params: z.object({}),
@@ -300,9 +315,9 @@ const ROUTES = {
 type Method = keyof typeof ROUTES;
 
 // The live op a committed route pushes to the session's live screen: the new Track state after a
-// tutor turn or a recorded answer.
+// tutor turn, a recorded answer or an opened step.
 function liveOpFor(method: string, value: unknown): LiveOp | undefined {
-  if (method !== "tutorTurn" && method !== "answer") return undefined;
+  if (method !== "tutorTurn" && method !== "answer" && method !== "showStep") return undefined;
   const t = value as { state?: TrackState; changes?: LevelChange[] };
   if (t.state === undefined) return undefined;
   return { type: "track", state: t.state, changes: t.changes ?? [] };

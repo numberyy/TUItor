@@ -65,11 +65,14 @@ export const FIT_CONTENT = { minHeight: 0 };
 // the picture of a question.
 export type Content = StyledText | { code: string } | { picture: Picture };
 
+// A tutor block in the transcript (Shell.printBlock).
+export type Block = { settle: () => void; add: (parts: Content[]) => void };
+
 export type ShellOptions = {
   // The learner's composer. When provided, the Shell adds a single-line input below the stage; on Enter
   // it clears and hands the trimmed text to `submit` (the live session sends it through the Lesson).
-  // Absent → no input is wired (a test Shell with no learner present).
-  input?: { submit: (text: string) => void };
+  // Enter with no text calls `empty`. Absent → no input is wired (a test Shell with no learner present).
+  input?: { submit: (text: string) => void; empty?: () => void };
   // The wall clock the "thinking…" line counts elapsed seconds from. The Shell is a CLIENT,
   // not daemon/harness logic, so a wall clock for a transient indicator is allowed (ADR-0010) — but
   // the seam stays injected so the elapsed-time indicator is unit-testable (a test advances a fake
@@ -231,7 +234,7 @@ export class Shell {
     main.add(this.transcript);
     main.add(this.stage);
     // The composer sits under the stage: the learner types here, and it is ALWAYS visible.
-    if (options.input) main.add(this.buildComposer(options.input.submit));
+    if (options.input) main.add(this.buildComposer(options.input));
     columns.add(main);
     columns.add(this.sidebar);
 
@@ -267,7 +270,7 @@ export class Shell {
     else if (key.name === "pagedown") this.transcript.scrollBy(step);
   };
 
-  private buildComposer(submit: (text: string) => void): BoxRenderable {
+  private buildComposer({ submit, empty }: NonNullable<ShellOptions["input"]>): BoxRenderable {
     const composer = new BoxRenderable(this.renderer, {
       id: "composer",
       flexDirection: "row",
@@ -293,7 +296,10 @@ export class Shell {
     });
     input.on(InputRenderableEvents.ENTER, (value: string) => {
       const text = value.trim();
-      if (text.length === 0) return;
+      if (text.length === 0) {
+        empty?.();
+        return;
+      }
       input.value = "";
       submit(text);
     });
@@ -460,8 +466,9 @@ export class Shell {
 
   // Append a tutor block to the transcript: paragraphs beside a bar. The bar of an `open` block is
   // bright, for the question the learner must answer now; `settle` dims it and takes the bold off its
-  // text, so only the open question stands out.
-  printBlock(parts: Content[], open = false): { settle: () => void } {
+  // text, so only the open question stands out. `add` puts more parts in the block, and brings them into
+  // view.
+  printBlock(parts: Content[], open = false): Block {
     const block = new BoxRenderable(this.renderer, {
       flexDirection: "column",
       width: "100%",
@@ -472,22 +479,30 @@ export class Shell {
       borderColor: open ? theme.accent : theme.border,
       paddingLeft: 1,
     });
-    const views = parts.map((part) => this.contentView(part));
-    for (const view of views) {
-      view.width = "100%";
-      view.flexShrink = 0;
-      block.add(view);
-    }
+    const shown: { part: Content; view: Renderable }[] = [];
+    const show = (more: Content[]) => {
+      for (const part of more) {
+        const view = this.contentView(part);
+        view.width = "100%";
+        view.flexShrink = 0;
+        block.add(view);
+        shown.push({ part, view });
+      }
+      this.renderer.requestRender();
+    };
+    show(parts);
     this.transcript.add(block);
-    this.renderer.requestRender();
     return {
       settle: () => {
         block.borderColor = theme.border;
-        views.forEach((view, i) => {
-          const part = parts[i];
+        for (const { part, view } of shown) {
           if (part instanceof StyledText && view instanceof TextRenderable)
             view.content = plain(part);
-        });
+        }
+      },
+      add: (more) => {
+        show(more);
+        this.transcript.scrollTo(Number.POSITIVE_INFINITY);
       },
     };
   }

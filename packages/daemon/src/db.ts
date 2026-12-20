@@ -96,6 +96,13 @@ const MIGRATIONS: { id: number; up: string }[] = [
       ALTER TABLE turns ADD COLUMN draft TEXT;
     `,
   },
+  {
+    id: 3,
+    up: `
+      -- How many steps of the question's solution the learner opened before they replied.
+      ALTER TABLE turns ADD COLUMN steps_seen INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 // If `path` holds an older-generation database, fold its WAL into the file and rename it to
