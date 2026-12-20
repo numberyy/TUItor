@@ -58,10 +58,11 @@ export const MAX_PLACEMENT = 5;
 // The app asks a card again in the lesson after this many teach questions.
 export const RETEST_EVERY = 5;
 
-// A card's FSRS grade from a verdict (spec 12 §6.5).
+// A card's FSRS grade from a verdict (spec 12 §6.5). "Partial" counts as wrong, as it does for the
+// levels: FSRS takes "hard" as a right answer, and makes the card wait longer.
 export const CARD_GRADE: Record<Verdict, FsrsGrade> = {
   correct: "good",
-  partial: "hard",
+  partial: "again",
   wrong: "again",
 };
 

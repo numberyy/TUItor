@@ -344,6 +344,32 @@ describe("memory: cards, re-tests, review and the final test (spec 12 §6.5)", (
     ).toContain("not a card");
   });
 
+  test("a partly right answer brings its card back in minutes, in the lesson and in a review", () => {
+    const { call } = placed();
+    const review = (card: number, self: string, at?: number) =>
+      okValue(
+        call(
+          "reviewCard",
+          { track: "track:bs", card, reply: { kind: "text", text: "x" }, self },
+          "renderer",
+          at,
+        ),
+      ) as { verdict: string; dueMs: number };
+    okValue(call("tutorTurn", { turn: 5, question: free("halving", 2) }));
+    okValue(call("answer", { kind: "text", text: "half of it" }, "renderer"));
+    okValue(
+      call("tutorTurn", { turn: 6, grade: { verdict: "partial" }, question: free("bounds") }),
+    );
+    const due = okValue(call("dueCards", {}, "renderer", DAY / 24)) as DueCard[];
+    expect(due.map((c) => c.card)).toEqual([5]);
+    // Two right reviews move the card weeks ahead; a partly right one brings it back at once.
+    let now = 30 * DAY;
+    for (let i = 0; i < 2; i++) now = review(5, "correct", now).dueMs;
+    const partly = review(5, "partial", now);
+    expect(partly.verdict).toBe("partial");
+    expect(partly.dueMs - now).toBeLessThan(DAY / 24);
+  });
+
   test("the app re-tests a card of another concept after five teach questions, with no tutor turn", () => {
     const { call, state, ops } = placed();
     for (let n = 5; n <= 9; n++) {

@@ -75,6 +75,8 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 
 ### Fixed
 
+- **A partly right answer brings its card back in minutes.** The schedule took it as a right answer, so
+  the card came back later each time, after a month or more. The lesson already counted it as a miss.
 - **A message during a code question keeps your unfinished code.** The editor closes with the question,
   and the code in it was lost. Now it goes with the message (or with "just tell me"): the lesson shows
   it, the record keeps it, and the tutor reads it and can put it back in the editor with its next
