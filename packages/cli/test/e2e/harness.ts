@@ -6,9 +6,10 @@ import { daemonsForDataDir, reapDaemonsForDataDir } from "../daemon-reap";
 
 // The real program, as a learner runs it: `tuitor …` in a terminal of its own, with its own daemon, its
 // own tutor process and a throwaway data dir. Only the network is replaced (network.ts): the test plays
-// the ChatGPT server. A test types keys and reads the screen.
+// the ChatGPT server. A test types keys and reads the screen. TUITOR_E2E_CLI runs the journeys on an
+// installed package instead: the path of its packages/cli/src/index.ts.
 
-const CLI = new URL("../../src/index.ts", import.meta.url).pathname;
+const CLI = process.env.TUITOR_E2E_CLI ?? new URL("../../src/index.ts", import.meta.url).pathname;
 const NETWORK = new URL("./network.ts", import.meta.url).pathname;
 const WAIT_MS = 20_000;
 const DAY_MS = 24 * 3600_000;

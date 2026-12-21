@@ -1,6 +1,5 @@
 {
   "name": "@tuitor/daemon",
-  "version": "0.5.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -11,11 +10,7 @@
     "./paths": "./src/paths.ts"
   },
   "dependencies": {
-    "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
     "@tuitor/picture": "workspace:*",
-    "@tuitor/schemas": "workspace:*",
-    "quickjs-emscripten-core": "0.32.0",
-    "ts-fsrs": "5.4.1",
-    "zod": "4.4.3"
+    "@tuitor/schemas": "workspace:*"
   }
 }

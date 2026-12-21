@@ -35,17 +35,17 @@ machine except the model call itself.
 
 ## Install
 
-Requires [Bun](https://bun.sh) 1.3.14 or newer. Clone the repo, then from its root:
+Requires [Bun](https://bun.sh) 1.3.14 or newer.
 
 ```sh
-./install.sh        # bun install + bun link → puts `tuitor` on your PATH
+bun add -g tuitor   # puts `tuitor` on your PATH
 tuitor login        # sign in to ChatGPT/Codex (browser approval), or set ANTHROPIC_API_KEY
 tuitor doctor       # check your terminal + tutor setup
 tuitor learn "binary search"
 ```
 
 A single self-contained binary is **not** offered yet — opentui's native renderer is loaded over FFI
-and doesn't survive `bun build --compile`. Install from source with Bun for now.
+and doesn't survive `bun build --compile`.
 
 ## Quickstart
 

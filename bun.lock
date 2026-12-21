@@ -4,6 +4,19 @@
   "workspaces": {
     "": {
       "name": "tuitor",
+      "dependencies": {
+        "@earendil-works/pi-ai": "1.10.0",
+        "@earendil-works/pi-coding-agent": "1.10.0",
+        "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
+        "@modelcontextprotocol/sdk": "1.29.0",
+        "@opentui/core": "0.9.19",
+        "@resvg/resvg-wasm": "2.6.2",
+        "dejavu-fonts-ttf": "2.37.3",
+        "mathjax-full": "3.2.2",
+        "quickjs-emscripten-core": "0.32.0",
+        "ts-fsrs": "5.4.1",
+        "zod": "4.4.3",
+      },
       "devDependencies": {
         "@biomejs/biome": "2.5.0",
         "@types/bun": "1.3.14",
@@ -12,12 +25,8 @@
     },
     "packages/agent": {
       "name": "@tuitor/agent",
-      "version": "0.5.0",
       "dependencies": {
-        "@earendil-works/pi-ai": "1.10.0",
-        "@earendil-works/pi-coding-agent": "1.10.0",
         "@tuitor/schemas": "workspace:*",
-        "zod": "4.4.3",
       },
       "devDependencies": {
         "@tuitor/daemon": "workspace:*",
@@ -25,13 +34,10 @@
     },
     "packages/cli": {
       "name": "@tuitor/cli",
-      "version": "0.5.0",
       "bin": {
         "tuitor": "./src/index.ts",
       },
       "dependencies": {
-        "@modelcontextprotocol/sdk": "1.29.0",
-        "@opentui/core": "0.9.19",
         "@tuitor/agent": "workspace:*",
         "@tuitor/daemon": "workspace:*",
         "@tuitor/renderer": "workspace:*",
@@ -43,44 +49,29 @@
     },
     "packages/daemon": {
       "name": "@tuitor/daemon",
-      "version": "0.5.0",
       "bin": {
         "tuitord": "./src/main.ts",
       },
       "dependencies": {
-        "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
         "@tuitor/picture": "workspace:*",
         "@tuitor/schemas": "workspace:*",
-        "quickjs-emscripten-core": "0.32.0",
-        "ts-fsrs": "5.4.1",
-        "zod": "4.4.3",
       },
     },
     "packages/picture": {
       "name": "@tuitor/picture",
-      "version": "0.5.0",
       "dependencies": {
-        "@resvg/resvg-wasm": "2.6.2",
         "@tuitor/schemas": "workspace:*",
-        "dejavu-fonts-ttf": "2.37.3",
-        "mathjax-full": "3.2.2",
       },
     },
     "packages/renderer": {
       "name": "@tuitor/renderer",
-      "version": "0.5.0",
       "dependencies": {
-        "@opentui/core": "0.9.19",
         "@tuitor/picture": "workspace:*",
         "@tuitor/schemas": "workspace:*",
       },
     },
     "packages/schemas": {
       "name": "@tuitor/schemas",
-      "version": "0.5.0",
-      "dependencies": {
-        "zod": "4.4.3",
-      },
     },
   },
   "packages": {

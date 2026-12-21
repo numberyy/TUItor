@@ -13,6 +13,8 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 
 ### Changed
 
+- **Install with `bun add -g tuitor`.** TUItor is one npm package that Bun runs from its TypeScript
+  source; `install.sh` is gone. Each release is published from GitHub Actions with npm provenance.
 - **One model call per learner action.** The tutor process wakes on an answer, a message or "just
   tell me", reads the course state from the daemon, makes one model call through pi's ModelRuntime
   and sends one `tutorTurn`: the grade of the last answer, a short explanation only when the rules

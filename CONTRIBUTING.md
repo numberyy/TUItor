@@ -10,7 +10,7 @@ Requires [Bun](https://bun.sh) 1.3.14 or newer (the repo pins versions — opent
 
 ```sh
 bun install
-bun link            # or ./install.sh — puts `tuitor` on your PATH
+bun link            # puts this checkout's `tuitor` on your PATH
 bun test            # all tests
 bun run check       # types, lint and the three parts of the tests at the same time (CI runs the parts on three runners)
 bun run typecheck   # tsc --noEmit

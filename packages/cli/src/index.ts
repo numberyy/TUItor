@@ -434,9 +434,8 @@ if (import.meta.main) {
     if (cmd === "--help" || cmd === "-h" || cmd === "help") {
       process.stdout.write(HELP);
     } else if (cmd === "--version" || cmd === "-v" || cmd === "version") {
-      // Read the version at runtime from this package's own package.json (relative to this module), so
-      // it never drifts from the published version and needs no build-time JSON import.
-      const pkg = (await Bun.file(new URL("../package.json", import.meta.url)).json()) as {
+      // The root package.json is the published package, in a clone and in an install alike.
+      const pkg = (await Bun.file(new URL("../../../package.json", import.meta.url)).json()) as {
         version: string;
       };
       process.stdout.write(`tuitor v${pkg.version}\n`);

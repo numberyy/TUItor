@@ -33,6 +33,6 @@ test("newestSourceMtimeMs: newest .ts wins, non-.ts ignored, missing dirs contri
   utimesSync(decoy, new Date(3_000_000), new Date(3_000_000));
   const newest = newestSourceMtimeMs([dir, join(dir, "does-not-exist")]);
   expect(newest).toBe(2_000_000); // fresh.ts (a Date arg to utimes is used as-is; mtimeMs in ms)
-  // A future packaged install ships no sources: "cannot tell" must be 0 (never a false warning).
+  // A missing dir: "cannot tell" must be 0 (never a false warning).
   expect(newestSourceMtimeMs([join(dir, "also-missing")])).toBe(0);
 });

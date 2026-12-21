@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { version } from "../../package.json";
+import { version } from "../../../../package.json";
 import { Learner, token } from "./harness";
 
 let learner: Learner;

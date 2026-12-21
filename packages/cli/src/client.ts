@@ -105,7 +105,7 @@ export function staleDaemon(startedAtMs: number, newestSourceMtimeMs: number): b
 }
 
 // Newest mtime across the .ts sources under `dirs` (recursive). A missing dir contributes
-// nothing — a future packaged install may not ship sources, and "cannot tell" must not warn.
+// nothing: "cannot tell" must not warn.
 // Exported for the test.
 export function newestSourceMtimeMs(dirs: string[]): number {
   let newest = 0;
