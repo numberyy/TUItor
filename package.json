@@ -35,14 +35,14 @@
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@opentui/core": "0.9.19",
     "@resvg/resvg-wasm": "2.6.2",
     "dejavu-fonts-ttf": "2.37.3",
     "mathjax-full": "3.2.2",
     "quickjs-emscripten-core": "0.32.0",
     "ts-fsrs": "5.4.1",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
