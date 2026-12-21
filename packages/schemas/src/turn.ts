@@ -189,6 +189,13 @@ export const ConceptLevel = z.object({
 });
 export type ConceptLevel = z.infer<typeof ConceptLevel>;
 
+// A Concept as the tutor sees it. At target level 5, a Concept at level 4 also has the question forms
+// that level 5 still needs a right answer to, at target 5.
+export const TrackConcept = ConceptLevel.extend({
+  formsLeft: z.array(QuestionForm).optional(),
+});
+export type TrackConcept = z.infer<typeof TrackConcept>;
+
 // A recorded reply. Code is kept with the app's run of its tests.
 export const Reply = z.discriminatedUnion("kind", [
   TextAnswer.extend({ text: z.string() }),
@@ -280,7 +287,7 @@ export const TrackState = z.object({
     length: z.number().int(),
     left: z.array(ConceptKey),
   }),
-  concepts: z.array(ConceptLevel),
+  concepts: z.array(TrackConcept),
   // The Concepts on which the next turn may teach directly (`explain`), by the rules in spec 12 §6.3.
   explainAllowed: z.array(ConceptKey),
   turns: z.number().int().min(0),

@@ -7,7 +7,7 @@ that comes back for review right before you'd forget it (a miss comes back soon;
 local SQLite). Everything stays on your
 machine except the model call itself.
 
-> **Status: v0.5.1, pre-release.** The Socratic loop works end to end, runs on ChatGPT/Codex or an
+> **Status: v0.5.2, pre-release.** The Socratic loop works end to end, runs on ChatGPT/Codex or an
 > Anthropic key, and review runs **offline with zero tokens**. v0.5.0 replaced the earlier
 > widget-authoring tutor (scenes, generated components, extensions) with this loop; nothing is
 > frozen yet — see [`docs/STABILITY.md`](docs/STABILITY.md).
