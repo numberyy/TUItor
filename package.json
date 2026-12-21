@@ -35,7 +35,7 @@
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@jitl/quickjs-singlefile-mjs-release-sync": "0.32.0",
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@opentui/core": "0.9.19",
     "@resvg/resvg-wasm": "2.6.2",
     "dejavu-fonts-ttf": "2.37.3",
