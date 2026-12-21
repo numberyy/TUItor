@@ -3,7 +3,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
     groups:
@@ -12,9 +12,14 @@ updates:
   - package-ecosystem: bun
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
     groups:
-      dev:
-        dependency-type: development
+      # One pull request a month for every minor and patch update; a major update comes alone.
+      packages:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # The types follow the oldest Bun that TUItor supports (engines.bun), which changes by hand.
+      - dependency-name: "@types/bun"

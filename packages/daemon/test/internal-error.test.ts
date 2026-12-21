@@ -34,12 +34,15 @@ describe("Internal errors are NOT dressed as Refusals", () => {
     ["answer", { kind: "text", text: "x", turn: 1 }],
     ["answer", { kind: "code", code: "let x;", turn: 1 }],
     ["reviewCard", { track: "t", card: 1, reply: { kind: "code", code: "let x;" } }],
-  ])("a stored question that does not fit the schema: %s %j is an error, with its journal row", (method, params) => {
-    const { db, d } = seeded();
-    const stored = JSON.stringify({ ...codeQuestion("halving"), form: "unknown" });
-    db.query("UPDATE turns SET question = ? WHERE n = 1").run(stored);
-    const res = d.handle(req(method, params, 2000, "c2", "s", "renderer"));
-    expect(res.result.outcome).toBe("error");
-    expect(d.journal.read("s").at(-1)?.response).toEqual(res);
-  });
+  ])(
+    "a stored question that does not fit the schema: %s %j is an error, with its journal row",
+    (method, params) => {
+      const { db, d } = seeded();
+      const stored = JSON.stringify({ ...codeQuestion("halving"), form: "unknown" });
+      db.query("UPDATE turns SET question = ? WHERE n = 1").run(stored);
+      const res = d.handle(req(method, params, 2000, "c2", "s", "renderer"));
+      expect(res.result.outcome).toBe("error");
+      expect(d.journal.read("s").at(-1)?.response).toEqual(res);
+    },
+  );
 });
