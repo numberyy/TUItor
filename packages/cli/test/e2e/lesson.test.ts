@@ -91,7 +91,7 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
   lesson.type("\t");
   await lesson.shows("r just tell me p progress q quit tab type");
   lesson.type("q");
-  expect(await lesson.ended()).toBe(0);
+  await lesson.ended(0);
   await until("the tutor process ends", () => learner.processes("agent").length === 0);
 
   learner.replies.push(

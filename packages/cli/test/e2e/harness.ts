@@ -160,7 +160,7 @@ export class Learner {
     opts: { env?: Record<string, string>; daysLater?: number } = {},
   ): Promise<{ code: number; text: string }> {
     const screen = this.run(args, { ...opts, cols: 200, rows: 60 });
-    const code = await screen.ended();
+    const code = await screen.exitCode();
     return { code, text: screen.text().trim() };
   }
 
@@ -260,13 +260,13 @@ export class Screen {
     this.type(`\x1b[<0;${at}M\x1b[<0;${at}m`);
   }
 
-  // Leave a lesson or a review: tab out of the composer, then q. Returns the exit code. Call it when the
-  // question shows: a new question takes the focus back to the composer, and q is then a letter.
-  async quit(): Promise<number> {
+  // Leave a lesson or a review: tab out of the composer, then q; the command must end with 0. Call it when
+  // the question shows: a new question takes the focus back to the composer, and q is then a letter.
+  async quit(): Promise<void> {
     this.type("\t");
     await this.shows("q quit");
     this.type("q");
-    return this.ended();
+    return this.ended(0);
   }
 
   // The test's terminal is not the controlling terminal of the program, so the signals that a window
@@ -278,13 +278,24 @@ export class Screen {
   }
 
   // The learner closes the window.
-  closeWindow(): Promise<number> {
+  closeWindow(): Promise<void> {
     this.proc.kill("SIGHUP");
-    return this.ended();
+    return this.ended(0);
+  }
+
+  // Wait until the command ended with `code`. Another code fails the test with what the screen shows,
+  // which is where a crash report from Bun is.
+  async ended(code: number): Promise<void> {
+    const got = await this.exitCode();
+    if (got !== code) {
+      throw new Error(
+        `the command ended with code ${got}, not ${code}. The screen:\n${this.text()}`,
+      );
+    }
   }
 
   // Wait until the command ended; its exit code.
-  async ended(): Promise<number> {
+  async exitCode(): Promise<number> {
     const code = await this.proc.exited;
     if (!this.tty.closed) this.tty.close();
     await new Promise<void>((done) => this.term.write("", done));

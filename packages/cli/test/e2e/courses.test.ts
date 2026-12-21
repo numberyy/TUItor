@@ -52,7 +52,7 @@ test("a learner keeps one course for each topic, goes on from the home screen, r
   await first.shows("shape of the tree: level 2? → 2", "Where is the key");
   first.say("still in the whole list");
   await first.shows("✗ Not right: keeps both halves", "When does the search end?");
-  expect(await first.quit()).toBe(0);
+  await first.quit();
 
   const same = learner.run(["learn", "EXPLAIN BINARY SEARCH VISUALLY"], WIDE);
   await same.shows(
@@ -60,13 +60,13 @@ test("a learner keeps one course for each topic, goes on from the home screen, r
     "target level 5",
     "When does the search end?",
   );
-  expect(await same.quit()).toBe(0);
+  await same.quit();
   expect(learner.requests).toHaveLength(4);
 
   const second = learner.run(["learn", "rust"]);
   await second.shows("The tutor makes the plan of your course");
   await until("the tutor of the second course", () => learner.requests.length === 5);
-  expect(await second.quit()).toBe(0);
+  await second.quit();
 
   const newest = await learner.output(["model"]);
   expect(newest.code).toBe(0);
@@ -84,7 +84,7 @@ test("a learner keeps one course for each topic, goes on from the home screen, r
   await home.shows("▸ Binary search");
   home.type("\r");
   await home.shows("When does the search end?");
-  expect(await home.quit()).toBe(0);
+  await home.quit();
 
   const map = learner.run(["model", "BINARY", "SEARCH", "visually"], LATER);
   await map.shows(
@@ -95,7 +95,7 @@ test("a learner keeps one course for each topic, goes on from the home screen, r
     "3 apply it to a new case",
   );
   map.type("q");
-  expect(await map.ended()).toBe(0);
+  await map.ended(0);
   expect(learner.requests).toHaveLength(5);
 
   expect(await learner.output(["forget", "binary", "search", "explained", "--yes"])).toEqual({
@@ -120,7 +120,7 @@ test("a learner keeps one course for each topic, goes on from the home screen, r
     expect(words.filter((w) => bytes.includes(w))).toEqual([]);
   }
   open.type("\r");
-  expect(await open.ended()).toBe(1);
+  await open.ended(1);
   expect(open.text()).toContain("tuitor: track track:binary-search does not exist");
   expect(await learner.output(["model", "binary search"])).toEqual({
     code: 1,

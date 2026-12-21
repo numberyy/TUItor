@@ -71,7 +71,7 @@ test("a learner writes and runs code, finds it again after they leave, asks for 
   lesson.click("─ JavaScript ─");
   lesson.type(`; "x".repeat(300000)${ENTER}${RUN}`);
   await lesson.shows("> printed 1", "… cut, too long to show", "=> xxx");
-  expect(await lesson.quit()).toBe(0);
+  await lesson.quit();
 
   const firstLine = 'q = 1; while (true) { break } console.log("printed", q); "x".repeat(300000)';
   const second = learner.run(["resume"], TALL);
@@ -165,7 +165,7 @@ test("a learner opens the first steps of a solution and does the rest, which is 
   );
   expect(both.match(/Step 1 of 3/g)).toHaveLength(1);
   lesson.type(ENTER + CTRL_C);
-  expect(await lesson.ended()).toBe(0);
+  await lesson.ended(0);
 
   const again = learner.run(["resume"], TALL);
   const open = await again.shows("Put 1 at the end.", "Swap 1 and 8.", "You do the rest.");
