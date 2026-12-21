@@ -62,9 +62,9 @@ under it — all local, zero egress.
 
 ## Reporting a vulnerability
 
-Please report security issues **privately** — email nikhilbery@gmail.com with
-"TUItor security" in the subject — rather than opening a public issue, so a fix can
-land before details are public. Include what you found, how to reproduce it, and
+Please report security issues **privately**, with GitHub's private vulnerability
+reporting (the repository's **Security** tab → **Report a vulnerability**), rather
+than opening a public issue, so a fix can land before details are public. Include what you found, how to reproduce it, and
 which boundary above it crosses. Because TUItor is local-first and pre-release,
 there is no bug-bounty program; honest reports are genuinely appreciated.
 
