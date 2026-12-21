@@ -44,6 +44,26 @@ test("the final test's progress, and the rows the app asked again", () => {
   expect(block).not.toContain("course is complete");
 });
 
+test("a concept at level 4 of a target 5 course shows the forms that level 5 still needs", () => {
+  const block = stateBlock({
+    ...FINAL,
+    targetLevel: 5,
+    phase: "teach",
+    concepts: [
+      { id: "halving", label: "rule out half", level: 4, formsLeft: ["explain"] },
+      { id: "bounds", label: "lo and hi", level: 4, formsLeft: ["edge", "explain"] },
+      { id: "invariant", label: "target stays in range", level: 0, provisional: 3 },
+    ],
+  });
+  expect(block).toContain(
+    "- halving (rule out half): level 4; for level 5 it still needs a right answer at target 5 to a question of form explain (the learner teaches it back)\n",
+  );
+  expect(block).toContain(
+    "- bounds (lo and hi): level 4; for level 5 it still needs a right answer at target 5 to a question of form edge (an edge case) and to one of form explain (the learner teaches it back)\n",
+  );
+  expect(block).toContain("- invariant (target stays in range): level 0, placement says 3?\n");
+});
+
 test("the last answer of the final test: a correct grade alone completes the course", () => {
   expect(stateBlock({ ...FINAL, endsIfCorrect: true })).toContain(
     "If you grade it correct, the course is complete: send only the grade, with no question.",

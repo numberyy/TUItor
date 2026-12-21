@@ -13,6 +13,26 @@ const WIDE = { cols: 130 };
 const LATER = { daysLater: 30 };
 const DOWN = "\x1b[B";
 
+test("at mastery, the tutor learns which question forms level 5 still needs", async () => {
+  learner.signIn();
+  const edge = (text: string) => choice("shape", text, { targetLevel: 5, form: "edge" });
+  learner.replies.push(
+    { turn: { plan: PLAN, question: edge("Which tree breaks the heap order?") } },
+    { turn: { question: edge("Which array is not a heap?") } },
+    new Promise<Reply>(() => {}),
+  );
+  const lesson = learner.run(["learn", "heaps", "--mastery"], WIDE);
+  await lesson.shows("Which tree breaks the heap order?");
+  lesson.say("A");
+  await lesson.shows("Which array is not a heap?");
+  lesson.say("A");
+  await until("the tutor asks the model again", () => learner.requests.length === 3);
+  expect(JSON.stringify(learner.requests[2]?.body.input)).toContain(
+    "- shape (shape of the tree): level 4, placement says 5?; for level 5 it still needs a right answer at target 5 to a question of form explain (the learner teaches it back)",
+  );
+  await lesson.quit();
+});
+
 test("a learner keeps one course for each topic, goes on from the home screen, reads the map and forgets a course", async () => {
   learner.signIn();
   learner.replies.push(

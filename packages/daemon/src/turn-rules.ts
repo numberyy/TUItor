@@ -7,9 +7,11 @@ import type {
   LoopPhase,
   PlanEntry,
   Question,
+  QuestionForm,
   Reply,
   RowPhase,
   TestRun,
+  TrackConcept,
   TutorTurn,
   Verdict,
   WeakArea,
@@ -166,19 +168,24 @@ export function checksOf(rows: TurnRow[]): Check[] {
   return checks;
 }
 
+// Level 5 needs a correct Check at target 5 of each of these forms.
+const LEVEL_5_FORMS = ["edge", "explain"] as const;
+
+// The level 5 forms that none of these Checks answers correctly at target 5.
+function formsLeft(checks: Check[]): QuestionForm[] {
+  return LEVEL_5_FORMS.filter(
+    (f) => !checks.some((c) => c.verdict === "correct" && c.targetLevel === 5 && c.form === f),
+  );
+}
+
 // The level the ordinary rule gives: level L needs 2+ correct Checks at target ≥ L, 1+ of them
-// unprompted; level 5 also needs a correct Check of form "edge" and one of form "explain" at
-// target 5. "Partial" counts as wrong.
+// unprompted; level 5 also needs the LEVEL_5_FORMS. "Partial" counts as wrong.
 function ruleLevel(checks: Check[]): number {
   const correct = checks.filter((c) => c.verdict === "correct");
   for (let level = 5; level >= 1; level--) {
     const atLevel = correct.filter((c) => c.targetLevel >= level);
     if (atLevel.length < 2 || !atLevel.some((c) => !c.prompted)) continue;
-    if (
-      level === 5 &&
-      !(["edge", "explain"] as const).every((f) => atLevel.some((c) => c.form === f))
-    )
-      continue;
+    if (level === 5 && formsLeft(atLevel).length > 0) continue;
     return level;
   }
   return 0;
@@ -228,6 +235,23 @@ export function levelsOf(plan: PlanEntry[], rows: TurnRow[], target: number): Co
       target,
     ),
   }));
+}
+
+// The Concepts as the tutor sees them. At target 5 a Concept at level 4 also gets the forms that
+// level 5 still needs, from its Checks since the last drop, less the repeats (the evidence in
+// levelOf): the tutor sees only the last exchanges, so it cannot count them itself.
+export function trackConceptsOf(
+  plan: PlanEntry[],
+  rows: TurnRow[],
+  target: number,
+): TrackConcept[] {
+  const checks = checksOf(rows);
+  return levelsOf(plan, rows, target).map((l) => {
+    if (target !== 5 || l.level !== 4) return l;
+    const on = checks.filter((c) => c.concept === l.id);
+    const evidence = on.slice(on.findLastIndex((c) => c.drop) + 1).filter((c) => !c.repeat);
+    return { ...l, formsLeft: formsLeft(evidence) };
+  });
 }
 
 // How far the levels are toward the target, 0–1: each Concept counts up to the target. Undefined

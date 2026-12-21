@@ -21,6 +21,7 @@ import {
   stepsAllowed,
   type TurnRow,
   testRunOf,
+  trackConceptsOf,
   turnOwed,
   weakestOf,
 } from "../src/turn-rules";
@@ -142,6 +143,31 @@ describe("levels from checks (spec 12 §6.4)", () => {
       ),
     );
     expect(levelOf(full, T).level).toBe(5);
+  });
+
+  test("at target 5, a concept at level 4 shows the forms that level 5 still needs, since its last drop", () => {
+    const left = (r: TurnRow[], target = 5) =>
+      trackConceptsOf(PLAN, r, target).find((c) => c.id === "halving")?.formsLeft;
+    const edges = rows(
+      ["teach", q("halving", 5, { form: "edge" }), said("a"), "correct"],
+      ["teach", q("halving", 5, { form: "edge" }), said("b"), "correct"],
+    );
+    expect(left(edges)).toEqual(["explain"]);
+    expect(left(edges, 4)).toBeUndefined();
+    const both = rows(
+      ["teach", q("halving", 5, { form: "edge" }), said("a"), "correct"],
+      ["teach", q("halving", 5, { form: "explain" }), said("b"), "correct"],
+      ["teach", q("halving", 5, { form: "edge" }), said("c"), "wrong"],
+    );
+    expect(trackConceptsOf(PLAN, both, 5)[0]).toEqual({
+      id: "halving",
+      label: "rule out half",
+      level: 5,
+    });
+    const dropped = [...both];
+    dropped[2] = { ...(dropped[2] as TurnRow), retestOf: 1 };
+    expect(trackConceptsOf(PLAN, dropped, 5)[0]?.level).toBe(4);
+    expect(left(dropped)).toEqual(["edge", "explain"]);
   });
 
   test("a correct placement answer gives a provisional level, capped below a wrong one", () => {

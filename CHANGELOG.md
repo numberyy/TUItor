@@ -4,6 +4,16 @@ All notable changes to TUItor are recorded here. The format is loosely
 [Keep a Changelog](https://keepachangelog.com/). This file is born with v0.2 — the
 first version to expose a public protocol surface worth tracking.
 
+## [0.5.2] — A mastery course can end
+
+### Fixed
+
+- **`--mastery` courses can reach level 5.** Level 5 needs right answers to a level 5 question of
+  form "edge" and to one of form "explain" (the learner teaches it back), but the tutor was not told.
+  In a live course it asked only "edge" questions at level 5, so no concept passed level 4 and the
+  final test never began. Now the tutor sees which of these forms each concept at level 4 still
+  needs.
+
 ## [0.5.1] — Updated dependencies
 
 ### Changed

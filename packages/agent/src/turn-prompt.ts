@@ -2,6 +2,8 @@ import {
   type Exchange,
   type Picture,
   pictureData,
+  type QuestionForm,
+  type TrackConcept,
   type TrackState,
   TutorTurn,
 } from "@tuitor/schemas";
@@ -44,7 +46,7 @@ Teaching rules
 - After a wrong or partial answer: do not give the answer. Ask a narrower question on the same concept that makes the learner see the contradiction.
 - After two misses in a row on a concept (the app then allows explain for it): explain the idea briefly, then re-test it from a different angle. Do the same for new material the learner cannot work out.
 - After a correct answer: sometimes push back ("Are you sure? What about ...?"), or ask at the next level.
-- Levels: 1 recall a fact or definition. 2 explain it in own words. 3 apply it to a new case. 4 analyze: find a flaw, compare, connect to another concept. 5 handle edge cases and teach it back.
+- Levels: 1 recall a fact or definition. 2 explain it in own words. 3 apply it to a new case. 4 analyze: find a flaw, compare, connect to another concept. 5 handle edge cases and teach it back: level 5 needs right answers at target 5 to a question of form edge and to one of form explain.
 - Vary the form: recall, predict, explain, flaw, apply, connect, edge.
 - Use mcq for quick checks (3-5 options, exactly one right, set answerIndex). Use free when the learner must explain or apply.
 - Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions.
@@ -123,12 +125,24 @@ function questionLines(e: Exchange, last: boolean): string[] {
   return lines;
 }
 
+const FORM_GLOSS: Partial<Record<QuestionForm, string>> = {
+  edge: "edge (an edge case)",
+  explain: "explain (the learner teaches it back)",
+};
+
+function conceptLine(c: TrackConcept): string {
+  const placed = c.provisional ? `, placement says ${c.provisional}?` : "";
+  const left = (c.formsLeft ?? []).map((f) => FORM_GLOSS[f] ?? f);
+  const needs =
+    left.length > 0
+      ? `; for level 5 it still needs a right answer at target 5 to a question of form ${left.join(" and to one of form ")}`
+      : "";
+  return `- ${c.id} (${c.label}): level ${c.level}${placed}${needs}`;
+}
+
 // The per-turn user message: the Track's state, the recent exchanges, and what this turn must do.
 export function stateBlock(state: TrackState): string {
-  const levels = state.concepts.map(
-    (c) =>
-      `- ${c.id} (${c.label}): level ${c.level}${c.provisional ? `, placement says ${c.provisional}?` : ""}`,
-  );
+  const levels = state.concepts.map(conceptLine);
   const lines = [
     `Topic: ${state.topic}`,
     `Phase: ${state.phase}${phaseDetail(state)}`,
