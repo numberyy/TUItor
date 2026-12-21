@@ -4,6 +4,7 @@ import {
   newQuickJSWASMModuleFromVariant,
   newVariant,
   type QuickJSContext,
+  type QuickJSHandle,
 } from "quickjs-emscripten-core";
 
 // The QuickJS sandbox worker. This file runs on a Worker thread —
@@ -65,22 +66,50 @@ function determinismPrelude(seed: number): string {
   })();`;
 }
 
-// A guest value as text. Not JSON, which has no NaN, undefined or BigInt.
-function show(value: unknown): string {
-  return typeof value === "string" ? value : Bun.inspect(value, { compact: true });
-}
+// A value as text, made inside the guest the way Node prints it: a copy out of the guest goes through
+// JSON, which has no NaN, undefined, BigInt, Map or Set. Given the host's print function, it installs
+// console.log and returns itself, so a program that replaces console cannot change how its value shows.
+const PRINTER = `(function (emit) {
+  function list(items) { return items.length ? " " + items.join(", ") + " " : ""; }
+  function show(v, depth, seen) {
+    if (typeof v === "string") return depth === 0 ? v : "'" + v.replace(/'/g, "\\\\'") + "'";
+    if (typeof v === "number") return Object.is(v, -0) ? "-0" : String(v);
+    if (typeof v === "bigint") return v + "n";
+    if (typeof v === "symbol") return v.toString();
+    if (typeof v === "function") return "[Function: " + (v.name || "(anonymous)") + "]";
+    if (v === undefined || v === null) return String(v);
+    if (seen.indexOf(v) >= 0) return "[Circular]";
+    if (depth > 3) return Array.isArray(v) ? "[Array]" : "[Object]";
+    var inner = function (x) { return show(x, depth + 1, seen.concat([v])); };
+    if (v instanceof Error) return v.name + ": " + v.message;
+    if (v instanceof Date) return isNaN(v.getTime()) ? "Invalid Date" : v.toISOString();
+    if (v instanceof RegExp) return String(v);
+    if (v instanceof Promise) return "Promise {}";
+    if (v instanceof Map) {
+      return "Map(" + v.size + ") {" + list(Array.from(v, function (e) { return inner(e[0]) + " => " + inner(e[1]); })) + "}";
+    }
+    if (v instanceof Set) return "Set(" + v.size + ") {" + list(Array.from(v, inner)) + "}";
+    if (Array.isArray(v)) return "[" + list(Array.from(v, inner)) + "]";
+    return "{" + list(Object.keys(v).map(function (k) {
+      return (/^[A-Za-z_$][\\w$]*$/.test(k) ? k : "'" + k + "'") + ": " + inner(v[k]);
+    })) + "}";
+  }
+  function shown(v) { return show(v, 0, []); }
+  globalThis.console = { log: function () { emit(Array.prototype.map.call(arguments, shown).join(" ")); } };
+  return shown;
+})`;
 
-// Install a console.log shim that appends to a host-side buffer. A program that prints past the cap
-// runs on, because its value still counts; the reply is cut to size at the end.
-function installConsole(vm: QuickJSContext, buf: { text: string }): void {
-  const logFn = vm.newFunction("log", (...args) => {
+// Install console.log, which appends to a host-side buffer, and return the guest's print function. A
+// program that prints past the cap runs on, because its value still counts; the reply is cut to size at
+// the end.
+function installConsole(vm: QuickJSContext, buf: { text: string }): QuickJSHandle {
+  const emit = vm.newFunction("emit", (line) => {
     if (buf.text.length > TEXT_CAP) return;
-    const line = args.map((a) => show(vm.dump(a))).join(" ");
-    buf.text = buf.text.length === 0 ? line : `${buf.text}\n${line}`;
+    const text = vm.getString(line);
+    buf.text = buf.text.length === 0 ? text : `${buf.text}\n${text}`;
   });
-  const con = vm.newObject();
-  vm.setProp(con, "log", logFn);
-  vm.setProp(vm.global, "console", con);
+  const install = vm.unwrapResult(vm.evalCode(PRINTER));
+  return vm.unwrapResult(vm.callFunction(install, vm.undefined, emit));
 }
 
 // Each run gets a WASM instance of its own (about 10 ms), and nothing in it is disposed. After a run that
@@ -99,7 +128,7 @@ async function runOne(source: string, seed: number): Promise<Run> {
     const QuickJS = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory }));
     const runtime = QuickJS.newRuntime();
     const vm = runtime.newContext();
-    installConsole(vm, buf);
+    const shown = installConsole(vm, buf);
     vm.unwrapResult(vm.evalCode(determinismPrelude(seed)));
     const end = Date.now() + TIME_LIMIT_MS;
     let cycles = 0;
@@ -109,11 +138,16 @@ async function runOne(source: string, seed: number): Promise<Run> {
     });
     const result = vm.evalCode(source);
     const jobs = result.error ? result : runtime.executePendingJobs();
-    const dumped = vm.dump(jobs.error ?? result.unwrap());
     if (!jobs.error && !tooLong) {
-      return { output: buf.text, value: dumped === undefined ? undefined : show(dumped) };
+      const value = result.unwrap();
+      if (vm.typeof(value) === "undefined") return { output: buf.text };
+      return {
+        output: buf.text,
+        value: vm.getString(vm.unwrapResult(vm.callFunction(shown, vm.undefined, value))),
+      };
     }
-    error = show(dumped?.message ?? dumped);
+    const dumped = vm.dump(jobs.error ?? result.unwrap());
+    error = String(dumped?.message ?? dumped);
   } catch (e) {
     // The instance itself failed, most often on calls that are nested too deep.
     error = (e as Error).message;

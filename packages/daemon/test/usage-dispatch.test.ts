@@ -9,6 +9,7 @@ import { req } from "./helpers";
 describe("reportUsage — the cost meter", () => {
   test("reports accumulate into the session cumulative and are journaled", () => {
     const d = new Dispatch(openDb(":memory:"));
+    d.handle(req("learnTrack", { track: "t", topic: "T", session: "s" }, 0, "c0", "s", "renderer"));
     const r1 = d.handle(
       req(
         "reportUsage",

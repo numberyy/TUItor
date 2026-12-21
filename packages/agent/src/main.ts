@@ -99,7 +99,7 @@ function configuredModel(env: Record<string, string | undefined>, dataDir: strin
 // counter, so a scripted session replays byte-stably.
 async function runAgent(env: Record<string, string | undefined>): Promise<void> {
   const config = readConfig(env);
-  const conn = await connectAgent(config.socket, config.session);
+  const conn = await connectAgent(config.socket, config.session, () => process.exit(0));
   const port = buildPort(env, config);
   let t = 0;
   const clock = () => (t += 1);

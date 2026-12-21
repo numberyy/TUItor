@@ -1,62 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { Dispatch, openDb } from "@tuitor/daemon";
-import { type DispatchRequest, PROTOCOL_VERSION, type TrackSummary } from "@tuitor/schemas";
-import {
-  askClosingLine,
-  type Caller,
-  type FlowDeps,
-  learn,
-  nearDuplicateTrack,
-  normalizeTopic,
-  settleAsk,
-  slugTrack,
-  titleTrack,
-} from "../src/flow";
+import { nearDuplicateTrack, normalizeTopic, slugTrack, titleTrack } from "../src/flow";
 
-// The learn/ask orchestration, driven over an in-process Dispatch exactly as it runs over the
-// socket — no daemon process, no terminal, no tokens. The Caller seam is the only difference
-// between this and production: here it wraps a Dispatch directly. The clock and id minters are
-// injected, so every assertion is deterministic.
-
-// An in-process Caller: assemble the renderer-role envelope around the flow's call, injecting the
-// session into params for routes that declare it (the same split the socket caller makes).
-function inProcessCaller(d: Dispatch, session: string): Caller {
-  let n = 0;
-  return {
-    async send(method, params, nowMs) {
-      const withSession = "session" in params ? { ...params, session } : params;
-      const request: DispatchRequest = {
-        protocolVersion: PROTOCOL_VERSION,
-        callId: `${session}-c${n++}`,
-        caller: "renderer",
-        method,
-        params: withSession,
-        context: { nowMs, session },
-      };
-      return d.handle(request);
-    },
-  };
-}
-
-// A deterministic FlowDeps with a controllable clock and a fixed session id.
-function deps(session: string, clock: () => number): FlowDeps {
-  return { clock, trackId: slugTrack, sessionId: () => session };
-}
-
-function okOf(d: Dispatch, method: string, params: unknown, nowMs: number, session?: string) {
-  const res = d.handle({
-    protocolVersion: PROTOCOL_VERSION,
-    callId: `${method}-${nowMs}`,
-    caller: "agent",
-    method,
-    params,
-    context: { nowMs, session },
-  });
-  if (res.result.outcome !== "ok") throw new Error(`${method} did not answer ok`);
-  return res.result.value;
-}
-
-const tracksOf = (d: Dispatch, nowMs: number) => okOf(d, "tracks", {}, nowMs) as TrackSummary[];
+// The rules that turn a topic into a Track id and a title, and find a near match among the Tracks.
 
 describe("slugTrack", () => {
   test("the same topic (any casing/spacing) maps to the same Track id", () => {
@@ -170,72 +115,5 @@ describe("nearDuplicateTrack steers to an existing Track, mechanically", () => {
     expect(normalizeTopic("ANIMATE A SPINNING BEYBLADE!")).toBe(
       normalizeTopic("spinning beyblade"),
     );
-  });
-});
-
-// The ask promise ("a quick answer … records nothing") kept structurally: a quick ask that stayed a
-// quick answer leaves NO Track residue; an ask that grew memory (the learner took the teach offer)
-// or landed in an existing Track keeps it. Driven over the same in-process Dispatch as production.
-describe("settleAsk — a quick ask leaves no Track residue", () => {
-  const trackIds = (d: Dispatch, nowMs: number) => tracksOf(d, nowMs).map((x) => x.id);
-
-  test("an escalated ask (memory was born) keeps the Track", async () => {
-    const d = new Dispatch(openDb(":memory:"));
-    let t = 1000;
-    const clock = () => (t += 1000);
-    const caller = inProcessCaller(d, "sA");
-    const opened = await learn(caller, "what is a monad", deps("sA", clock), "answer");
-    // A tutor turn was recorded under the Track: its plan and question are learner memory now.
-    okOf(
-      d,
-      "tutorTurn",
-      {
-        turn: 1,
-        plan: ["unit", "bind", "laws", "use"].map((id) => ({ id, label: id })),
-        question: {
-          concept: "unit",
-          targetLevel: 1,
-          form: "recall",
-          kind: "free",
-          text: "What does unit do?",
-          modelAnswer: "wraps a value",
-        },
-      },
-      clock(),
-      "sA",
-    );
-
-    expect(await settleAsk(caller, opened, deps("sA", clock))).toBe("kept");
-    expect(trackIds(d, clock())).toContain("track:monad");
-  });
-
-  test("a steered ask never deletes the existing Track it landed in", async () => {
-    const d = new Dispatch(openDb(":memory:"));
-    let t = 1000;
-    const clock = () => (t += 1000);
-    await learn(inProcessCaller(d, "sA"), "binary search", deps("sA", clock));
-
-    const caller = inProcessCaller(d, "sB");
-    const opened = await learn(
-      caller,
-      "explain binary search visually",
-      deps("sB", clock),
-      "answer",
-    );
-    expect(opened.steered?.track).toBe("track:binary-search");
-
-    expect(await settleAsk(caller, opened, deps("sB", clock))).toBe("kept");
-    expect(trackIds(d, clock())).toContain("track:binary-search");
-  });
-
-  test("askClosingLine names the runnable conversion command, honest about what was saved", () => {
-    const cleaned = askClosingLine("what is a monad", "cleaned");
-    expect(cleaned).toContain('tuitor learn "Monad"');
-    expect(cleaned).toContain("nothing saved");
-
-    // A steered ask names the EXISTING Track's stored title, not the question's re-derivation.
-    const kept = askClosingLine("explain binary search visually", "kept", "Binary search");
-    expect(kept).toContain('saved under track "Binary search"');
-    expect(kept).toContain('tuitor learn "Binary search"');
   });
 });

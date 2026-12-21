@@ -12,6 +12,7 @@ const unknown = {
   provider: "anthropic",
   model: "no-such-model",
   apiKey: "x",
+  keyVar: "ANTHROPIC_API_KEY",
 };
 
 describe("modelCallFor — the tutor's model", () => {

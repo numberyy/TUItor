@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { CliRenderEvents } from "@opentui/core";
 import { setRendererCapabilities } from "@opentui/core/testing";
 import type { Exchange, TrackState } from "@tuitor/schemas";
+import type { DispatchClient } from "../src/client";
 import { LiveDriver } from "../src/livedriver";
 import { Shell, type ShellTicker } from "../src/shell";
 import { ScriptedClient, settle, setupRenderer } from "./helpers";
@@ -73,7 +74,7 @@ afterEach(() => {
   for (const d of disposers.splice(0)) d();
 });
 
-async function lesson(client = new ScriptedClient()) {
+async function lesson(client: DispatchClient = new ScriptedClient()) {
   const setup = await setupRenderer(80, 30);
   const shell = new Shell(setup.renderer, {
     input: { submit: () => {} },
@@ -88,7 +89,7 @@ async function lesson(client = new ScriptedClient()) {
     await setup.renderOnce();
     return setup.captureCharFrame();
   };
-  return { driver, client, frame, shell, input: setup.mockInput };
+  return { driver, frame, shell, input: setup.mockInput };
 }
 
 test("an attach paints the map, the history and the open question, and ends the thinking line", async () => {
@@ -283,14 +284,19 @@ test("a message during a code question takes the unfinished code with it, and th
   );
 });
 
+// Another window on the course answered first. The daemon pushed the new state to every window when that
+// answer was written, so the push comes before the refusal of this answer on the same connection.
 test("an answer to a question that is not open any more: the screen shows the open one and keeps the code", async () => {
   const refusal = { refused: "answer", reason: "the open question is another one", permitted: [] };
   const replied: Exchange = { ...CODE_Q, reply: { kind: "tellMe" } };
-  const client = new ScriptedClient([
-    { method: "answer", reply: { refusal } },
-    { method: "trackState", reply: { ok: state([replied, Q2], { phase: "teach" }) } },
-  ]);
-  const { driver, frame, input } = await lesson(client);
+  const scripted = new ScriptedClient([{ method: "answer", reply: { refusal } }]);
+  const { driver, frame, input } = await lesson({
+    call: (call) => {
+      const pushed = state([replied, Q2], { phase: "teach" });
+      if (call.method === "answer") driver.apply({ type: "track", state: pushed, changes: [] });
+      return scripted.call(call);
+    },
+  });
   driver.apply({ type: "track", state: state([CODE_Q], { phase: "teach" }), changes: [] });
   await frame();
   input.pressKey("END");
@@ -301,7 +307,7 @@ test("an answer to a question that is not open any more: the screen shows the op
   const f = await frame();
   const at = (needle: string) => f.indexOf(needle);
   expect(at("Not sent: the open question is another one")).toBeGreaterThan(-1);
-  expect(at("Where can the target be?")).toBeGreaterThan(at("Not sent"));
+  expect(at("Where can the target be?")).toBeLessThan(at("Not sent"));
   expect(at("Your code (not submitted, so not graded):")).toBeGreaterThan(at("Not sent"));
   expect(at("function sum(xs) { let t = 0;")).toBeGreaterThan(-1);
 });

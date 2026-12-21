@@ -200,11 +200,11 @@ export function buildDoctorReport(
   // "Good to go" requires that a provider resolves AND that every live check that ran passed —
   // presence alone is what made doctor say "good to go" over a dead OAuth token and over a model the
   // account may not use. A failed check gets its actionable step, not the green light.
-  const signInCheck = status.modelCheck?.signInRejected ? status.modelCheck : status.liveCheck;
+  const signInCheck = status.modelCheck?.fix ? status.modelCheck : status.liveCheck;
   if (status.provider !== undefined && signInCheck && !signInCheck.ok) {
     lines.push(
       `Your ${status.provider} sign-in needs attention — ${signInCheck.detail}.`,
-      "Run `tuitor login` to re-authenticate (ChatGPT/Codex), then `tuitor doctor` again.",
+      status.modelCheck?.fix ?? "Run `tuitor login` to sign in again.",
     );
   } else if (status.provider !== undefined && status.modelCheck && !status.modelCheck.ok) {
     lines.push(

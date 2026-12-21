@@ -48,7 +48,7 @@ export async function startReviewSession(conn: Conn, track: string): Promise<Rev
     okValue(await client.call({ method: "dueCards", params: {} }), "dueCards"),
   );
 
-  const { renderer, closed } = await sessionScreen(conn, session);
+  const { renderer, closed } = await sessionScreen(conn);
   // The status bar's count of due cards goes down as cards are answered.
   const showDue = (tally: ReviewTally): void => {
     shell.setStatus(`${cards.length - tally.reviewed} due`);

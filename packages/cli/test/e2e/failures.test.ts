@@ -58,7 +58,7 @@ test("a learner whose setup does not work reads what to do, does it, and the les
   learner.replies.push({ status: 401, message: "Your token has expired." });
   lesson.say("go on");
   await lesson.shows(
-    "The tutor could not make its next question (Your token has expired.). Run `tuitor login` in another terminal first. Send any message to try again.",
+    "The tutor could not make its next question (Your token has expired.). Run `tuitor login` to sign in again. Send any message to try again.",
   );
   expect(learner.requests.map((r) => r.authorization)).toEqual([`Bearer ${token("old")}`]);
 
@@ -78,7 +78,12 @@ test("a learner whose setup does not work reads what to do, does it, and the les
   const anthropic = Bun.serve({
     port: 0,
     fetch(request) {
-      keys.push(request.headers.get("x-api-key"));
+      const key = request.headers.get("x-api-key");
+      keys.push(key);
+      if (key === "wrong") {
+        const error = { type: "authentication_error", message: "invalid x-api-key" };
+        return Response.json({ type: "error", error }, { status: 401 });
+      }
       return anthropicTurn({ question: choice("insert", "Where does a new key go first?") });
     },
   });
@@ -92,6 +97,11 @@ test("a learner whose setup does not work reads what to do, does it, and the les
   withKey.say("A");
   await withKey.shows("Where does a new key go first?");
   expect(keys).toEqual(["late"]);
+  const doctor = await learner.output(["doctor"], { env: { ...env, ANTHROPIC_API_KEY: "wrong" } });
+  expect(doctor.code).toBe(1);
+  expect(doctor.text).toContain("Set ANTHROPIC_API_KEY to a key that works");
+  expect(doctor.text).not.toContain("TUITOR_AGENT_MODEL");
+  expect(keys.at(-1)).toBe("wrong");
   await anthropic.stop(true);
 }, 60_000);
 

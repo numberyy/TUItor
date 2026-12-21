@@ -25,14 +25,19 @@ test("captures console.log output and the final value", () => {
   expect(r.error).toBeUndefined();
 });
 
+// A copy out of the guest goes through JSON, so the guest prints its own values, the way Node does.
 for (const [source, text] of [
   ["NaN", "NaN"],
   ["-0", "-0"],
   ["undefined", "undefined"],
   ["10n", "10n"],
   ["'a'", "a"],
-  ["[1, 'a']", '[ 1, "a" ]'],
-  ["({ a: { b: 1 } })", "{ a: { b: 1 } }"],
+  ["[1, 'a', NaN, undefined]", "[ 1, 'a', NaN, undefined ]"],
+  ["({ a: { b: 1 }, 'x-y': [] })", "{ a: { b: 1 }, 'x-y': [] }"],
+  ["new Map([['a', 1]])", "Map(1) { 'a' => 1 }"],
+  ["new Set([1, 2])", "Set(2) { 1, 2 }"],
+  ["(function f() {})", "[Function: f]"],
+  ["new Error('bad')", "Error: bad"],
 ] as const) {
   test(`console.log and the final value show ${source} as ${text}`, () => {
     const r = run(`console.log(${source}); ${source}`);
@@ -40,6 +45,13 @@ for (const [source, text] of [
     expect(r.value).toBe(text === "undefined" ? undefined : text);
   });
 }
+
+test("a value that holds itself prints, and a program that replaces console still gets its value", () => {
+  expect(run("const o = { n: 1 }; o.self = o; console.log(o)").output).toBe(
+    "{ n: 1, self: [Circular] }",
+  );
+  expect(run("console = 1; [1, NaN]").value).toBe("[ 1, NaN ]");
+});
 
 test("code in a promise runs, also when the promise is the final value", () => {
   const r = run("Promise.resolve(1).then((v) => console.log('then', v)); console.log('sync')");

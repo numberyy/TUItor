@@ -83,7 +83,7 @@ type DaemonCtx = {
   // cannot spawn a stray child.
   sessionExists: (session: string) => boolean;
   // Spawn (once) the session's agent child; idempotent — a live agent is a no-op.
-  startAgent: (session: string, adapter: "model" | "scripted") => { spawned: boolean };
+  startAgent: (session: string) => { spawned: boolean };
   // Fold one model call's usage into the session cumulative, which the status bar shows.
   reportUsage: (session: string, report: UsageReport) => SessionUsage;
 };
@@ -98,6 +98,8 @@ type Route<P> = {
   // The callers a route admits. Absent → any known caller may call it. A non-admitted caller is
   // Refused after the route lookup, before the handler runs.
   callers?: readonly Caller[];
+  // A read changes nothing, so the journal does not keep it: the record is rebuilt from the other calls.
+  read?: true;
 };
 
 function route<P>(r: Route<P>): Route<P> {
@@ -115,9 +117,9 @@ function refuseResult(
 }
 
 // startAgent params (ADR-0017, design §2): the CLI calls this after opening a lesson session; the
-// daemon spawns the tuitor-agent child for it. `adapter` defaults to "model" (the real agent); tests
-// pass "scripted" for a zero-token driver.
-const StartAgentParams = z.object({ adapter: z.enum(["model", "scripted"]).default("model") });
+// daemon spawns the model tutor for it. The scripted adapter needs a script, so a test spawns it with
+// spawnAgent.
+const StartAgentParams = z.object({});
 
 // agentText params: the agent forwards a message from the tutor that is not a turn (the answer in an
 // `ask` session, or why a turn failed). The daemon pushes it straight to the session's live sink as a
@@ -163,6 +165,7 @@ const ROUTES = {
   // --- The Socratic turn loop (spec 12 §6) ---
   // trackState: the one read the agent and the renderer build every turn and every screen from.
   trackState: route({
+    read: true,
     params: z.object({}),
     handle: ({ reg }, _p, session) => {
       if (!session) return refuseResult("trackState", "trackState must name its session");
@@ -227,6 +230,7 @@ const ROUTES = {
   }),
   // dueCards: the cards due now across every Track (`tuitor review`).
   dueCards: route({
+    read: true,
     params: z.object({}),
     handle: ({ reg }) => ok(reg.dueCards(REVIEW_SIZE)),
   }),
@@ -246,7 +250,7 @@ const ROUTES = {
   // spawned:false.
   startAgent: route({
     params: StartAgentParams,
-    handle: ({ daemon }, p, session) => {
+    handle: ({ daemon }, _p, session) => {
       if (!session)
         return refuseResult("startAgent", "an agent must name its session in the context");
       if (!daemon.sessionExists(session))
@@ -255,7 +259,7 @@ const ROUTES = {
           `session ${session} is not open; open it before starting its agent`,
           [{ method: "openSession", description: "open or learn the session first" }],
         );
-      return ok(daemon.startAgent(session, p.adapter));
+      return ok(daemon.startAgent(session));
     },
   }),
   // reportUsage folds one model call's measured usage into the session cumulative and returns the
@@ -270,17 +274,20 @@ const ROUTES = {
   // runCode brokers the QuickJS sandbox for the code editor's ctrl-r. The run was precomputed BEFORE
   // the transaction (sandbox runs are not transactional).
   runCode: route({
+    read: true,
     params: RunRequest,
     handle: ({ daemon }, p) => ok(daemon.ran(p.source)),
   }),
   // Every Track, newest first, with its overall level, completeness and due cards: the home screen,
   // and the first is what `tuitor model`, `resume` and `review` re-enter with no argument.
   tracks: route({
+    read: true,
     params: z.object({}),
     handle: ({ reg }) => ok(reg.tracks()),
   }),
   // A Track's skill map (`tuitor model`): its plan with levels, due cards and misconceptions.
   skillMap: route({
+    read: true,
     params: z.object({ track: z.string() }),
     handle: ({ reg }, p) => ok(reg.skillMap(p.track)),
   }),
@@ -297,6 +304,7 @@ const ROUTES = {
     },
   }),
   countTrack: route({
+    read: true,
     params: z.object({ track: z.string() }),
     handle: ({ reg }, p) => reg.countTrack(p.track),
   }),
@@ -328,6 +336,10 @@ export class Dispatch {
   // Digests produced for a session whose agent is not attached — held until it subscribes, then
   // flushed in order, so a wake during the spawn-up window or a respawn gap is never lost.
   private readonly pending = new Map<string, Digest[]>();
+  // The Digests a session's tutor has but did not answer yet (with tutor text or a turn). When the tutor
+  // dies, they go back to the queue for the tutor that the supervisor starts: an `ask` question lives
+  // only in its Digest.
+  private readonly unanswered = new Map<string, Digest[]>();
   // Where a session's live-screen pushes go. No pending queue: a renderer that attaches reads the
   // Track's state from the record.
   private readonly liveSinks = new Map<string, LiveSink>();
@@ -357,7 +369,13 @@ export class Dispatch {
       for (const d of queued) sink(d);
     }
     return () => {
-      if (this.sinks.get(session) === sink) this.sinks.delete(session);
+      if (this.sinks.get(session) !== sink) return;
+      this.sinks.delete(session);
+      const lost = this.unanswered.get(session) ?? [];
+      this.unanswered.delete(session);
+      if (this.agents.has(session) && lost.length > 0) {
+        this.pending.set(session, [...lost, ...(this.pending.get(session) ?? [])]);
+      }
     };
   }
 
@@ -389,7 +407,10 @@ export class Dispatch {
 
     // agentText is intercepted HERE, before the transaction and the journal: tutor text that is not a
     // turn is transient, pushed straight to the live sink and never stored or replayed.
-    if (req.method === "agentText") return this.agentText(req);
+    if (req.method === "agentText") {
+      if (req.caller === "agent") this.answered(req);
+      return this.agentText(req);
+    }
 
     this.afterCommit = [];
 
@@ -403,6 +424,13 @@ export class Dispatch {
         return r;
       })();
       for (const run of this.afterCommit) run();
+      if (
+        req.caller === "agent" &&
+        req.method === "tutorTurn" &&
+        response.result.outcome === "ok"
+      ) {
+        this.answered(req);
+      }
       return response;
     } catch (e) {
       // The transaction rolled back: any state change and its journal row are both gone. Surface the
@@ -421,12 +449,21 @@ export class Dispatch {
     }
   }
 
-  // Write the call to the journal. A forget leaves no row: its request names the Track, and the id of a
-  // Track is made from the learner's words.
+  // The tutor's text, or a turn that the daemon took, answers the oldest Digest of its session. A refused
+  // turn does not: the tutor tries again on the same Digest, and a crash before that sends it again.
+  private answered(req: DispatchRequest): void {
+    this.unanswered.get(sessionOf(req) ?? "")?.shift();
+  }
+
+  // Write the call to the journal, in its session: a forget deletes the rows with the sessions of the
+  // Track. So a call is written only when its session exists after it; a forget, or a late call for a
+  // forgotten Track, names no session that exists and leaves no row with the learner's words. A read
+  // changes nothing and is not written either.
   private record(request: DispatchRequest, response: DispatchResponse): void {
-    if (request.method === "forgetTrack") return;
-    const recordedMs = request.context.nowMs;
-    this.journal.append({ session: sessionOf(request), recordedMs, request, response });
+    const session = sessionOf(request);
+    if (session === null || !this.reg.sessionExists(session)) return;
+    if ((ROUTES[request.method as Method] as Route<unknown> | undefined)?.read) return;
+    this.journal.append({ session, recordedMs: request.context.nowMs, request, response });
   }
 
   private dispatch(req: DispatchRequest): DispatchResponse {
@@ -461,7 +498,7 @@ export class Dispatch {
           emptyWal: () =>
             this.afterCommit.push(() => this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);")),
           sessionExists: (s) => this.reg.sessionExists(s),
-          startAgent: (s, adapter) => this.startAgent(s, adapter),
+          startAgent: (s) => this.startAgent(s),
           reportUsage: (s, report) => this.reportUsage(s, report),
         },
       },
@@ -532,27 +569,33 @@ export class Dispatch {
     const digest: Digest = { version: DIGEST_VERSION, session, text };
     const sink = this.sinks.get(session);
     if (sink) {
-      this.afterCommit.push(() => sink(digest));
+      this.afterCommit.push(() => {
+        this.unanswered.set(session, [...(this.unanswered.get(session) ?? []), digest]);
+        sink(digest);
+      });
     } else {
       this.pending.set(session, [...(this.pending.get(session) ?? []), digest]);
     }
   }
 
-  // Push the Track's state after a tutor turn, a recorded answer or an opened step. Staged like every
-  // push (F-COMMIT), and read only when a live screen shows the session.
+  // Push the Track's state after a tutor turn, a recorded answer or an opened step, to every live screen
+  // on the Track: a second window on the course shows the new question too. Staged like every push
+  // (F-COMMIT), and read only for a session that a live screen shows.
   private pushState(session: string, changes: LevelChange[]): void {
-    const sink = this.liveSinks.get(session);
-    if (sink === undefined) return;
-    const state = this.reg.trackState(session);
-    if (!state.ok) throw new Error(state.refusal.reason);
-    this.afterCommit.push(() => sink({ type: "track", state: state.value, changes }));
+    const track = this.reg.trackOfSession(session);
+    for (const [live, sink] of this.liveSinks) {
+      if (live !== session && this.reg.trackOfSession(live) !== track) continue;
+      const state = this.reg.trackState(live);
+      if (!state.ok) throw new Error(state.refusal.reason);
+      this.afterCommit.push(() => sink({ type: "track", state: state.value, changes }));
+    }
   }
 
   // Spawn (once) the session's agent child (ADR-0017, design §2). Idempotent: a second call for a
   // session that already has a live agent is a no-op. Returns spawned:false if the daemon was stood up
   // with no socket path — an in-memory Dispatch cannot host an agent that connects back. The
   // supervisor restarts an unexpected crash and is reaped on closeSession / shutdown.
-  private startAgent(session: string, adapter: "model" | "scripted"): { spawned: boolean } {
+  private startAgent(session: string): { spawned: boolean } {
     if (this.agents.has(session)) return { spawned: false };
     if (!this.opts.socketPath || this.opts.dataDir === undefined) return { spawned: false };
     const spawn = this.opts.spawn ?? spawnAgent;
@@ -560,7 +603,7 @@ export class Dispatch {
       socketPath: this.opts.socketPath,
       dataDir: this.opts.dataDir,
       session,
-      adapter,
+      adapter: "model",
       // Crash-loop give-up (F-GIVEUP): drop the dead entry (only if it is still THIS handle) so a
       // fresh startAgent respawns, log it loudly, and tell the live screen, which would otherwise sit
       // at "thinking…" forever.
@@ -580,10 +623,28 @@ export class Dispatch {
     return { spawned: true };
   }
 
+  // The connection of the session's screen dropped: stop its tutor (F-AGENTLEAK), and forget its Track
+  // when it is a quick question. Nothing of a quick question is kept, also when its terminal was killed.
+  closeScreen(session: string): void {
+    this.stopAgent(session);
+    const track = this.reg.trackOfSession(session);
+    if (track !== null && this.reg.quickTracks().includes(track)) this.forget([track]);
+  }
+
+  // Forget the quick questions of a daemon that died. No screen is open when the daemon starts.
+  forgetQuickTracks(): void {
+    this.forget(this.reg.quickTracks());
+  }
+
+  private forget(tracks: string[]): void {
+    if (tracks.length === 0) return;
+    for (const track of tracks) this.reg.forgetTrack(track);
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  }
+
   // KILL the session's agent child (a clean stop — the supervisor will not respawn it). Idempotent.
-  // Fire-and-forget: the closeSession path must not block the response on the child's exit. Public so
-  // the socket front reaps the agent when a live renderer's subscription drops (F-AGENTLEAK).
-  stopAgent(session: string): void {
+  // Fire-and-forget: the closeSession path must not block the response on the child's exit.
+  private stopAgent(session: string): void {
     const handle = this.agents.get(session);
     if (!handle) return;
     this.agents.delete(session);

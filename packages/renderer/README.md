@@ -19,8 +19,6 @@ through **Dispatch**, and what to show comes back as the course state.
 - **CardReview (cardreview.ts)** — `tuitor review`: one due card at a time, offline.
 - **Home (dashboard.ts) and the skill map (conceptmap.ts)** — full-terminal selection screens that
   run before a Session opens, on one page frame (page.ts).
-- **recording.ts** — tees a live session's terminal output into an asciinema `.cast` under the data
-  dir's `recordings/`.
 - **client.ts** — the `DispatchClient` seam the screens send through.
 
 Tests are golden char-frame snapshots (opentui's `createTestRenderer` / `captureCharFrame`) plus

@@ -92,6 +92,7 @@ export async function runDaemon(
     // reads OAuth creds from <dataDir>/auth.json. Production uses the default supervisor; a test
     // daemon can inject a stub spawn, but the real entrypoint never does.
     dispatch = new Dispatch(db, { socketPath: paths.socketPath, dataDir: paths.dataDir });
+    dispatch.forgetQuickTracks();
     // Bind FIRST, then claim the pid file — the bound socket is the real readiness marker, and we
     // only reach here holding the startup lock with the socket confirmed absent/dead, so this
     // process is the one true binder. Refuse to clobber a still-live daemon's pid file (defence in

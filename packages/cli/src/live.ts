@@ -55,8 +55,13 @@ export type LiveSession = {
 // driver fed by the socket push stream. The caller has sent subscribeLive on `conn`. The clock is the
 // wall clock: the CLI is a client, and replay determinism rides the daemon's own journaled nowMs.
 export async function startLiveSession(conn: Conn, session: string): Promise<LiveSession> {
-  const { renderer, closed } = await sessionScreen(conn, session);
   const client = new SocketDispatchClient(conn, session, Date.now);
+  // The lesson so far comes from the record, not from pushes: a fresh lesson, a resume and a restarted
+  // daemon all paint the same way. It is read before the screen opens, so nothing below waits: no key
+  // typed as soon as something shows can be lost. The pushes wait on the connection, and the Lesson
+  // ignores a state older than the one it has.
+  const pulled = (await client.call({ method: "trackState", params: {} })).result;
+  const { renderer, closed } = await sessionScreen(conn);
   const submit = (text: string): void => {
     driver.lesson.submit(text).catch((e) => shell.showNotice(`Not sent: ${String(e)}`, "error"));
   };
@@ -68,17 +73,12 @@ export async function startLiveSession(conn: Conn, session: string): Promise<Liv
   const shell = new Shell(renderer, { input: { submit, empty } });
   const source: LiveSource = { next: () => nextLiveOp(conn) };
   const driver = driveLive(shell, client, source);
-  // The lesson so far comes from the record, not from pushes: a fresh lesson, a resume and a restarted
-  // daemon all paint the same way. Pushes that arrive before this reply are newer, and the Lesson keeps
-  // the newer state.
-  const pulled = (await client.call({ method: "trackState", params: {} })).result;
+  // The composer has the focus at once (opentui focuses only on a click); an open code question's editor
+  // takes it from there. Tab (below) moves it between them.
+  shell.focusInput();
   if (pulled.outcome === "ok") driver.lesson.apply(TrackState.parse(pulled.value), []);
   else shell.showNotice(`The lesson could not be read: ${JSON.stringify(pulled)}`, "error");
   driver.showKeys();
-  // Focus the composer on startup so a keyboard learner can type to the tutor at once — opentui
-  // autofocuses only on a mouse click — unless an open code question's editor took focus. Tab (below)
-  // cycles focus between them.
-  if (driver.lesson.codeEditor === undefined) shell.focusInput();
 
   let stopped = false;
   // Why the code in the editor could not be kept, if it could not.

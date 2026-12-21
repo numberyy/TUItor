@@ -123,7 +123,7 @@ test("a learner signs in, reads in doctor why the tutor does not answer, and sig
   ]);
   const rejected = await doctor(1, [
     "Your openai-codex sign-in needs attention — Your token has expired.",
-    "Run `tuitor login` to re-authenticate",
+    "Run `tuitor login` to sign in again.",
   ]);
   expect(rejected).not.toContain("TUITOR_AGENT_MODEL");
   expect(learner.requests.map((r) => r.authorization)).toEqual(
@@ -135,7 +135,7 @@ test("a learner signs in, reads in doctor why the tutor does not answer, and sig
   const refused = await doctor(1, [
     "credential check: FAILED — ",
     "token refresh failed (400): token was used",
-    "Run `tuitor login` to re-authenticate",
+    "Run `tuitor login` to sign in again.",
   ]);
   expect(refused).not.toContain("model check");
 

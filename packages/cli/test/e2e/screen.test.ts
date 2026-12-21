@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { choice, Learner, PLAN, until } from "./harness";
 
 let learner: Learner;
@@ -63,21 +61,6 @@ function largest(): object {
 function asked(n: number): string {
   const input = learner.requests[n - 1]?.body.input as { content: { text: string }[] }[];
   return input.at(-1)?.content[0]?.text ?? "";
-}
-
-// The recording of the newest sitting: the size of its window, the sizes after it, and all that the
-// terminal got.
-function recording(): { size: object; resizes: string[]; output: string } {
-  const dir = join(learner.dir, "recordings");
-  const newest = readdirSync(dir).sort().at(-1);
-  const lines = readFileSync(join(dir, newest ?? "none"), "utf8")
-    .trimEnd()
-    .split("\n");
-  const [header, ...events] = lines.map((line) => JSON.parse(line));
-  expect(header.version).toBe(3);
-  const data = (code: "o" | "r"): string[] =>
-    events.filter((event) => event[1] === code).map((event) => event[2]);
-  return { size: header.term, resizes: data("r"), output: data("o").join("") };
 }
 
 test("a learner reads pictures, scrolls back and makes the window larger in the middle of an answer", async () => {
@@ -163,11 +146,6 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
   lesson.say("A");
   await lesson.shows("Which side is longer?", "A box.", BLOCKS);
   expect(await lesson.quit()).toBe(0);
-
-  const { size, resizes, output } = recording();
-  expect(size).toEqual({ cols: 50, rows: 16 });
-  expect(resizes).toEqual(["130x40"]);
-  expect(output).toContain("Where does 5 go?");
 }, 60_000);
 
 test("a learner passes the final test, and can read the whole course again", async () => {
@@ -235,9 +213,8 @@ test("a learner passes the final test, and can read the whole course again", asy
   expect(await home.ended()).toBe(1);
   expect(home.text()).toContain("the daemon stopped");
   await until("the tutor process ends", () => learner.processes("agent").length === 0);
-  // The recording holds all that the terminal got: the real pictures too, compressed.
-  const { output } = recording();
-  expect(output).toContain("\x1b_Ga=t");
-  expect(output.length).toBeLessThan(1_000_000);
+  // The terminal got the real pictures, compressed.
+  expect(home.sent).toContain("\x1b_Ga=t");
+  expect(home.sent.length).toBeLessThan(1_000_000);
   expect(learner.requests).toHaveLength(15);
 }, 60_000);

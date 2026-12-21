@@ -224,14 +224,13 @@ function handleFrame(dispatch: Dispatch, socket: Socket<ConnState>, line: string
   writeFrame(socket, dispatch.handle(parsed));
 }
 
-// A connection dropping: clear both push-sink registrations, and reap the agent of any session whose
-// live screen this connection drove (F-AGENTLEAK) — a live renderer leaving must not leave its
-// spawned pi-agent child orphaned on the long-lived daemon.
+// A connection dropping: clear both push-sink registrations, and close the screen of any session whose
+// live screen this connection drove: its tutor stops, and a quick question is forgotten.
 function disconnect(dispatch: Dispatch, socket: Socket<ConnState>): void {
   const st = socket.data;
   st.unsubscribe?.();
   st.unsubscribeLive?.();
-  if (st.liveSession !== undefined) dispatch.stopAgent(st.liveSession);
+  if (st.liveSession !== undefined) dispatch.closeScreen(st.liveSession);
   st.phase = "closing";
 }
 

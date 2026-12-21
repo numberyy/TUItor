@@ -23,11 +23,11 @@ export type TutorDeps = {
   now: () => number;
 };
 
-type Failure = { ok: false; problem: string; signInRejected?: boolean };
+type Failure = { ok: false; problem: string; fix?: string };
 type Attempt = { ok: true } | Failure;
 
 function loginStep(failure: Failure): string {
-  return failure.signInRejected ? "Run `tuitor login` in another terminal first. " : "";
+  return failure.fix ? `${failure.fix} ` : "";
 }
 
 export class TutorAgent implements AgentPort {
@@ -56,7 +56,7 @@ export class TutorAgent implements AgentPort {
     let state = known ?? (await this.readState(emit));
     if (state.posture !== "teach" || !state.owed) return;
     let attempt = await this.attempt(emit, state);
-    if (!attempt.ok && !attempt.signInRejected) {
+    if (!attempt.ok && attempt.fix === undefined) {
       // The record can change during the model call: a Review answer, or a second screen on this Track.
       state = await this.readState(emit);
       if (!state.owed) return;
@@ -130,7 +130,7 @@ export class TutorAgent implements AgentPort {
       return {
         ok: false,
         problem: e instanceof Error ? e.message : String(e),
-        signInRejected: e instanceof SignInRejected,
+        ...(e instanceof SignInRejected ? { fix: e.fix } : {}),
       };
     }
     await this.call(emit, "reportUsage", usageOf(message));

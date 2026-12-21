@@ -197,6 +197,9 @@ export class Screen {
   private readonly term: Terminal;
   private readonly proc: Bun.Subprocess;
   private readonly tty: Bun.Terminal;
+  // All that the program sent to its terminal, as text.
+  sent = "";
+  private readonly decoder = new TextDecoder();
 
   constructor(
     cmd: string[],
@@ -206,7 +209,10 @@ export class Screen {
     this.term = new Terminal({ ...size, allowProposedApi: true });
     this.tty = new Bun.Terminal({
       ...size,
-      data: (_, bytes) => this.term.write(bytes.slice()),
+      data: (_, bytes) => {
+        this.sent += this.decoder.decode(bytes, { stream: true });
+        this.term.write(bytes.slice());
+      },
     });
     this.term.onData((reply) => this.tty.write(reply));
     this.proc = Bun.spawn(cmd, { env, terminal: this.tty });

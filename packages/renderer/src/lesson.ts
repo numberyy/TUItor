@@ -1,14 +1,14 @@
 import { bold, fg, StyledText, type TextareaRenderable, type TextChunk } from "@opentui/core";
-import {
-  type AnswerParams,
-  type Exchange,
-  type LevelChange,
-  type LoopPhase,
-  type Question,
-  type Reply,
-  type TestRun,
+import type {
+  AnswerParams,
+  Exchange,
+  LevelChange,
+  LoopPhase,
+  Question,
+  Reply,
+  TestRun,
   TrackState,
-  type Verdict,
+  Verdict,
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { CODE_KEYS, CodeBox } from "./codebox";
@@ -214,7 +214,6 @@ export class Lesson {
       this.answeredTurn = undefined;
       const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
       this.shell.showNotice(`Not sent: ${why}`, "error");
-      if (res.outcome === "refusal") await this.refresh();
       if (this.openTurn !== turn && code !== undefined) this.printUnsent(code);
       return;
     }
@@ -225,15 +224,6 @@ export class Lesson {
       );
       this.shell.setThinking(true);
     }
-  }
-
-  // Read the state from the record again: the question on this screen is old when another screen on the
-  // same course answered it, because the daemon pushes only to the screen that sent the answer.
-  private async refresh(): Promise<void> {
-    const { result } = await this.client.call({ method: "trackState", params: {} });
-    if (result.outcome === "refusal") throw new Error(result.refusal.reason);
-    if (result.outcome === "error") throw new Error(result.error.message);
-    this.apply(TrackState.parse(result.value), []);
   }
 
   // The code in an editor that closed with its question.

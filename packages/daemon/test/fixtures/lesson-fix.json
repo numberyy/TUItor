@@ -34,52 +34,6 @@
   },
   {
     "session": "lesson-fix",
-    "recordedMs": 1020,
-    "request": {
-      "protocolVersion": 3,
-      "callId": "lesson-fix-2",
-      "caller": "agent",
-      "method": "trackState",
-      "params": {},
-      "context": {
-        "nowMs": 1020,
-        "session": "lesson-fix"
-      }
-    },
-    "response": {
-      "protocolVersion": 3,
-      "callId": "lesson-fix-2",
-      "elapsedMs": 0,
-      "result": {
-        "outcome": "ok",
-        "value": {
-          "track": "track:bs",
-          "topic": "Binary search",
-          "posture": "teach",
-          "targetLevel": 4,
-          "phase": "start",
-          "placement": {
-            "asked": 0,
-            "length": 0
-          },
-          "final": {
-            "asked": 0,
-            "length": 0,
-            "left": []
-          },
-          "concepts": [],
-          "explainAllowed": [],
-          "turns": 0,
-          "owed": true,
-          "endsIfCorrect": false,
-          "weakest": [],
-          "exchanges": []
-        }
-      }
-    }
-  },
-  {
-    "session": "lesson-fix",
     "recordedMs": 1030,
     "request": {
       "protocolVersion": 3,
@@ -363,39 +317,6 @@
   },
   {
     "session": "lesson-fix",
-    "recordedMs": 1100,
-    "request": {
-      "protocolVersion": 3,
-      "callId": "lesson-fix-10",
-      "caller": "renderer",
-      "method": "runCode",
-      "params": {
-        "source": "1 + 1",
-        "language": "js"
-      },
-      "context": {
-        "nowMs": 1100,
-        "session": "lesson-fix"
-      }
-    },
-    "response": {
-      "protocolVersion": 3,
-      "callId": "lesson-fix-10",
-      "elapsedMs": 0,
-      "result": {
-        "outcome": "ok",
-        "value": {
-          "version": 1,
-          "ok": true,
-          "output": "",
-          "value": "2",
-          "truncated": false
-        }
-      }
-    }
-  },
-  {
-    "session": "lesson-fix",
     "recordedMs": 1110,
     "request": {
       "protocolVersion": 3,
@@ -457,70 +378,6 @@
           "outputTokens": 20,
           "totalTokens": 120,
           "costUsd": 0.01
-        }
-      }
-    }
-  },
-  {
-    "session": "lesson-fix",
-    "recordedMs": 1130,
-    "request": {
-      "protocolVersion": 3,
-      "callId": "lesson-fix-13",
-      "caller": "renderer",
-      "method": "skillMap",
-      "params": {
-        "track": "track:bs"
-      },
-      "context": {
-        "nowMs": 1130,
-        "session": "lesson-fix"
-      }
-    },
-    "response": {
-      "protocolVersion": 3,
-      "callId": "lesson-fix-13",
-      "elapsedMs": 0,
-      "result": {
-        "outcome": "ok",
-        "value": {
-          "track": "track:bs",
-          "topic": "Binary search",
-          "targetLevel": 4,
-          "phase": "teach",
-          "overall": 0,
-          "concepts": [
-            {
-              "id": "halving",
-              "label": "rule out half",
-              "level": 0,
-              "provisional": 2,
-              "due": 0,
-              "misconceptions": []
-            },
-            {
-              "id": "invariant",
-              "label": "target stays in range",
-              "level": 0,
-              "provisional": 1,
-              "due": 0,
-              "misconceptions": []
-            },
-            {
-              "id": "bounds",
-              "label": "lo and hi updates",
-              "level": 0,
-              "due": 0,
-              "misconceptions": []
-            },
-            {
-              "id": "sum",
-              "label": "sum a list",
-              "level": 0,
-              "due": 0,
-              "misconceptions": []
-            }
-          ]
         }
       }
     }

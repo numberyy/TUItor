@@ -86,8 +86,8 @@ describe("Journal round-trip and the whole-message invariant", () => {
 
 describe("Rotation: keep the last N sessions full, thin older ones", () => {
   // KEEP_FULL = 20 (journal.ts). Boundary tests at exactly N and N+1.
-  function recordN(d: Dispatch, count: number, first = 0) {
-    for (let i = first; i < count; i++) {
+  function recordN(d: Dispatch, count: number) {
+    for (let i = 0; i < count; i++) {
       d.handle(
         req(
           "learnTrack",
@@ -127,18 +127,14 @@ describe("Rotation: keep the last N sessions full, thin older ones", () => {
     expect(rawResponse(db, "s20")).not.toBeNull();
   });
 
-  // A value-bearing call in s0: openSession on a missing Track re-derives to a Refusal, which does
-  // NOT match the thinned placeholder ({outcome:"ok",value:null}). Recording it as the OLDEST session
-  // and padding past KEEP_FULL forces it to be thinned, so verify() must skip the diff and accept it
-  // on a successful re-drive.
-  function recordValueBearingThenPad(d: Dispatch, total: number) {
-    d.handle(req("openSession", { id: "s0", track: "ghost" }, 1, "s0-0", "s0"));
-    recordN(d, total, 1);
-  }
+  // A value-bearing call in s0: learnTrack re-derives to its track and session, which do NOT match the
+  // thinned placeholder ({outcome:"ok",value:null}). Recording it as the OLDEST session and padding past
+  // KEEP_FULL forces it to be thinned, so verify() must skip the diff and accept it on a successful
+  // re-drive.
 
   test("verify accepts a thinned value-bearing row (re-drive succeeds, no spurious divergence)", () => {
     const { d } = mk();
-    recordValueBearingThenPad(d, 21);
+    recordN(d, 21);
     d.journal.rotate();
     const entries = d.journal.read("s0");
     expect(entries[0]?.thinned).toBe(true);
@@ -148,7 +144,7 @@ describe("Rotation: keep the last N sessions full, thin older ones", () => {
 
   test("a FULL value-bearing row still catches tampering (the skip is thinned-only)", () => {
     const { d } = mk();
-    recordValueBearingThenPad(d, 20);
+    recordN(d, 20);
     d.journal.rotate();
     const entries = d.journal.read("s0");
     expect(entries[0]?.thinned).toBeUndefined();
@@ -184,7 +180,7 @@ describe("Verification replay (ADR-0010)", () => {
     expect(JSON.parse(JSON.stringify(d.journal.read("lesson-fix")))).toEqual(loadFixture());
   });
 
-  test("the recording covers the turn loop, a daemon-graded mcq, a code answer and a code run", () => {
+  test("the recording covers the turn loop, a daemon-graded mcq and a code answer", () => {
     const entries = loadFixture();
     const answers = entries
       .filter((e) => e.request.method === "answer")
@@ -194,12 +190,11 @@ describe("Verification replay (ADR-0010)", () => {
           : "refused",
       );
     expect(answers).toEqual([undefined, "correct", undefined, "partial"]);
-    expect(entries.some((e) => e.request.method === "runCode")).toBe(true);
   });
 
   test("verification FAILS on a tampered fixture, naming the call that diverged", () => {
     const tampered = loadFixture();
-    const target = tampered.find((e) => e.request.method === "skillMap");
+    const target = tampered.find((e) => e.request.method === "answer");
     if (target?.response.result.outcome === "ok") {
       target.response = {
         ...target.response,

@@ -108,11 +108,7 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
   expect(times(history, "✓ Right")).toBe(3);
   left.say("A");
   await left.shows("build a heap: level 0 → 1?", "Is a heap sorted?");
-  right.say("B");
-  const caughtUp = await right.shows(
-    "Not sent: the open question is not the one on your screen",
-    "Is a heap sorted?",
-  );
+  const caughtUp = await right.shows("build a heap: level 0 → 1?", "Is a heap sorted?");
   expect(times(caughtUp, "✓ Right")).toBe(4);
 
   const toRight = Promise.withResolvers<Reply>();
@@ -126,15 +122,12 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
   await until("the tutor of the left screen asks", () => learner.requests.length === 8);
   toRight.resolve({ turn: { question: choice("shape", "Is the last row full?") } });
   await right.shows("Is the last row full?");
+  await left.shows("Is the last row full?");
   toLeft.resolve({ turn: { question: choice("shape", "Is this too late?") } });
   learner.replies.push({ turn: { question: choice("insert", "How far can a new key move?") } });
   left.say("A");
-  await left.shows(
-    "Not sent: the open question is not the one on your screen",
-    "Is the last row full?",
-  );
-  left.say("A");
   expect(await left.shows("How far can a new key move?")).not.toContain("could not make");
+  await right.shows("How far can a new key move?");
   expect(learner.requests).toHaveLength(9);
 }, 60_000);
 

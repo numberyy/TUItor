@@ -81,6 +81,36 @@ describe("startAgent — crash-loop give-up (F-GIVEUP)", () => {
   });
 });
 
+// A tutor that crashes gets the learner's unanswered words again from its restarted process. A refused
+// turn answers nothing: the tutor tries again on the same Digest.
+describe("a restarted tutor gets the Digests that its crashed process did not answer", () => {
+  test("a refused turn answers no Digest; the tutor's text answers the oldest", () => {
+    const db = openDb(":memory:");
+    const spawn = (): AgentHandle => ({
+      pid: () => 1,
+      spawns: () => 1,
+      gaveUp: () => false,
+      stop: async () => {},
+    });
+    const d = new Dispatch(db, { socketPath: "/run/s.sock", dataDir: "/data", spawn });
+    const learnTrack = { track: "t", topic: "Heaps", session: "s" };
+    d.handle(req("learnTrack", learnTrack, 1, "c0", "s", "renderer"));
+    startAgent(d, "s", 2, "c1");
+    const first: string[] = [];
+    const crash = d.subscribe("s", (digest) => first.push(digest.text));
+    d.handle(req("answer", { kind: "text", text: "one" }, 3, "c2", "s", "renderer"));
+    d.handle(req("answer", { kind: "text", text: "two" }, 4, "c3", "s", "renderer"));
+    const refused = d.handle(req("tutorTurn", { turn: 99 }, 5, "c4", "s", "agent"));
+    expect(refused.result.outcome).toBe("refusal");
+    d.handle(textReq("s", "a reply", 6, "c5"));
+    crash();
+    const again: string[] = [];
+    d.subscribe("s", (digest) => again.push(digest.text));
+    expect(first.length).toBeGreaterThanOrEqual(2);
+    expect(again).toEqual(first.slice(1));
+  });
+});
+
 // agentText (daemon side): the agent forwards tutor text that is not a turn (an `ask` answer, a failed
 // turn); the daemon pushes it straight to the session's live sink as a `text` op. It is NOT journaled —
 // a transient side channel, exactly like the give-up notice.

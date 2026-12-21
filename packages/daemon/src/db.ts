@@ -111,7 +111,7 @@ const MIGRATIONS: { id: number; up: string }[] = [
 // already exists is never overwritten: that throws, and the daemon does not start.
 export function archiveOldGeneration(path: string): void {
   if (!existsSync(path)) return;
-  const old = new Database(path);
+  const old = openFile(path);
   const isOld =
     old
       .query<{ n: number }, []>(
@@ -130,8 +130,22 @@ export function archiveOldGeneration(path: string): void {
   renameSync(path, archive);
 }
 
+// Open the database file and read its schema, so a file that is not a database fails here too. The
+// error names the file and what to check.
+function openFile(path: string): Database {
+  try {
+    const db = new Database(path);
+    db.query("SELECT COUNT(*) FROM sqlite_master").get();
+    return db;
+  } catch (e) {
+    throw new Error(
+      `cannot open ${path} (${(e as Error).message}). Your courses are in it: check that it is a file that you can read and write`,
+    );
+  }
+}
+
 export function openDb(path = ":memory:"): Database {
-  const db = new Database(path);
+  const db = path === ":memory:" ? new Database(path) : openFile(path);
   db.exec("PRAGMA foreign_keys = ON;");
   // Deleted text is overwritten, not left in a free page of the file: a forget removes the words too.
   db.exec("PRAGMA secure_delete = ON;");

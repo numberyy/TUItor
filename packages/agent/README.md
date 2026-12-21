@@ -19,7 +19,8 @@ handshake, **subscribes** to its session's **Digests**, and drives the configure
 - **client.ts** — the socket plumbing: handshake, subscribe, and the wake loop (a pushed Digest →
   the port → its moves sent as the `agent` caller).
 - **main.ts** — the process entrypoint: reads its config from the environment and runs the wake
-  loop until the daemon stops it.
+  loop until the daemon stops it or the connection to the daemon is lost. The daemon starts the model
+  adapter; a test starts the scripted one with its script (`test/scripted-agent.test.ts` in the CLI).
 
 The scripted fixture under `test/fixtures/` (`scr-sess.json`) is produced by
 `scripts/gen-scripted-fixture.ts` and verified against a fresh Dispatch in CI.

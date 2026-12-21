@@ -37,10 +37,9 @@ function killDaemon(): void {
 
 test("a learner loses no answer when the daemon is killed or stopped during a lesson", async () => {
   learner.signIn();
-  const late = Promise.withResolvers<Reply>();
   learner.replies.push(
     { turn: { plan: PLAN, question: choice("shape", "Which key is at the root?") } },
-    late.promise,
+    new Promise<Reply>(() => {}),
   );
   const first = learner.run(["learn", "Binary heaps"]);
   await first.shows("Which key is at the root?");
@@ -49,7 +48,6 @@ test("a learner loses no answer when the daemon is killed or stopped during a le
   killDaemon();
   expect(await first.ended()).toBe(1);
   expect(first.text().trim()).toBe(STOPPED);
-  late.resolve(asks("insert", "Is this too late?"));
   await tutorEnds();
 
   learner.replies.push(asks("insert", "Where does a new key go?"), new Promise(() => {}));
@@ -96,13 +94,6 @@ test("a learner loses no answer when the daemon is killed or stopped during a le
     text: `Cleared a stale pid file for ${learner.dir} (no daemon was running).`,
   });
   expect(runFiles()).toEqual(["tuitord.log"]);
-
-  const recordings = readdirSync(join(learner.dir, "recordings"));
-  expect(recordings).toHaveLength(3);
-  for (const file of recordings) {
-    const events = readFileSync(join(learner.dir, "recordings", file), "utf8").trimEnd();
-    expect(events.split("\n").map((event) => JSON.parse(event)).length).toBeGreaterThan(1);
-  }
 
   learner.replies.push({ text: "OK" });
   const doctor = await learner.output(["doctor"], { env: { COLORTERM: "truecolor" } });
@@ -158,10 +149,11 @@ test("a learner reads why a command cannot start, and no old lesson is overwritt
   renameSync(data, aside);
   mkdirSync(data);
   const start = performance.now();
-  expect(await learner.output(["ping"])).toEqual({
-    code: 1,
-    text: "tuitor: tuitord did not start: unable to open database file",
-  });
+  const unopened = await learner.output(["ping"]);
+  expect(unopened.code).toBe(1);
+  expect(unopened.text.replaceAll("\n", "")).toBe(
+    `tuitor: tuitord did not start: cannot open ${data} (unable to open database file). Your courses are in it: check that it is a file that you can read and write`,
+  );
   // The command waits 5 s for a daemon that is slow to start, not for one that ended.
   expect(performance.now() - start).toBeLessThan(5_000);
 
@@ -171,15 +163,15 @@ test("a learner reads why a command cannot start, and no old lesson is overwritt
   expect((await learner.output(["ping"])).text).toMatch(/^tuitord ok \(v\d+\)$/);
   expect(readFileSync(archive, "latin1")).toContain("an old lesson");
 
-  writeFileSync(join(learner.dir, "recordings"), "");
-  const learn = await learner.output(["learn", "Binary heaps"], {
-    env: { ANTHROPIC_API_KEY: "k" },
+  const piped = Bun.spawn({
+    ...learner.command(["learn", "Binary heaps"], { ANTHROPIC_API_KEY: "k" }),
+    stdout: "pipe",
+    stderr: "pipe",
   });
-  expect(learn.code).toBe(1);
-  expect(learn.text).toContain("tuitor: EEXIST: file already exists");
-  await tutorEnds();
-  const resume = await learner.output(["resume"]);
-  expect(resume.code).toBe(1);
-  expect(resume.text).toStartWith("no tutor provider configured — run `tuitor login`");
+  expect(await piped.exited).toBe(1);
+  expect(await new Response(piped.stderr).text()).toBe(
+    "tuitor: this command needs a terminal: its input and output cannot be a pipe or a file\n",
+  );
+  expect((await learner.output([])).text).toContain("Nothing yet");
   expect(learner.requests).toEqual([]);
 }, 60_000);

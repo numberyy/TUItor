@@ -44,6 +44,9 @@ type AgentState = {
   // Set once the socket closes or errors, so a call made after the connection is gone fails
   // immediately instead of waiting for a frame that will never arrive.
   lost?: Error;
+  // Run once when the connection is lost: the daemon owns the tutor process, which then ends, also in
+  // the middle of a model call.
+  onLost: () => void;
 };
 
 const CONNECTION_LOST = "daemon connection lost";
@@ -57,14 +60,18 @@ export type AgentConn = {
 // Connect to tuitord at `socketPath`, handshake, and subscribe to `session`'s Digests. Returns
 // a ready connection the wake loop drives. The agent never auto-spawns the daemon (tuitord
 // spawns the agent, ADR-0017, not the reverse), so a missing daemon is a hard connect error.
-export async function connectAgent(socketPath: string, session: string): Promise<AgentConn> {
-  const socket = await openSocket(socketPath);
+export async function connectAgent(
+  socketPath: string,
+  session: string,
+  onLost: () => void,
+): Promise<AgentConn> {
+  const socket = await openSocket(socketPath, onLost);
   await handshake(socket);
   subscribe(socket, session);
   return { socket, session, callId: callIdSource(session) };
 }
 
-async function openSocket(socketPath: string): Promise<Socket<AgentState>> {
+async function openSocket(socketPath: string, onLost: () => void): Promise<Socket<AgentState>> {
   return connect<AgentState>({
     unix: socketPath,
     socket: {
@@ -74,6 +81,7 @@ async function openSocket(socketPath: string): Promise<Socket<AgentState>> {
           writer: new FrameWriter<AgentState>(),
           waiters: [],
           digests: [],
+          onLost,
         };
       },
       data(socket, chunk) {
@@ -117,6 +125,7 @@ function failConnection(socket: Socket<AgentState>, err: Error): void {
     st.digestWaiter = undefined;
     w.reject(err);
   }
+  st.onLost();
 }
 
 // Demultiplex one inbound frame: a Digest push goes to the wake loop, anything else is the

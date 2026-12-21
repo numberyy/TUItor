@@ -12,14 +12,5 @@ export {
 export { DashboardRenderable, runDashboard } from "./dashboard";
 export { Lesson } from "./lesson";
 export { driveLive, LiveDriver, type LiveDriverHandle, type LiveSource } from "./livedriver";
-export {
-  AsciicastWriter,
-  type CastHeader,
-  KEEP_RECORDINGS,
-  recordingsDir,
-  rotateRecordings,
-  SessionRecorder,
-  teeStream,
-} from "./recording";
 export { Shell, type ShellOptions } from "./shell";
 export { type KeyHint, type ThemeRole, theme } from "./theme";

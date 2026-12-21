@@ -23,8 +23,9 @@ are clients; every call passes through one typed **Dispatch** seam.
   refuses an unknown caller, method or shape with a structured **Refusal** (never a throw), checks
   which callers may use a route, runs the route in one transaction with its **Journal** row, and only
   then pushes the Digest to the tutor process and the new state to the live screen.
-- **Journal (journal.ts)** — the flight recorder: one row per Dispatch round-trip, full request and
-  response envelopes. A forget leaves no row, and deletes each row that names its Track. Rotation keeps
+- **Journal (journal.ts)** — the flight recorder: one row per Dispatch round-trip that can change the
+  record (refusals too, not reads), with full request and response envelopes, in a session that exists:
+  so a forget leaves no row, and it deletes each row that names its Track. Rotation keeps
   the last 20 sessions full and thins older ones to request-only.
   `elapsedMs` is always 0: measuring wall-clock latency would break byte-identical replay.
 - **replay.ts** — verification re-drives a recording through a fresh Dispatch and deep-equals each

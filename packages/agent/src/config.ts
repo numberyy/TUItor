@@ -43,6 +43,8 @@ const ApiKeyConfig = z.object({
   provider: z.string(),
   model: z.string(),
   apiKey: z.string(),
+  // The variable the key came from: a refused key names it.
+  keyVar: z.string(),
   reasoningEffort: ReasoningEffort.optional(),
 });
 const OAuthConfig = z.object({
@@ -127,6 +129,7 @@ export function readProviderConfig(env: Record<string, string | undefined>): Pro
     provider,
     model,
     apiKey,
+    keyVar: API_KEY_ENV[provider],
     ...(reasoningEffort ? { reasoningEffort } : {}),
   });
 }

@@ -5,8 +5,8 @@ import { codeQuestion, freeQuestion, PLAN, req } from "./helpers";
 // A Refusal is the teaching rules saying no — correct, pedagogical behavior (CONTEXT). An internal
 // error (a SQLite failure, a corrupt stored record, a programming bug) is NOT a Refusal: dressing it
 // as one would let a caller "follow a permitted alternative" while the real failure is silently
-// swallowed. Dispatch distinguishes them: an internal error gets its own loud `error` outcome,
-// journaled, carrying no permitted alternatives.
+// swallowed. Dispatch distinguishes them: an internal error gets its own loud `error` outcome, carrying
+// no permitted alternatives; a call that can change the record keeps it in the journal.
 
 function seeded() {
   const db = openDb(":memory:");
@@ -21,23 +21,16 @@ function seeded() {
 }
 
 describe("Internal errors are NOT dressed as Refusals", () => {
-  test("a corrupt stored record surfaces as an internal error, journaled", () => {
+  test("a corrupt stored record surfaces as an internal error", () => {
     const { db, d } = seeded();
     db.query("UPDATE turns SET question = ? WHERE n = 1").run("{not valid json");
     const res = d.handle(req("trackState", {}, 2000, "c2", "s"));
     expect(res.result.outcome).toBe("error");
     if (res.result.outcome === "error") expect(res.result.error.message.length).toBeGreaterThan(0);
-    const row = db
-      .query<{ response: string }, []>(
-        "SELECT response FROM journal WHERE method = 'trackState' ORDER BY id DESC LIMIT 1",
-      )
-      .get();
-    expect(JSON.parse(row?.response ?? "{}").result.outcome).toBe("error");
   });
 
   // A code answer and a review read the row before the transaction, for the sandbox run.
   test.each([
-    ["trackState", {}],
     ["answer", { kind: "text", text: "x", turn: 1 }],
     ["answer", { kind: "code", code: "let x;", turn: 1 }],
     ["reviewCard", { track: "t", card: 1, reply: { kind: "code", code: "let x;" } }],

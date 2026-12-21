@@ -3,12 +3,12 @@ import { type DispatchResponse, PROTOCOL_VERSION, SkillMap, TrackSummary } from 
 import { runLogin, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
 import { type Conn, call, connectOrSpawn, disconnect, subscribeLive } from "./client";
 import {
-  askClosingLine,
   type Caller,
   type FlowDeps,
   learn,
   nearDuplicateTrack,
-  settleAsk,
+  needTerminal,
+  okValue,
   slugTrack,
   titleTrack,
 } from "./flow";
@@ -103,7 +103,7 @@ async function runLiveSession(
     callId: `${session}-agent`,
     caller: "renderer",
     method: "startAgent",
-    params: { adapter: "model" },
+    params: {},
     context: { nowMs: Date.now(), session },
   });
   const { startLiveSession } = await import("./live");
@@ -118,9 +118,10 @@ export async function runLearn(
   env: Record<string, string | undefined> = process.env,
   opts: { mastery?: boolean } = {},
 ): Promise<void> {
-  // Pre-flight BEFORE opening the daemon or writing anything: a never-configured learner gets the
-  // actionable setup message and exits here, so a failed first run leaves no orphaned, never-started
-  // Track behind (runLiveSession re-checks, but only after `learn` has written the Track).
+  // Pre-flight BEFORE opening the daemon or writing anything: with no terminal, or a learner with no
+  // setup, the command says why and ends here, so it leaves no empty Track behind (runLiveSession
+  // checks both again, but only after `learn` has written the Track).
+  needTerminal();
   if (!tutorConfiguredOrReport(env)) process.exit(1);
   const deps = liveDeps();
   const session = deps.sessionId();
@@ -131,7 +132,6 @@ export async function runLearn(
     caller,
     topic,
     { ...deps, sessionId: () => session },
-    "teach",
     opts.mastery ? 5 : undefined,
   );
   await runLiveSession(
@@ -152,38 +152,31 @@ function steeringNotice(steered: { track: string; topic: string }): string {
 }
 
 // `tuitor ask "<question>"`: the QUICK posture (G1). The session opens with posture "answer", so the
-// agent answers in a plain chat and records nothing — no plan, no levels. Reuses the whole learn+live
-// machinery (same Track/Session/live screen), differing only in the posture and the opening question,
-// which goes through the composer's own path.
+// agent answers in a plain chat and records nothing — no plan, no levels — on the live screen of a
+// lesson; the question goes through the composer's own path.
 export async function runAsk(
   question: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<void> {
+  needTerminal();
   if (!tutorConfiguredOrReport(env)) process.exit(1);
   const deps = liveDeps();
   const session = deps.sessionId();
   const conn = await connectOrSpawn(env);
   const caller = socketCaller(conn, session);
-  // The Track opens on the question itself (slugged like any topic), with posture "answer" stored on the
-  // Session. Same session id the Caller uses (one sitting, one id).
-  const opened = await learn(caller, question, { ...deps, sessionId: () => session }, "answer");
-  // A steered ask (the question near-matched an existing Track) says so in the opening frame, same as
-  // learn.
-  await runLiveSession(
-    conn,
-    session,
-    question,
-    env,
-    opened.steered ? [steeringNotice(opened.steered)] : [],
-  );
-  // The "records nothing" promise, kept structurally: a quick ask that stayed a quick answer leaves NO
-  // Track residue (settleAsk deletes the freshly-minted, memory-empty Track; an escalated or steered
-  // ask keeps it — see flow.ts). Then the concrete conversion affordance: the closing line names the
-  // exact `tuitor learn "<topic>"` to run, so the teach offer outlives the alt-screen as a command
-  // the learner can act on, not just in-session prose.
-  const settled = await settleAsk(caller, opened, { ...deps, sessionId: () => session });
+  // The daemon keeps each Session under a Track, so the ask makes a Track of its own, new each time: an
+  // open course is never the ask's (it would show the course's question), and the posture "answer"
+  // records nothing in it. The daemon forgets it when the screen closes; the closing line names the
+  // lesson to start.
+  const track = `ask:${session}`;
+  const title = titleTrack(question);
+  const opened = { track, topic: title, session, posture: "answer" };
+  okValue(await caller.send("learnTrack", opened, deps.clock()));
+  await runLiveSession(conn, session, question, env);
   disconnect(conn);
-  process.stdout.write(`${askClosingLine(question, settled, opened.steered?.topic)}\n`);
+  process.stdout.write(
+    `quick answer — nothing saved. Teach it properly: tuitor learn "${title}"\n`,
+  );
 }
 
 // Re-enter a specific Track: open a fresh Session on it and run the live screen. The lesson comes back

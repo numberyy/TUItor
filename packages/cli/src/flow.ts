@@ -1,7 +1,7 @@
-import type { DispatchResponse, SessionPosture } from "@tuitor/schemas";
+import type { DispatchResponse } from "@tuitor/schemas";
 
-// The learn/ask orchestration. `tuitor learn "<topic>"` and `tuitor ask` create or reopen a Track
-// and open this sitting's Session. The flow is written over a small request seam so it is driven
+// The learn orchestration. `tuitor learn "<topic>"` creates or reopens a Track and opens this sitting's
+// Session. The flow is written over a small request seam so it is driven
 // in-process in tests exactly as it runs over the socket in production, with no terminal and no
 // tokens. All pedagogy lives in the daemon — this module only sequences Dispatch calls. The clock and
 // id minting are injected so a recorded learn replays byte-stably (ADR-0010).
@@ -19,6 +19,16 @@ export type FlowDeps = {
   trackId: (topic: string) => string;
   sessionId: () => string;
 };
+
+// A screen needs a terminal: with a pipe or a file, opentui writes its codes into it and waits for keys
+// for ever. A command that makes a course before its screen opens checks this first, so it makes nothing.
+export function needTerminal(): void {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error(
+      "this command needs a terminal: its input and output cannot be a pipe or a file",
+    );
+  }
+}
 
 // A Track id from a topic: a lowercase slug, so `tuitor learn "Rust Ownership"` twice reopens the
 // same Track (learn creates-or-reopens). Non-alphanumeric runs collapse to one dash.
@@ -187,7 +197,7 @@ export function nearDuplicateTrack(
   return exact ?? modifier;
 }
 
-function okValue(res: DispatchResponse): unknown {
+export function okValue(res: DispatchResponse): unknown {
   // A Refusal is the teaching rules saying no (pedagogy); an internal error is a real failure
   // (a lost DB write, a bug) — distinct outcomes that must not be conflated (finding). Surface
   // each as its own thrown error so a failing call never looks like a pedagogical refusal.
@@ -208,9 +218,6 @@ export async function learn(
   caller: Caller,
   topic: string,
   deps: FlowDeps,
-  // The sitting's posture (G1): `tuitor ask`→"answer" (a plain chat), `tuitor learn`→"teach" (the
-  // Socratic loop). Stored on the Session. Omitted ⇒ the daemon's teach default.
-  posture?: SessionPosture,
   // The level the Track aims for (`--mastery` → 5). Omitted ⇒ the Track keeps its own (4 when new).
   targetLevel?: number,
 ): Promise<{
@@ -247,7 +254,6 @@ export async function learn(
         track,
         topic: titleTrack(topic),
         session,
-        ...(posture ? { posture } : {}),
         ...(targetLevel !== undefined ? { targetLevel } : {}),
       },
       deps.clock(),
@@ -255,47 +261,4 @@ export async function learn(
   ) as { reopened: boolean };
 
   return { track, session, reopened: opened.reopened, ...(steered ? { steered } : {}) };
-}
-
-// ---- `tuitor ask` (the QUICK posture, G1) — the ask-specific flow steps ----------------------
-//
-// The daemon requires every Session to live under a Track (openSession is keyed by track), so an
-// ask structurally opens one. But the ask promise is "a quick answer that records nothing" — a lookup
-// must not accrete home-screen residue. settleAsk runs AFTER
-// the sitting ends and deletes the Track ONLY when all of these hold, so real learner memory is never
-// touched:
-//   - this ask MINTED the Track (not reopened, not steered into an existing one), AND
-//   - no durable memory was born under it: zero Concepts, zero turns, AND
-//   - the only Session under it is this sitting's own (defensive: can't differ on a fresh mint).
-// The delete is the same forgetTrack the learner-facing `tuitor forget --yes` uses — a supported,
-// counted cascade — and any refusal/error fails loud through okValue like every other flow call.
-export async function settleAsk(
-  caller: Caller,
-  opened: { track: string; reopened: boolean; steered?: { track: string; topic: string } },
-  deps: FlowDeps,
-): Promise<"cleaned" | "kept"> {
-  // The Track existed before the question — it is the learner's memory, never ask cleanup's to take.
-  if (opened.reopened || opened.steered) return "kept";
-  const counts = okValue(
-    await caller.send("countTrack", { track: opened.track }, deps.clock()),
-  ) as { concepts: number; turns: number; sessions: number };
-  if (counts.concepts > 0 || counts.turns > 0 || counts.sessions > 1) return "kept";
-  okValue(await caller.send("forgetTrack", { track: opened.track }, deps.clock()));
-  return "cleaned";
-}
-
-// The ask closing line: the CONCRETE next step that converts a quick answer into a real lesson —
-// a runnable command with the topic filled in, not a vague "you can learn more". Printed by the
-// CLI after the sitting ends, so it survives the screen closing. Honest about state:
-// a cleaned ask says nothing was saved; a kept one names the Track that persisted. The named
-// `tuitor learn` reopens-or-steers, so the command is safe to run verbatim in both cases.
-export function askClosingLine(
-  question: string,
-  settled: "cleaned" | "kept",
-  steeredTopic?: string,
-): string {
-  const title = titleTrack(steeredTopic ?? question);
-  return settled === "cleaned"
-    ? `quick answer — nothing saved. Teach it properly: tuitor learn "${title}"`
-    : `saved under track "${title}" — pick it up any time: tuitor learn "${title}"`;
 }

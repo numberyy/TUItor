@@ -59,6 +59,18 @@ describe("forgetTrack", () => {
     expect(count(db, "SELECT COUNT(*) AS n FROM turns WHERE track_id = ?", "track:bs")).toBe(4);
   });
 
+  // A window that was open on the course during the forget can still send calls for it.
+  test("a late call for the forgotten Track writes no journal row with its name", () => {
+    const { db, d } = twoTracks();
+    d.handle(req("forgetTrack", { track: "gone" }, 10_000, "f0"));
+    const late = d.handle(req("openSession", { id: "late", track: "gone" }, 10_001, "f1", "late"));
+    expect(late.result.outcome).toBe("refusal");
+    const answer = { kind: "text", text: "my words", turn: 1 };
+    d.handle(req("answer", answer, 10_002, "f2", "gone-sess", "renderer"));
+    expect(count(db, "SELECT COUNT(*) AS n FROM journal WHERE request LIKE '%gone%'")).toBe(0);
+    expect(count(db, "SELECT COUNT(*) AS n FROM journal WHERE request LIKE '%my words%'")).toBe(0);
+  });
+
   test("nothing of the Track stays in the database file or its WAL, and a second forget adds nothing", () => {
     const MARK = "zebramark";
     const dir = mkdtempSync(join(tmpdir(), "tuitor-forget-"));

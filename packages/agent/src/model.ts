@@ -16,13 +16,20 @@ import type { ProviderModelConfig } from "./config";
 
 // One model request: the turn's whole context in, the model's reply out. The tutor depends on this
 // shape only, so tests replace the model with a function.
-// It throws SignInRejected when only a new `tuitor login` can help.
+// It throws SignInRejected when only a new sign-in or another key can help.
 export type ModelCall = (context: Context) => Promise<AssistantMessage>;
 
-// The ChatGPT server rejected the stored sign-in; the message is the server's reason. A token can be
-// rejected before its stored expiry (seen live), and pi refreshes only on that expiry, so a second
-// request fails the same way.
-export class SignInRejected extends Error {}
+// The model server rejected the sign-in: the stored ChatGPT login or the API key. The message is the
+// server's reason and `fix` the step that helps. A token can be rejected before its stored expiry (seen
+// live), and pi refreshes only on that expiry, so a second request fails the same way.
+export class SignInRejected extends Error {
+  constructor(
+    message: string,
+    readonly fix: string,
+  ) {
+    super(message);
+  }
+}
 
 // pi's own text for a refresh the server rejected. It carries no status or code on the reply, and a
 // refresh that failed on the network ("token refresh error") is not a rejection.
@@ -92,8 +99,13 @@ async function request(
     },
   });
   const problem = reply.errorMessage ?? "";
-  if (config.auth === "oauth" && (status === 401 || REFRESH_REJECTED.test(problem))) {
-    throw new SignInRejected(problem);
+  if (status === 401 || (config.auth === "oauth" && REFRESH_REJECTED.test(problem))) {
+    throw new SignInRejected(
+      problem,
+      config.auth === "oauth"
+        ? "Run `tuitor login` to sign in again."
+        : `Set ${config.keyVar} to a key that works; if you set it after the daemon started, run \`tuitor stop\` first.`,
+    );
   }
   if (problem && signal.aborted) {
     return { ...reply, errorMessage: `no reply in ${MODEL_TIMEOUT_S} s` };
@@ -101,7 +113,7 @@ async function request(
   return reply;
 }
 
-export type ModelCheck = { ok: boolean; detail: string; signInRejected?: boolean };
+export type ModelCheck = { ok: boolean; detail: string; fix?: string };
 
 // One tiny live request to the configured model: `tuitor doctor`'s proof that this account may use it.
 // The catalog alone is not enough — a ChatGPT account refused gpt-5.5 (HTTP 400) while it was in the
@@ -136,7 +148,7 @@ export async function probeModel(
     return {
       ok: false,
       detail: e instanceof Error ? e.message : String(e),
-      signInRejected: e instanceof SignInRejected,
+      ...(e instanceof SignInRejected ? { fix: e.fix } : {}),
     };
   }
 }

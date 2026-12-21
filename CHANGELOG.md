@@ -61,7 +61,9 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
   commands that use them.
 - **A course with pictures opens faster** and needs less memory: a picture is drawn when its question
   comes on the screen. In kitty and Ghostty a scroll sends about 40 times fewer bytes.
-- **The daemon stores less.** The journal kept two more copies of the course state for each turn.
+- **The daemon stores less.** The journal kept two more copies of the course state for each turn. It
+  now keeps only the calls that can change the record, refused ones too: no reads. A call for a course
+  that was forgotten in another window leaves no row with its name.
 - **`tuitor forget` takes the name that the screens show**, and `learn`, `model` and `forget` take a name
   of more than one word with no quotes. `forget` and `model` list your courses when no name matches.
 - **A command that cannot do its work ends with exit code 1**, also `doctor`, `model`, `review` and `ping`.
@@ -127,6 +129,21 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 - **A daemon that does not start says why.** The CLI used to spawn `tuitord` with its output
   thrown away, so every start failure read "tuitord did not become ready". The daemon's stderr now
   goes to `run/tuitord.log` in the data dir, and the CLI shows it when the daemon does not start.
+- **Keys typed as soon as the lesson shows are not lost.** The screen painted a message from the tutor
+  before the answer line had the focus, so a quick answer went nowhere.
+- **`learn` and `ask` with no terminal say so and stop.** Before, they made the course and then wrote the
+  screen into the pipe and waited for ever.
+- **A second window on a course shows each new question at once.** The daemon pushes the course state
+  to every window on the course, not only to the one that answered.
+- **A quick question is not lost when its tutor stops.** The restarted tutor answers it.
+- **`tuitor ask` does not go into an open course.** Each `ask` has a course of its own, so a question on
+  the same topic as a course gets a quick answer, not the course. The daemon forgets that course when
+  the screen closes, also when the terminal was killed, and at its next start after a crash.
+- **A wrong API key says to change the key.** `doctor` and the lesson used to say to change the model.
+- **The tutor stops at once when the daemon dies,** also while it waits for the model.
+- **A database that cannot be opened names its file** and says what to check.
+- **`console.log` in your code prints values much as Node does.** Before, `NaN` and `undefined` in an
+  array printed as `null`, and a `Map` or a `Set` printed as `{}`.
 
 ### Removed
 
@@ -142,6 +159,8 @@ to 0.x: the frozen surfaces of the 1.0 work are gone, and nothing is frozen now
 - Split-footer screen mode (`TUITOR_SCREEN_MODE`), which showed only one row of the app. TUItor always
   takes the full window, and `tuitor doctor` no longer prints a screen mode.
 - The variable `TUITOR_RESUME_TRACK`: home and `tuitor model "<topic>"` open a course.
+- The screen recordings (`recordings/*.cast` in the data dir). Nothing read them, and `tuitor forget`
+  did not remove them. You can delete the folder.
 - The persona eval harness (`bun run eval`) and `docs/roadmap/` (both measured or planned the
   widget tutor; git history keeps them).
 

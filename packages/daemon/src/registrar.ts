@@ -80,6 +80,12 @@ export function refuse<T>(
 // What `tuitor forget` removes with a Track (and what its dry run counts).
 export type TrackCounts = { concepts: number; turns: number; sessions: number };
 
+// The Tracks of quick questions (`tuitor ask`): every Session on them is in the answer posture. A Track
+// that a course also uses is not one. They are no course: the course list leaves them out, and the
+// daemon forgets them when their screen closes and when it starts.
+const QUICK_TRACKS =
+  "SELECT track_id FROM sessions GROUP BY track_id HAVING SUM(posture != 'answer') = 0";
+
 export class Registrar {
   constructor(
     private readonly db: Database,
@@ -120,6 +126,13 @@ export class Registrar {
     this.db.query("UPDATE sessions SET closed_ms = ? WHERE id = ?").run(this.clock(), session);
   }
 
+  quickTracks(): string[] {
+    return this.db
+      .query<{ track_id: string }, []>(QUICK_TRACKS)
+      .all()
+      .map((row) => row.track_id);
+  }
+
   // The Track a Session belongs to; null for an unknown session.
   trackOfSession(session: string): string | null {
     return (
@@ -133,7 +146,9 @@ export class Registrar {
   // is what `tuitor model`, `resume` and `review` re-enter with no argument.
   tracks(nowMs = this.clock()): TrackSummary[] {
     return this.db
-      .query<{ id: string }, []>("SELECT id FROM tracks ORDER BY created_ms DESC, id")
+      .query<{ id: string }, []>(
+        `SELECT id FROM tracks WHERE id NOT IN (${QUICK_TRACKS}) ORDER BY created_ms DESC, id`,
+      )
       .all()
       .map(({ id }) => {
         const map = this.skillMap(id, nowMs);
