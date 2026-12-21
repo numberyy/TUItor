@@ -12,15 +12,7 @@ import {
 // a light terminal and on a dark one.
 
 export type ThemeRole =
-  | "bg"
-  | "surface"
-  | "border"
-  | "text"
-  | "muted"
-  | "accent"
-  | "correct"
-  | "wrong"
-  | "warn";
+  "bg" | "surface" | "border" | "text" | "muted" | "accent" | "correct" | "wrong" | "warn";
 
 export const theme: Record<ThemeRole, string> = {
   bg: "#15171c",

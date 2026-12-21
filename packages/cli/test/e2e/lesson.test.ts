@@ -21,7 +21,9 @@ function open(concept: string, text: string): object {
 
 // What the last model request says about the course.
 function lastRequest(): string {
-  const { input } = learner.requests.at(-1)?.body as { input: { content: { text: string }[] }[] };
+  const request = learner.requests.at(-1);
+  if (!request) throw new Error("no model request yet");
+  const { input } = request.body as { input: { content: { text: string }[] }[] };
   return input.at(-1)?.content[0]?.text ?? "";
 }
 

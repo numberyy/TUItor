@@ -1,9 +1,9 @@
 name: ci
 
 on:
-  # A tag runs these checks from release.yml.
+  # A pull request runs these checks once, on its own event; a tag runs them from release.yml.
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_call:
 

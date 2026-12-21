@@ -16,7 +16,9 @@ const firstQuestion: Reply = {
 
 // What the tutor wrote to the model in its request number `n`.
 function prompt(n: number): string {
-  return JSON.stringify((learner.requests[n - 1]?.body.input as object[]).at(-1));
+  const request = learner.requests[n - 1];
+  if (!request) throw new Error(`no model request number ${n}`);
+  return JSON.stringify((request.body.input as object[]).at(-1));
 }
 
 // The tutor's turn as Anthropic's server sends it: the harness plays only the ChatGPT server.

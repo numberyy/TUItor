@@ -17,9 +17,7 @@ const DAY_MS = 24 * 3600_000;
 // What the tutor's model sends back: a lesson turn, plain text, or an HTTP error. `cached` is how many of
 // the 1000 input tokens came from the cache.
 export type Reply =
-  | { turn: object; cached?: number }
-  | { text: string }
-  | { status: number; message: string };
+  { turn: object; cached?: number } | { text: string } | { status: number; message: string };
 export type ModelRequest = { authorization: string | null; body: Record<string, unknown> };
 
 // An access token in the shape that the account id is read from.
