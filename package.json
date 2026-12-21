@@ -1,6 +1,6 @@
 {
   "name": "tuitor",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "A Socratic tutor in the terminal: an AI tutor asks one question at a time on a skill map of levels 0 to 5; local-first FSRS review.",
   "license": "MIT",
   "author": "Nikhil Bery",

@@ -4,6 +4,14 @@ All notable changes to TUItor are recorded here. The format is loosely
 [Keep a Changelog](https://keepachangelog.com/). This file is born with v0.2 — the
 first version to expose a public protocol surface worth tracking.
 
+## [0.5.1] — Updated dependencies
+
+### Changed
+
+- **ts-fsrs 6.0.1** (was 5.4.1). Review schedules stay the same, except that no interval is now
+  longer than 36,500 days (100 years).
+- **MCP SDK 1.32.2** (was 1.29.0) and **zod 4.6.7** (was 4.4.3).
+
 ## [0.5.0] — The Socratic rework
 
 The tutor no longer teaches by authoring widgets. It teaches the Socratic way: one question at a
