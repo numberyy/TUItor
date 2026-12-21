@@ -73,7 +73,7 @@ test("a learner asks quick questions beside an open lesson, and nothing is kept"
   lesson.say("A");
   await lesson.shows("✓ Right", "Where does a new key go?");
 
-  expect(await ask.quit()).toBe(0);
+  await ask.quit();
   expect(ask.text().trim()).toBe(
     'quick answer — nothing saved. Teach it properly: tuitor learn "Monad"',
   );
@@ -82,7 +82,7 @@ test("a learner asks quick questions beside an open lesson, and nothing is kept"
   const onTopic = learner.run(["ask", "binary", "heaps"]);
   const answered = await onTopic.shows("Quick question", "A tree kept in an array.");
   expect(answered).not.toContain("Where does a new key go?");
-  expect(await onTopic.quit()).toBe(0);
+  await onTopic.quit();
   const home = learner.run([]);
   expect(await home.shows("Your courses", "Binary heaps")).not.toContain("Monad");
 
@@ -99,8 +99,8 @@ test("a learner asks quick questions beside an open lesson, and nothing is kept"
   const crashed = learner.run(["ask", "zebra", "stripes"]);
   await crashed.shows("Black on white.");
   process.kill(learner.processes("daemon")[0] as number, "SIGKILL");
-  expect(await crashed.ended()).toBe(1);
-  expect(await lesson.ended()).toBe(1);
+  await crashed.ended(1);
+  await lesson.ended(1);
   expect((await learner.output(["ping"])).code).toBe(0);
   await forgotten("zebra");
 
@@ -112,7 +112,7 @@ test("a learner asks quick questions beside an open lesson, and nothing is kept"
   expect(notCourse.text).toContain('"okapi" is not the name of one course');
   expect(notCourse.text).not.toMatch(/okapi\s+\(|ask:/i);
   expect((await learner.output(["stop"])).code).toBe(0);
-  expect(await open.ended()).toBe(1);
+  await open.ended(1);
   await forgotten("okapi");
   expect(readFileSync(join(learner.dir, "run", "tuitord.log"), "utf8")).not.toMatch(/error/i);
 }, 60_000);

@@ -115,7 +115,7 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
   await lesson.shows("Write root(h)", "ctrl-s submit");
   lesson.type(`const root = (h) => h[0];\r${CTRL_S}`);
   await lesson.shows("2 of 2 tests pass", "shape of the tree: level 2? → 2", "How far can a new");
-  expect(await lesson.quit()).toBe(0);
+  await lesson.quit();
   const requests = learner.requests.length;
   expect(requests).toBe(6);
 
@@ -191,7 +191,7 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
   );
   expect(end).not.toContain("remove the root: level");
   expect(end).not.toContain("build a heap: level");
-  expect(await review.quit()).toBe(0);
+  await review.quit();
   expect(review.text()).toContain("Review done: 5 of 5 card(s), 2 right — zero tokens.");
 
   expect((await learner.output(["stop"])).code).toBe(0);
@@ -220,6 +220,6 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
   expect(await again.shows("2 of 2 tests pass", "Review done: 3 of 3 right.")).not.toContain(
     "level",
   );
-  expect(await again.quit()).toBe(0);
+  await again.quit();
   expect(learner.requests).toHaveLength(requests);
 }, 60_000);

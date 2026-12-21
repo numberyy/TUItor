@@ -74,7 +74,7 @@ test("a learner whose setup does not work reads what to do, does it, and the les
   expect(learner.requests.slice(1).map((r) => r.authorization)).toEqual([`Bearer ${token("new")}`]);
   expect(learner.processes("agent")).toEqual(tutor);
 
-  expect(await lesson.quit()).toBe(0);
+  await lesson.quit();
   expect((await learner.output(["stop"])).code).toBe(0);
   const keys: (string | null)[] = [];
   const anthropic = Bun.serve({

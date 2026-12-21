@@ -46,7 +46,7 @@ test("a learner loses no answer when the daemon is killed or stopped during a le
   first.say("A");
   await until("the tutor asks the model", () => learner.requests.length === 2);
   killDaemon();
-  expect(await first.ended()).toBe(1);
+  await first.ended(1);
   expect(first.text().trim()).toBe(STOPPED);
   await tutorEnds();
 
@@ -60,7 +60,7 @@ test("a learner loses no answer when the daemon is killed or stopped during a le
     code: 0,
     text: `Stopped tuitord (pid ${daemon}) for ${learner.dir}.`,
   });
-  expect(await second.ended()).toBe(1);
+  await second.ended(1);
   expect(second.text().trim()).toBe(STOPPED);
   expect([...learner.processes("daemon"), ...learner.processes("agent")]).toEqual([]);
   expect(runFiles()).toEqual(["tuitord.log"]);
@@ -83,7 +83,7 @@ test("a learner loses no answer when the daemon is killed or stopped during a le
   third.type("let parent;");
   await third.shows("let parent;");
   killDaemon();
-  expect(await third.ended()).toBe(1);
+  await third.ended(1);
   expect(third.text().trim()).toBe(
     `tuitor: your code was not kept: the daemon stopped\n${STOPPED}`,
   );

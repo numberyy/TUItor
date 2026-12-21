@@ -145,7 +145,7 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
   await lesson.hides("Which child is it?");
   lesson.say("A");
   await lesson.shows("Which side is longer?", "A box.", BLOCKS);
-  expect(await lesson.quit()).toBe(0);
+  await lesson.quit();
 }, 60_000);
 
 test("a learner passes the final test, and can read the whole course again", async () => {
@@ -192,12 +192,12 @@ test("a learner passes the final test, and can read the whole course again", asy
     "The course is complete. Press tab, then q to quit",
   );
   expect(asked(15)).toContain("This is the last answer of the final test.");
-  expect(await lesson.quit()).toBe(0);
+  await lesson.quit();
 
   const map = learner.run(["model"]);
   await map.shows("Binary heaps", "━━━━━━━━━━ 100% complete", "q quit");
   map.type("q");
-  expect(await map.ended()).toBe(0);
+  await map.ended(0);
 
   const home = learner.run([]);
   await home.shows("Your courses", "▸ Binary heaps ━━━━━━━━━━ 100% ✓", "enter continue");
@@ -210,7 +210,7 @@ test("a learner passes the final test, and can read the whole course again", asy
   home.type(PAGE_DOWN);
   expect(await home.shows("A search tree.", "Question 2?")).not.toContain("8 – 3");
   for (const daemon of learner.processes("daemon")) process.kill(daemon);
-  expect(await home.ended()).toBe(1);
+  await home.ended(1);
   expect(home.text()).toContain("the daemon stopped");
   await until("the tutor process ends", () => learner.processes("agent").length === 0);
   // The terminal got the real pictures, compressed.
