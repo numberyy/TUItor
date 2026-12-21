@@ -50,7 +50,6 @@ function stateToCard(s: FsrsState): Card {
     due: new Date(s.due),
     stability: s.stability,
     difficulty: s.difficulty,
-    elapsed_days: 0,
     scheduled_days: s.scheduledDays,
     learning_steps: s.learningSteps,
     reps: s.reps,
