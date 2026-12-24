@@ -18,6 +18,16 @@ first version to expose a public protocol surface worth tracking.
   within a 24 KB default budget overridable via `--max-kb`), and `--diff [rev]` (any branch, tag,
   commit, or range). The tutor cites code via `question.sourceRef`, and the daemon validates line
   bounds and auto-slices exact ground-truth lines into reviewable snippets.
+- **Learner curriculum control (`tuitor model`, `/focus`, `--focus`).** Pick a concept to focus in
+  `tuitor model` (`↑↓` + `Enter`), pass `--focus <concept>` when resuming a course, or use
+  `/focus <concept>` / `/unfocus` in-lesson. Drop extra concepts (`x` in `tuitor model`) while a
+  course is in progress (within the 4–10 concept plan invariant).
+- **Non-destructive `? <question>` side clarifications.** Ask a quick clarifying question mid-lesson
+  without closing an open question or code editor; the daemon records the help on the open turn so
+  the answer still counts as prompted under the mastery rules.
+- **Offline Markdown export (`tuitor export [topic] [--out <file>]`).** Export any course's skill
+  map, grounded sources, misconceptions, and graded Q&A cards (with fenced code snippets) using zero
+  tokens.
 
 ### Changed
 

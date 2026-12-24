@@ -16,6 +16,8 @@ import { stateBlock, TUTOR_SYSTEM_PROMPT, TUTOR_TOOL, TUTOR_TOOL_NAME } from "./
 
 const ASK_SYSTEM_PROMPT = `You answer questions inside a terminal app. Answer concisely and correctly in plain text, no LaTeX, no Markdown tables. If the question is big enough to need a course, answer it briefly and say the learner can quit (q) and run the learn command the app shows on exit.`;
 
+const SIDE_SYSTEM_PROMPT = `You are a Socratic tutor answering a quick side clarifying question while the learner is still working on an open question (for example inside a code editor). Answer their clarifying question directly and concisely (small syntax examples in fenced code blocks are fine), WITHOUT giving away the complete answer or full working solution to the open question. Keep it brief and plain text, no LaTeX.`;
+
 export type TutorDeps = {
   model: ModelCall;
   // Wall time for each move: one wake spans seconds of model calls, and the journal measures how long
@@ -39,10 +41,12 @@ export class TutorAgent implements AgentPort {
     await this.teachIfOwed(emit);
   }
 
-  // A wake is always a learner action: their message in an `ask` sitting, their reply in a lesson.
+  // A wake is always a learner action: their message in an `ask` sitting, their reply in a lesson,
+  // or a non-destructive side clarification (`mode: "side"`).
   async turn(digest: Digest, emit: EmitTurnMove): Promise<void> {
     const state = await this.readState(emit);
-    if (state.posture === "answer") await this.answer(digest, emit);
+    if (digest.mode === "side") await this.answerSide(digest, state, emit);
+    else if (state.posture === "answer") await this.answer(digest, emit);
     else await this.teachIfOwed(emit, state);
   }
 
@@ -95,6 +99,41 @@ export class TutorAgent implements AgentPort {
       problem:
         res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message,
     };
+  }
+
+  private async answerSide(digest: Digest, state: TrackState, emit: EmitTurnMove): Promise<void> {
+    const open = state.exchanges.at(-1);
+    const contextLines = [`Course: ${state.topic}`];
+    if (open && !open.reply) {
+      contextLines.push(`Open question (${open.question.concept}): ${open.question.text}`);
+      if (open.question.snippet) {
+        contextLines.push(
+          `Snippet (${open.question.snippet.language}):\n${open.question.snippet.code}`,
+        );
+      }
+      if (open.question.code) {
+        contextLines.push(
+          `Code task (${open.question.code.language}) tests: ${open.question.code.tests.join(" | ")}`,
+        );
+      }
+    }
+    if (digest.draft) contextLines.push(`Learner's current editor draft:\n${digest.draft}`);
+    contextLines.push(`Learner's side question: ${digest.text}`);
+    const reply = await this.ask(emit, {
+      systemPrompt: SIDE_SYSTEM_PROMPT,
+      messages: [{ role: "user", content: contextLines.join("\n\n"), timestamp: this.deps.now() }],
+    });
+    if (!reply.ok) {
+      await this.call(emit, "agentText", {
+        text: `The tutor could not answer that side question (${reply.problem}). ${loginStep(reply)}`,
+      });
+      return;
+    }
+    const text = reply.message.content
+      .filter((c) => c.type === "text")
+      .map((c) => c.text)
+      .join("");
+    await this.call(emit, "agentText", { text });
   }
 
   private async answer(digest: Digest, emit: EmitTurnMove): Promise<void> {

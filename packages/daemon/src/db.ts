@@ -117,6 +117,27 @@ const MIGRATIONS: { id: number; up: string }[] = [
       );
     `,
   },
+  {
+    id: 5,
+    up: `
+      -- Optional learner-selected concept focus for a Track.
+      -- Deleted with the Track via ON DELETE CASCADE.
+      CREATE TABLE IF NOT EXISTS track_focus (
+        track_id    TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+        concept_key TEXT NOT NULL
+      );
+
+      -- Records non-destructive \`? <question>\` side clarifications asked while a turn was open so
+      -- the daemon counts that turn's answer as prompted (same mastery rule as explain / steps).
+      CREATE TABLE IF NOT EXISTS turn_side_help (
+        track_id TEXT NOT NULL,
+        turn_n   INTEGER NOT NULL,
+        count    INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (track_id, turn_n),
+        FOREIGN KEY (track_id, turn_n) REFERENCES turns(track_id, n) ON DELETE CASCADE
+      );
+    `,
+  },
 ];
 
 // If `path` holds an older-generation database, fold its WAL into the file and rename it to

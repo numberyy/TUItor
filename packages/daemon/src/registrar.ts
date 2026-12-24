@@ -21,10 +21,12 @@ import {
   type SessionPosture,
   type ShowStepParams,
   type SkillMap,
+  type TrackExport,
   type TrackSource,
   type TrackState,
   type TrackSummary,
   type TutorTurnParams,
+  type UpdatePlanParams,
   type Verdict,
   Verdict as VerdictSchema,
 } from "@tuitor/schemas";
@@ -228,6 +230,179 @@ export class Registrar {
       .all(track);
   }
 
+  private rawFocusConcept(track: string): string | undefined {
+    return (
+      this.db
+        .query<{ concept_key: string }, [string]>(
+          "SELECT concept_key FROM track_focus WHERE track_id = ?",
+        )
+        .get(track)?.concept_key ?? undefined
+    );
+  }
+
+  // Resolve a user-supplied concept selector (canonical id or case-insensitive label) against a
+  // Track's plan. Refuses if the track has no plan yet or no concept matches.
+  resolveConcept(track: string, selector: string): Result<PlanEntry> {
+    if (!this.trackExists(track)) return refuse("setFocus", `track ${track} does not exist`);
+    const plan = this.turnPlan(track);
+    if (plan.length === 0) {
+      return refuse(
+        "setFocus",
+        "cannot focus a concept before the course has a plan — start the course first, then use /focus or tuitor model",
+      );
+    }
+    const trimmed = selector.trim();
+    const lower = trimmed.toLowerCase();
+    const hit =
+      plan.find((p) => p.id === trimmed) ??
+      plan.find((p) => p.id.toLowerCase() === lower || p.label.toLowerCase() === lower) ??
+      plan.find((p) => p.label.toLowerCase().includes(lower) || p.id.toLowerCase().includes(lower));
+    if (!hit) {
+      return refuse(
+        "setFocus",
+        `concept "${selector}" is not in the plan (${plan.map((p) => p.id).join(", ")})`,
+      );
+    }
+    return ok(hit);
+  }
+
+  setFocus(track: string, concept: string | null): Result<{ focusConcept: string | null }> {
+    if (!this.trackExists(track)) return refuse("setFocus", `track ${track} does not exist`);
+    if (concept === null) {
+      this.db.query("DELETE FROM track_focus WHERE track_id = ?").run(track);
+      return ok({ focusConcept: null });
+    }
+    const resolved = this.resolveConcept(track, concept);
+    if (!resolved.ok) return resolved;
+    this.db
+      .query("INSERT OR REPLACE INTO track_focus (track_id, concept_key) VALUES (?, ?)")
+      .run(track, resolved.value.id);
+    return ok({ focusConcept: resolved.value.id });
+  }
+
+  updatePlan(
+    track: string,
+    params: Pick<UpdatePlanParams, "add" | "remove">,
+  ): Result<{ plan: PlanEntry[] }> {
+    if (!this.trackExists(track)) return refuse("updatePlan", `track ${track} does not exist`);
+    const plan = this.turnPlan(track);
+    if (plan.length === 0) return refuse("updatePlan", "the course has no plan yet");
+    const phase = phaseOf(plan, this.turnRows(track), this.targetLevel(track));
+    if (phase === "final" || phase === "done") {
+      return refuse(
+        "updatePlan",
+        `cannot edit the plan during ${phase === "done" ? "a finished course" : "the final test"}`,
+      );
+    }
+    if (params.add === undefined && params.remove === undefined) {
+      return refuse("updatePlan", "specify add or remove to edit the plan");
+    }
+    let next = [...plan];
+    if (params.remove !== undefined) {
+      if (!next.some((c) => c.id === params.remove)) {
+        return refuse("updatePlan", `concept "${params.remove}" is not in the plan`);
+      }
+      if (next.length <= 4 && params.add === undefined) {
+        return refuse("updatePlan", "a course plan must keep at least 4 concepts");
+      }
+      next = next.filter((c) => c.id !== params.remove);
+    }
+    if (params.add !== undefined) {
+      if (next.some((c) => c.id === params.add?.id)) {
+        return refuse("updatePlan", `concept "${params.add.id}" is already in the plan`);
+      }
+      if (next.length >= 10) {
+        return refuse("updatePlan", "a course plan can hold at most 10 concepts");
+      }
+      next.push(params.add);
+    }
+    this.db.transaction(() => {
+      if (params.add !== undefined) {
+        this.db
+          .query("INSERT OR IGNORE INTO concepts (id, track_id, label) VALUES (?, ?, ?)")
+          .run(`${track}/${params.add.id}`, track, params.add.label);
+      }
+      if (params.remove !== undefined && this.rawFocusConcept(track) === params.remove) {
+        this.db.query("DELETE FROM track_focus WHERE track_id = ?").run(track);
+      }
+      this.db
+        .query("UPDATE turns SET plan = ? WHERE track_id = ? AND plan IS NOT NULL")
+        .run(JSON.stringify(next), track);
+    })();
+    return ok({ plan: next });
+  }
+
+  // Record a `?` side clarification on the currently open lesson question so the daemon marks the
+  // learner's subsequent answer on this turn as prompted (preserving the unprompted mastery rule).
+  recordSideHelp(session: string): Result<{ turn: number }> {
+    const track = this.trackOfSession(session);
+    if (track === null) return refuse("sideQuestion", `session ${session} has no Track`);
+    if (this.posture(session) !== "teach") {
+      return refuse("sideQuestion", "side questions are only for lesson sittings");
+    }
+    const rows = this.turnRows(track);
+    const plan = this.turnPlan(track);
+    const target = this.targetLevel(track);
+    const phase = phaseOf(plan, rows, target);
+    if (phase !== "teach") {
+      return refuse(
+        "sideQuestion",
+        `side questions are disabled during ${phase} — answer the question or type "just tell me"`,
+      );
+    }
+    const open = lessonRows(rows).at(-1);
+    if (open === undefined || open.reply !== undefined) {
+      return refuse("sideQuestion", "wait for the next question before asking a side question");
+    }
+    this.db
+      .query(
+        `INSERT INTO turn_side_help (track_id, turn_n, count) VALUES (?, ?, 1)
+         ON CONFLICT(track_id, turn_n) DO UPDATE SET count = count + 1`,
+      )
+      .run(track, open.n);
+    return ok({ turn: open.n });
+  }
+
+  exportTrack(track: string, nowMs = this.clock()): Result<TrackExport> {
+    if (!this.trackExists(track)) return refuse("exportTrack", `track ${track} does not exist`);
+    const map = this.skillMap(track, nowMs);
+    const rows = this.turnRows(track);
+    const labelOf = new Map(map.concepts.map((c) => [c.id, c.label]));
+    const sources = this.trackSources(track).map(({ path, language }) => ({ path, language }));
+    const latestVerdict = (n: number): { verdict?: Verdict; misconception?: string } => {
+      const latest = rows.findLast(
+        (r) => (r.n === n || r.retestOf === n) && r.verdict !== undefined,
+      );
+      return { verdict: latest?.verdict, misconception: latest?.misconception };
+    };
+    const cards = lessonRows(rows)
+      .filter((r) => r.retestOf === undefined && r.verdict !== undefined)
+      .map((r) => {
+        const last = latestVerdict(r.n);
+        return {
+          turn: r.n,
+          concept: r.question.concept,
+          label: labelOf.get(r.question.concept) ?? r.question.concept,
+          targetLevel: r.question.targetLevel,
+          ...(last.verdict ? { verdict: last.verdict } : {}),
+          ...(last.misconception ? { misconception: last.misconception } : {}),
+          question: r.question,
+          ...(r.explain ? { explain: r.explain } : {}),
+        };
+      });
+    return ok({
+      track,
+      topic: map.topic,
+      targetLevel: map.targetLevel,
+      phase: map.phase,
+      ...(map.overall !== undefined ? { overall: map.overall } : {}),
+      exportedAtMs: nowMs,
+      sources,
+      concepts: map.concepts,
+      cards,
+    });
+  }
+
   // The question JSON keeps the short Concept key the model used; concept_id holds the full id.
   private turnRows(track: string): TurnRow[] {
     return this.db
@@ -239,6 +414,7 @@ export class Registrar {
           explain: string | null;
           draft: string | null;
           steps_seen: number;
+          side_help: number;
           reply: string | null;
           verdict: string | null;
           misconception: string | null;
@@ -247,9 +423,12 @@ export class Registrar {
         },
         [string]
       >(
-        `SELECT n, phase, question, explain, draft, steps_seen, reply, verdict, misconception,
-                retest_of, due_ms
-         FROM turns WHERE track_id = ? ORDER BY n`,
+        `SELECT t.n, t.phase, t.question, t.explain, t.draft, t.steps_seen,
+                COALESCE(h.count, 0) AS side_help,
+                t.reply, t.verdict, t.misconception, t.retest_of, t.due_ms
+         FROM turns t
+         LEFT JOIN turn_side_help h ON h.track_id = t.track_id AND h.turn_n = t.n
+         WHERE t.track_id = ? ORDER BY t.n`,
       )
       .all(track)
       .map((r): TurnRow => {
@@ -260,6 +439,7 @@ export class Registrar {
           ...(r.explain ? { explain: r.explain } : {}),
           ...(r.draft ? { draft: r.draft } : {}),
           ...(r.steps_seen > 0 ? { stepsSeen: r.steps_seen } : {}),
+          ...(r.side_help > 0 ? { sideHelp: r.side_help } : {}),
           ...(r.reply ? { reply: ReplySchema.parse(JSON.parse(r.reply)) } : {}),
           ...(r.verdict ? { verdict: VerdictSchema.parse(r.verdict) } : {}),
           ...(r.misconception ? { misconception: r.misconception } : {}),
@@ -307,6 +487,13 @@ export class Registrar {
     const target = this.targetLevel(track);
     const phase = phaseOf(plan, rows, target);
     const sources = this.trackSources(track);
+    const concepts = trackConceptsOf(plan, rows, target);
+    const rawFocus = this.rawFocusConcept(track);
+    const focused =
+      rawFocus !== undefined &&
+      concepts.some((c) => c.id === rawFocus && (c.level < target || c.provisional !== undefined))
+        ? rawFocus
+        : undefined;
     return ok({
       track,
       topic: topic ?? track,
@@ -318,12 +505,13 @@ export class Registrar {
         length: plan.length === 0 ? 0 : placementLength(plan.length),
       },
       final: finalOf(plan, rows, target),
-      concepts: trackConceptsOf(plan, rows, target),
+      concepts,
       explainAllowed: explainAllowed(plan, rows, target),
       turns: rows.length,
       owed: phase !== "done" && turnOwed(rows),
       endsIfCorrect: endsIfCorrect(plan, rows, target),
       ...(retestAfterGrade(plan, rows, target) ? { retestAfterGrade: true } : {}),
+      ...(focused ? { focusConcept: focused } : {}),
       weakest: weakestOf(plan, rows),
       ...(sources.length > 0 ? { sources } : {}),
       exchanges: lessonRows(rows)
@@ -346,12 +534,16 @@ export class Registrar {
     const topic = this.db
       .query<{ topic: string }, [string]>("SELECT topic FROM tracks WHERE id = ?")
       .get(track)?.topic;
+    const rawFocus = this.rawFocusConcept(track);
+    const focusConcept =
+      rawFocus !== undefined && plan.some((p) => p.id === rawFocus) ? rawFocus : undefined;
     return {
       track,
       topic: topic ?? track,
       targetLevel: target,
       phase: phaseOf(plan, rows, target),
       overall: overallOf(levels, target),
+      ...(focusConcept ? { focusConcept } : {}),
       concepts: levels.map((l) => {
         const on = rows.filter((r) => r.question.concept === l.id);
         return {

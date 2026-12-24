@@ -152,16 +152,83 @@ export class Lesson {
     this.shell.setThinking(false);
   }
 
-  // The composer's Enter. "show progress" prints the map; "just tell me" asks the tutor to explain.
+  // The composer's Enter. "show progress" prints the map; "/focus <concept>" or "/unfocus" steers
+  // concept order; "? <question>" asks a quick side clarification without closing an open question
+  // or code editor (counted as prompted on this turn); "just tell me" asks the tutor to explain.
   async submit(text: string): Promise<void> {
     if (/^show progress$/i.test(text)) {
       this.showProgress();
+      return;
+    }
+    if (this.teaching && /^\/unfocus$/i.test(text)) {
+      await this.setFocus(null);
+      return;
+    }
+    const focusMatch = this.teaching ? /^\/focus\s+(.+)$/i.exec(text) : null;
+    if (focusMatch) {
+      const arg = (focusMatch[1] ?? "").trim();
+      if (/^(all|none|clear)$/i.test(arg)) {
+        await this.setFocus(null);
+        return;
+      }
+      const concepts = this.state?.concepts ?? [];
+      const lower = arg.toLowerCase();
+      const hit =
+        concepts.find((c) => c.id.toLowerCase() === lower) ??
+        concepts.find(
+          (c) => c.label.toLowerCase().includes(lower) || c.id.toLowerCase().includes(lower),
+        );
+      if (!hit) {
+        this.shell.showNotice(
+          `No concept matches "${arg}". Concepts: ${concepts.map((c) => c.id).join(", ") || "none yet"}`,
+          "error",
+        );
+        return;
+      }
+      await this.setFocus(hit.id, hit.label);
+      return;
+    }
+    const sideMatch = this.teaching ? /^\?\s+(.+)$/.exec(text) : null;
+    if (sideMatch) {
+      await this.askSide((sideMatch[1] ?? "").trim());
       return;
     }
     const answer: AnswerParams = /^just tell me[.!]?$/i.test(text)
       ? { kind: "tellMe" }
       : { kind: "text", text };
     await this.send(answer, text);
+  }
+
+  private async setFocus(concept: string | null, label?: string): Promise<void> {
+    const res = (await this.client.call({ method: "setFocus", params: { concept } })).result;
+    if (res.outcome !== "ok") {
+      const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
+      this.shell.showNotice(`Focus not changed: ${why}`, "error");
+      return;
+    }
+    this.shell.showNotice(
+      concept === null
+        ? "Focus cleared — tutor will pick the lowest concept."
+        : `Focused on ${label ?? concept} (${concept}) until it reaches target level.`,
+      "info",
+    );
+  }
+
+  private async askSide(question: string): Promise<void> {
+    const draft = this.code?.draft;
+    const res = (
+      await this.client.call({
+        method: "sideQuestion",
+        params: { question, ...(draft !== undefined ? { draft } : {}) },
+      })
+    ).result;
+    if (res.outcome !== "ok") {
+      const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
+      this.shell.showNotice(`Not sent: ${why}`, "error");
+      return;
+    }
+    this.shell.echoLearnerMessage(`? ${question}`);
+    this.shell.setThinking(true);
   }
 
   // The composer's Enter with no text: open the next step of the solution, if the learner can.
@@ -426,7 +493,8 @@ function placeholderOf(state: TrackState): string {
   if (state.phase === "done") return "The course is complete. Press tab, then q to quit";
   const open = openOf(state);
   if (!open) return "Wait for the next question";
-  if (open.question.kind === "code") return 'Write your code above, or type "just tell me"';
+  if (open.question.kind === "code")
+    return 'Write your code above, or type "? question" / "just tell me"';
   if (open.question.kind === "mcq") {
     const last = OPTION_LETTERS[(open.question.options?.length ?? 1) - 1];
     const strict = open.phase !== "teach" || open.retestOf !== undefined;

@@ -300,6 +300,7 @@ export const SkillMap = z.object({
   targetLevel: z.number().int().min(1).max(5),
   phase: LoopPhase,
   overall: z.number().min(0).max(1).optional(),
+  focusConcept: ConceptKey.optional(),
   concepts: z.array(
     ConceptLevel.extend({
       due: z.number().int().min(0),
@@ -354,6 +355,7 @@ export const TrackState = z.object({
   owed: z.boolean(),
   endsIfCorrect: z.boolean(),
   retestAfterGrade: z.boolean().optional(),
+  focusConcept: ConceptKey.optional(),
   weakest: z.array(WeakArea),
   sources: z.array(TrackSource).optional(),
   exchanges: z.array(Exchange),
@@ -410,3 +412,51 @@ export type FsrsState = z.infer<typeof FsrsState>;
 // The FSRS grade a verdict maps to (ts-fsrs Rating).
 export const FsrsGrade = z.enum(["again", "hard", "good", "easy"]);
 export type FsrsGrade = z.infer<typeof FsrsGrade>;
+
+// Focus a Track on a specific Concept (by id or label; resolved to canonical ConceptKey in Registrar),
+// or clear focus with null.
+export const SetFocusParams = z.object({
+  track: z.string().optional(),
+  concept: z.string().min(1).nullable(),
+});
+export type SetFocusParams = z.infer<typeof SetFocusParams>;
+
+// Learner-driven curriculum edits: add or remove a Concept from the Track's plan (kept within 4..10).
+export const UpdatePlanParams = z.object({
+  track: z.string().optional(),
+  add: PlanEntry.optional(),
+  remove: ConceptKey.optional(),
+});
+export type UpdatePlanParams = z.infer<typeof UpdatePlanParams>;
+
+// A non-destructive side clarification (`? <question>`) asked while a question (e.g. a code editor) stays open.
+export const SideQuestionParams = z.object({
+  question: z.string().min(1).max(2000),
+  draft: Code.optional(),
+});
+export type SideQuestionParams = z.infer<typeof SideQuestionParams>;
+
+// Exported study notes for a Track (`tuitor export`): offline, zero tokens.
+export const TrackExport = z.object({
+  track: z.string(),
+  topic: z.string(),
+  targetLevel: z.number().int().min(1).max(5),
+  phase: LoopPhase,
+  overall: z.number().min(0).max(1).optional(),
+  exportedAtMs: z.number().int(),
+  sources: z.array(z.object({ path: z.string(), language: z.string() })),
+  concepts: SkillMap.shape.concepts,
+  cards: z.array(
+    z.object({
+      turn: z.number().int().min(1),
+      concept: ConceptKey,
+      label: z.string(),
+      targetLevel: z.number().int().min(1).max(5),
+      verdict: Verdict.optional(),
+      misconception: z.string().optional(),
+      question: Question,
+      explain: z.string().optional(),
+    }),
+  ),
+});
+export type TrackExport = z.infer<typeof TrackExport>;

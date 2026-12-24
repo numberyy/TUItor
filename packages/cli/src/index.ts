@@ -1,7 +1,15 @@
 #!/usr/bin/env bun
-import { type DispatchResponse, PROTOCOL_VERSION, SkillMap, TrackSummary } from "@tuitor/schemas";
+import { writeFileSync } from "node:fs";
+import {
+  type DispatchResponse,
+  PROTOCOL_VERSION,
+  SkillMap,
+  TrackExport,
+  TrackSummary,
+} from "@tuitor/schemas";
 import { runLogin, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
 import { type Conn, call, connectOrSpawn, disconnect, subscribeLive } from "./client";
+import { formatTrackMarkdown } from "./export";
 import {
   type Caller,
   type FlowDeps,
@@ -101,25 +109,29 @@ function agentOverrides(
 
 function parseSessionArgs(
   args: string[],
-  opts: { mastery?: boolean; sources?: boolean } = {},
+  opts: { mastery?: boolean; sources?: boolean; focus?: boolean; out?: boolean } = {},
 ): {
   words: string[];
   mastery: boolean;
+  focus?: string;
   model?: string;
   effort?: string;
   files: string[];
   dir?: string;
   diff?: string | true;
   maxKb?: number;
+  out?: string;
 } {
   const words: string[] = [];
   const files: string[] = [];
   let mastery = false;
+  let focus: string | undefined;
   let model: string | undefined;
   let effort: string | undefined;
   let dir: string | undefined;
   let diff: string | true | undefined;
   let maxKb: number | undefined;
+  let out: string | undefined;
   let literal = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
@@ -131,6 +143,12 @@ function parseSessionArgs(
       literal = true;
     } else if (opts.mastery && arg === "--mastery") {
       mastery = true;
+    } else if (opts.focus && (arg === "--focus" || arg.startsWith("--focus="))) {
+      focus = arg.includes("=") ? arg.slice("--focus=".length) : args[++i];
+      if (!focus) throw new Error("missing value for --focus");
+    } else if (opts.out && (arg === "--out" || arg.startsWith("--out="))) {
+      out = arg.includes("=") ? arg.slice("--out=".length) : args[++i];
+      if (!out) throw new Error("missing value for --out");
     } else if (arg === "--model" || arg.startsWith("--model=")) {
       model = arg.includes("=") ? arg.slice("--model=".length) : args[++i];
       if (!model) throw new Error("missing value for --model");
@@ -166,7 +184,7 @@ function parseSessionArgs(
       words.push(arg);
     }
   }
-  return { words, mastery, model, effort, files, dir, diff, maxKb };
+  return { words, mastery, focus, model, effort, files, dir, diff, maxKb, out };
 }
 
 async function runLiveSession(
@@ -215,7 +233,7 @@ async function runLiveSession(
 export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
-  opts: { mastery?: boolean; model?: string; effort?: string } & SourceOptions = {},
+  opts: { mastery?: boolean; focus?: string; model?: string; effort?: string } & SourceOptions = {},
 ): Promise<void> {
   // Pre-flight BEFORE opening the daemon or writing anything: with no terminal, or a learner with no
   // setup, or bad source paths, the command says why and ends here, leaving no empty Track behind.
@@ -247,6 +265,7 @@ export async function runLearn(
     { ...deps, sessionId: () => session },
     opts.mastery ? 5 : undefined,
     loaded?.sources,
+    { focusConcept: opts.focus },
   );
   const notices = [
     ...(loaded ? [loaded.notice] : []),
@@ -307,6 +326,7 @@ async function resumeTrackLive(
   conn: Conn,
   env: Record<string, string | undefined>,
   track: string,
+  opts: { model?: string; effort?: string } = {},
 ): Promise<void> {
   const session = liveDeps().sessionId();
   const res = await call(conn, {
@@ -318,7 +338,7 @@ async function resumeTrackLive(
     context: { nowMs: Date.now(), session },
   });
   if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
-  await runLiveSession(conn, session, undefined, env);
+  await runLiveSession(conn, session, undefined, env, [], opts);
 }
 
 // Bare `tuitor`: the home screen. Paint the learner's courses (overall level + due cards), let them
@@ -375,6 +395,7 @@ function trackNamed(arg: string, tracks: { id: string; topic: string }[]): strin
 async function runModel(
   arg: string | undefined,
   env: Record<string, string | undefined> = process.env,
+  opts: { model?: string; effort?: string } = {},
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
@@ -388,16 +409,19 @@ async function runModel(
       const known = tracks.map((t) => `  ${titleTrack(t.topic)}`).join("\n");
       throw new Error(`no course matches "${arg}". Your courses:\n${known}`);
     }
-    const res = await call(conn, {
-      protocolVersion: PROTOCOL_VERSION,
-      callId: "model",
-      caller: "renderer",
-      method: "skillMap",
-      params: { track },
-      context: { nowMs: Date.now() },
-    });
-    if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
-    const map = SkillMap.parse(res.result.value);
+    const fetchMap = async () => {
+      const res = await call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: `model-${Date.now()}`,
+        caller: "renderer",
+        method: "skillMap",
+        params: { track },
+        context: { nowMs: Date.now() },
+      });
+      if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
+      return SkillMap.parse(res.result.value);
+    };
+    let map = await fetchMap();
     if (map.overall === undefined) {
       // With no argument, name the courses that do have a map, so the next move is a copy-paste.
       const mapped = arg === undefined ? tracks.filter((t) => t.overall !== undefined) : [];
@@ -412,8 +436,77 @@ async function runModel(
     }
     const { runConceptMap } = await import("@tuitor/renderer");
     const { onScreen } = await import("./screen");
-    const resume = await onScreen((renderer) => runConceptMap(renderer, map));
-    if (resume) await resumeTrackLive(conn, env, track);
+    while (true) {
+      const act = await onScreen((renderer) => runConceptMap(renderer, map));
+      if (!act) return;
+      if (act.action === "remove") {
+        const edited = await call(conn, {
+          protocolVersion: PROTOCOL_VERSION,
+          callId: `plan-${Date.now()}`,
+          caller: "renderer",
+          method: "updatePlan",
+          params: { track, remove: act.concept },
+          context: { nowMs: Date.now() },
+        });
+        if (edited.result.outcome !== "ok") throw new Error(reasonOf(edited.result));
+        map = await fetchMap();
+        continue;
+      }
+      if ((act.focusConcept ?? undefined) !== map.focusConcept) {
+        const focused = await call(conn, {
+          protocolVersion: PROTOCOL_VERSION,
+          callId: `focus-${Date.now()}`,
+          caller: "renderer",
+          method: "setFocus",
+          params: { track, concept: act.focusConcept },
+          context: { nowMs: Date.now() },
+        });
+        if (focused.result.outcome !== "ok") throw new Error(reasonOf(focused.result));
+      }
+      await resumeTrackLive(conn, env, track, opts);
+      return;
+    }
+  } finally {
+    disconnect(conn);
+  }
+}
+
+export async function runExport(
+  arg: string | undefined,
+  outPath: string | undefined,
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  try {
+    const tracks = await fetchTracks(conn);
+    if (tracks.length === 0) {
+      process.stdout.write('Nothing to export yet — run  tuitor learn "<topic>"  to start.\n');
+      return;
+    }
+    const track = arg === undefined ? tracks[0]?.id : trackNamed(arg, tracks);
+    if (track === undefined) {
+      const known = tracks.map((t) => `  ${titleTrack(t.topic)}`).join("\n");
+      throw new Error(`no course matches "${arg}". Your courses:\n${known}`);
+    }
+    const res = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "export",
+      caller: "renderer",
+      method: "exportTrack",
+      params: { track },
+      context: { nowMs: Date.now() },
+    });
+    if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
+    const data = TrackExport.parse(res.result.value);
+    const md = formatTrackMarkdown(data);
+    if (outPath !== undefined) {
+      writeFileSync(outPath, md, "utf8");
+      process.stdout.write(
+        `exported "${titleTrack(data.topic)}" to ${outPath} (${data.cards.length} cards, zero tokens)\n`,
+      );
+    } else {
+      process.stdout.write(md);
+    }
   } finally {
     disconnect(conn);
   }
@@ -421,6 +514,7 @@ async function runModel(
 
 export async function runResume(
   env: Record<string, string | undefined> = process.env,
+  opts: { model?: string; effort?: string } = {},
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
@@ -429,7 +523,7 @@ export async function runResume(
       process.stdout.write('Nothing to resume yet — run  tuitor learn "<topic>"  to start.\n');
       return;
     }
-    await resumeTrackLive(conn, env, track);
+    await resumeTrackLive(conn, env, track, opts);
   } finally {
     disconnect(conn);
   }
@@ -520,11 +614,12 @@ const HELP = `tuitor — a Socratic tutor in your terminal (pre-release — \`tu
 
 usage:
   tuitor                   home: your courses (overall level + due cards); pick one to continue
-  tuitor learn [topic] [--file <path>] [--dir <path>] [--diff [rev]] [--max-kb <n>] [--mastery] [--model <id>] [--effort <level>]  start or continue a course
+  tuitor learn [topic] [--file <path>] [--dir <path>] [--diff [rev]] [--max-kb <n>] [--focus <concept>] [--mastery] [--model <id>] [--effort <level>]  start or continue a course
   tuitor ask "<question>" [--model <id>] [--effort <level>]             a quick answer in plain text; records nothing
-  tuitor resume            continue your most recent course
+  tuitor resume [--model <id>] [--effort <level>]                       continue your most recent course
   tuitor review            review your due cards offline, with zero tokens (no tutor needed)
-  tuitor model [topic]     a course's skill map: each concept's level 0–5, due cards, misconceptions
+  tuitor model [topic]     skill map: focus or drop concepts, view levels, due cards, misconceptions
+  tuitor export [topic] [--out <file>]                                  export a course's skill map and Q&A cards to Markdown (offline, zero tokens)
   tuitor forget "<topic>" [--yes]  delete a course and everything under it (dry run without --yes)
   tuitor login             sign in to Codex (ChatGPT) for the tutor (browser approval)
   tuitor logout            remove the stored Codex credential
@@ -577,7 +672,7 @@ if (import.meta.main) {
       const { runMcp } = await import("./mcp");
       await runMcp();
     } else if (cmd === "learn") {
-      const parsed = parseSessionArgs(rest, { mastery: true, sources: true });
+      const parsed = parseSessionArgs(rest, { mastery: true, sources: true, focus: true });
       const topic = parsed.words.join(" ").trim();
       const hasSources =
         parsed.files.length > 0 || parsed.dir !== undefined || parsed.diff !== undefined;
@@ -589,6 +684,7 @@ if (import.meta.main) {
       }
       await runLearn(topic, process.env, {
         mastery: parsed.mastery,
+        focus: parsed.focus,
         model: parsed.model,
         effort: parsed.effort,
         files: parsed.files,
@@ -607,11 +703,19 @@ if (import.meta.main) {
       }
       await runAsk(question, process.env, { model: parsed.model, effort: parsed.effort });
     } else if (cmd === "resume") {
-      await runResume();
+      const parsed = parseSessionArgs(rest);
+      await runResume(process.env, { model: parsed.model, effort: parsed.effort });
     } else if (cmd === "review") {
       await runReview();
     } else if (cmd === "model") {
-      await runModel(course || undefined);
+      const parsed = parseSessionArgs(rest);
+      await runModel(parsed.words.join(" ").trim() || undefined, process.env, {
+        model: parsed.model,
+        effort: parsed.effort,
+      });
+    } else if (cmd === "export") {
+      const parsed = parseSessionArgs(rest, { out: true });
+      await runExport(parsed.words.join(" ").trim() || undefined, parsed.out);
     } else if (cmd === "forget") {
       if (!course) {
         process.stderr.write('usage: tuitor forget "<topic>" [--yes]\n');
