@@ -38,6 +38,11 @@ export type AgentSpawnConfig = {
   cmd?: string[];
   // The scripted adapter's fixture path (zero-token). Unused by the model adapter.
   scriptPath?: string;
+  // Non-secret per-session overrides forwarded from the CLI so model/effort changes take effect
+  // without restarting tuitord.
+  provider?: string;
+  model?: string;
+  reasoningEffort?: string;
   backoff?: AgentBackoff;
   now?: () => number;
   delay?: (ms: number) => Promise<void>;
@@ -72,6 +77,9 @@ function envFor(config: AgentSpawnConfig): Record<string, string> {
     TUITOR_DATA_DIR: config.dataDir,
   };
   if (config.scriptPath) env.TUITOR_AGENT_SCRIPT = config.scriptPath;
+  if (config.provider) env.TUITOR_AGENT_PROVIDER = config.provider;
+  if (config.model) env.TUITOR_AGENT_MODEL = config.model;
+  if (config.reasoningEffort) env.TUITOR_AGENT_REASONING_EFFORT = config.reasoningEffort;
   return env;
 }
 

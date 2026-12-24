@@ -103,6 +103,9 @@ test("the last answer of the final test: a correct grade alone completes the cou
   expect(stateBlock({ ...FINAL, endsIfCorrect: true })).toContain(
     "If you grade it correct, the course is complete: send only the grade, with no question.",
   );
+  expect(stateBlock({ ...FINAL, phase: "teach", retestAfterGrade: true })).toContain(
+    "A re-test card is due after your grade.",
+  );
 });
 
 test("a code exchange shows the starter, the tests, and which tests the learner's code failed, and unfinished code", () => {
@@ -126,7 +129,7 @@ test("a code exchange shows the starter, the tests, and which tests the learner'
         reply: {
           kind: "code",
           code: "function sum(xs) { return xs.reduce((a, b) => a + b); }",
-          run: { passed: [true, false] },
+          run: { passed: [true, false], errors: [null, "TypeError: empty array"] },
         },
         verdict: "partial",
       },
@@ -163,7 +166,9 @@ test("a code exchange shows the starter, the tests, and which tests the learner'
   );
   expect(block).toContain('js starter: "function sum(xs) {}"');
   expect(block).toContain("tests: sum([1, 2]) === 3 | sum([]) === 0");
-  expect(block).toContain("(1 of 2 tests pass; fails: sum([]) === 0)  -> partial");
+  expect(block).toContain(
+    "(1 of 2 tests pass; fails: sum([]) === 0 (TypeError: empty array))  -> partial",
+  );
   expect(block).toContain('code "function sum(" (did not run: SyntaxError)  -> wrong');
 });
 

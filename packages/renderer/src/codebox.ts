@@ -32,7 +32,8 @@ const MAX_RESULT_ROWS = 5;
 export const CODE_KEYS: KeyHint[] = [
   ["ctrl-s", "submit"],
   ["ctrl-r", "run"],
-  ["tab", "leave"],
+  ["tab", "indent"],
+  ["esc", "leave"],
   ["pgup", "scroll"],
 ];
 
@@ -118,6 +119,11 @@ export class CodeBox extends BoxRenderable {
   }
 
   private key(k: KeyEvent): void {
+    if (k.name === "tab" && !k.ctrl && !k.shift && !k.meta) {
+      k.preventDefault();
+      this.editor.insertText("  ");
+      return;
+    }
     if (!k.ctrl || (k.name !== "s" && k.name !== "r")) return;
     k.preventDefault();
     void this.guarded(k.name === "s" ? () => this.submit(this.editor.plainText) : () => this.run());
@@ -186,7 +192,11 @@ function outputOf(result: RunResult): StyledText {
   else if (result.value !== undefined) {
     lines.push([fg(theme.accent)("=> "), fg(theme.text)(result.value)]);
   }
-  if (lines.length === 0) lines.push([fg(theme.muted)("(no output)")]);
+  if (lines.length === 0) {
+    lines.push([
+      fg(theme.muted)("(no output — add console.log(...) to inspect, or ctrl-s to submit)"),
+    ]);
+  }
   return new StyledText(
     lines.flatMap((line, i) => (i === 0 ? line : [fg(theme.text)("\n"), ...line])),
   );

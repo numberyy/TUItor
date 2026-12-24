@@ -15,6 +15,7 @@ const HOME = "\x1b[H";
 const END = "\x1b[F";
 const RUN = "\x12"; // ctrl-r
 const SUBMIT = "\x13"; // ctrl-s
+const ESC = "\x1b";
 const CTRL_C = "\x03";
 
 // What request `n` (from 1) told the tutor's model: the last user message.
@@ -59,8 +60,12 @@ test("a learner writes and runs code, finds it again after they leave, asks for 
     "─ JavaScript ─",
     "// your code",
     "Write your code above, or type",
-    "ctrl-s submit ctrl-r run tab leave",
+    "ctrl-s submit ctrl-r run tab indent esc leave",
   );
+  // Tab inside the code editor inserts two spaces instead of blurring the editor.
+  lesson.type("\t");
+  await lesson.shows("  // your code", "ctrl-s submit");
+  lesson.type(`${BACKSPACE}${BACKSPACE}`);
   lesson.type(`q = 1; while (true) {}${RUN}`);
   await lesson.shows(
     "error: the code ran too long and was stopped; look for a loop that does not end",
@@ -83,7 +88,9 @@ test("a learner writes and runs code, finds it again after they leave, asks for 
   const third = learner.run(["resume"], TALL);
   await third.shows(`${firstLine} // your code function twice(s) {`);
   expect(learner.requests).toHaveLength(1);
-  third.type("\t\t");
+  third.type(ESC);
+  await third.shows("q quit");
+  third.type("\t");
   await third.shows("enter send");
   third.say("help me");
   const helped = await third.shows(
@@ -104,6 +111,39 @@ test("a learner writes and runs code, finds it again after they leave, asks for 
   const passed = await third.shows("✓ Right 2 of 2 tests pass", "Which key goes first?");
   expect(passed).not.toContain("─ TypeScript ─");
   expect(learner.requests).toHaveLength(4);
+}, 60_000);
+
+test("a failing code test shows its thrown runtime error to both learner and tutor, and --effort overrides take effect without restarting tuitord", async () => {
+  learner.signIn();
+  learner.replies.push(
+    {
+      turn: {
+        plan: PLAN,
+        question: twice("Write twice(s).", "ts", "function twice(s: string) {\n  return s;\n}"),
+      },
+    },
+    { turn: { question: choice("remove", "Which key goes first?") } },
+  );
+  const lesson = learner.run(["learn", "Strings", "--effort", "medium"], TALL);
+  await lesson.shows("Write twice(s).", "ctrl-s submit");
+  lesson.type(`${DOWN}${HOME}throw new Error("boom"); ${SUBMIT}`);
+  await lesson.shows("0 of 2 tests pass", '✗ twice("") === "" — Error: boom');
+  expect(told(2)).toContain('fails: twice("") === "" (Error: boom)');
+  expect((learner.requests[0]?.body.reasoning as { effort?: string } | undefined)?.effort).toBe(
+    "medium",
+  );
+  await lesson.quit();
+
+  // A second session against the SAME live daemon picks up a new --effort and --model override.
+  learner.replies.push({
+    turn: { plan: PLAN, question: choice("shape", "Which key is at the root?") },
+  });
+  const second = learner.run(["learn", "Heaps", "--effort", "high"], TALL);
+  await second.shows("Which key is at the root?");
+  expect((learner.requests.at(-1)?.body.reasoning as { effort?: string } | undefined)?.effort).toBe(
+    "high",
+  );
+  await second.quit();
 }, 60_000);
 
 const SWAPPED = {

@@ -203,12 +203,12 @@ export function buildDoctorReport(
   const signInCheck = status.modelCheck?.fix ? status.modelCheck : status.liveCheck;
   if (status.provider !== undefined && signInCheck && !signInCheck.ok) {
     lines.push(
-      `Your ${status.provider} sign-in needs attention — ${signInCheck.detail}.`,
+      `Your ${status.provider} sign-in needs attention — ${signInCheck.detail.replace(/\.+$/, "")}.`,
       status.modelCheck?.fix ?? "Run `tuitor login` to sign in again.",
     );
   } else if (status.provider !== undefined && status.modelCheck && !status.modelCheck.ok) {
     lines.push(
-      `The tutor cannot use the model ${status.model?.id ?? ""} on ${status.provider} — ${status.modelCheck.detail}.`,
+      `The tutor cannot use the model ${status.model?.id ?? ""} on ${status.provider} — ${status.modelCheck.detail.replace(/\.+$/, "")}.`,
       (env.TUITOR_AGENT_MODEL?.length ?? 0) > 0
         ? "Unset TUITOR_AGENT_MODEL to use the default, or set it to a model your account can use."
         : "Set TUITOR_AGENT_MODEL to a model your account can use.",

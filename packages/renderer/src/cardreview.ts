@@ -63,7 +63,7 @@ export class CardReview {
     if (card === undefined) return;
     if (card.question.kind === "code") {
       this.shell.showNotice(
-        "Write your code in the editor above, then press ctrl-s. Tab moves between the two.",
+        "Write your code in the editor above, then press ctrl-s. Esc leaves the editor; Tab enters it.",
         "info",
       );
       return;

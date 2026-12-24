@@ -28,7 +28,7 @@ exports[`an attach paints the map, the history and the open question, and ends t
  ┃ B  anywhere                                                                  
                                                                                 
  ╭────────────────────────────────────────────────────────────────────────────╮ 
- │ ❯ Type A–B, or say what you think, or "just tell me"                       │ 
+ │ ❯ Type A–B, or "just tell me"                                              │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
   enter send   tab shortcuts   ctrl-c quit   pgup scroll                        
 "

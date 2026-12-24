@@ -117,9 +117,9 @@ export type Plan = z.infer<typeof Plan>;
 // turn of a Track only.
 export const TutorTurn = z.object({
   grade: TurnGrade.optional(),
-  explain: z.string().max(600).optional(),
+  explain: z.string().max(1200).optional(),
   question: Question.optional().describe(
-    "the next question; leave it out only when your grade completes the course",
+    "the next question; leave it out only when your grade completes the course or a re-test is due",
   ),
   plan: Plan.optional(),
 });
@@ -129,10 +129,11 @@ export type TutorTurn = z.infer<typeof TutorTurn>;
 export const TutorTurnParams = TutorTurn.extend({ turn: z.number().int().min(1) });
 export type TutorTurnParams = z.infer<typeof TutorTurnParams>;
 
-// The app's run of code against a code question's tests: whether each test passed, in order, and the
-// error when the code itself did not run.
+// The app's run of code against a code question's tests: whether each test passed, in order, any
+// exception thrown by each test, and the error when the code itself did not run.
 export const TestRun = z.object({
   passed: z.array(z.boolean()),
+  errors: z.array(z.string().nullable()).optional(),
   error: z.string().optional(),
 });
 export type TestRun = z.infer<typeof TestRun>;
@@ -299,6 +300,7 @@ export const TrackState = z.object({
   turns: z.number().int().min(0),
   owed: z.boolean(),
   endsIfCorrect: z.boolean(),
+  retestAfterGrade: z.boolean().optional(),
   weakest: z.array(WeakArea),
   exchanges: z.array(Exchange),
 });

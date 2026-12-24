@@ -104,24 +104,28 @@ export async function startLiveSession(conn: Conn, session: string): Promise<Liv
   // renderer is configured not to exit on Ctrl-C itself (exitOnCtrlC:false) so teardown runs here: stop
   // the driver and destroy the renderer, then `done` resolves and the CLI command returns (the daemon
   // keeps running).
-  renderer.keyInput.on("keypress", (key: { name: string; ctrl: boolean }) => {
+  renderer.keyInput.on("keypress", (key: { name: string; ctrl: boolean; shift?: boolean }) => {
     if (key.ctrl && key.name === "c") {
       stop();
       return;
     }
+    const widget = driver.active();
+    if (widget?.focused === true) {
+      if (key.name === "escape" || (key.name === "tab" && key.shift === true)) {
+        widget.blur();
+      }
+      return;
+    }
     if (key.name === "tab") {
-      const widget = driver.active();
       if (shell.input?.focused === true) {
         if (widget) widget.focus();
         else shell.input.blur();
-      } else if (widget?.focused === true) {
-        widget.blur();
       } else {
         shell.focusInput();
       }
       return;
     }
-    const neutral = shell.input?.focused !== true && driver.active()?.focused !== true;
+    const neutral = shell.input?.focused !== true;
     if (!neutral || key.ctrl) return;
     if (key.name === "q") stop();
     else if (key.name === "p" && driver.lesson.teaching) driver.lesson.showProgress();

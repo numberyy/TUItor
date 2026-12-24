@@ -376,7 +376,10 @@ export function printTestRun(shell: Shell, q: Question, run: TestRun): void {
   const passed = run.passed.filter(Boolean).length;
   shell.printLine(muted(`${passed} of ${run.passed.length} tests pass`));
   (q.code?.tests ?? []).forEach((test, i) => {
-    if (run.passed[i] !== true) shell.printLine(muted(`✗ ${test}`));
+    if (run.passed[i] !== true) {
+      const err = run.errors?.[i];
+      shell.printLine(muted(err ? `✗ ${test}  — ${err}` : `✗ ${test}`));
+    }
   });
 }
 
@@ -410,7 +413,10 @@ function placeholderOf(state: TrackState): string {
   if (open.question.kind === "code") return 'Write your code above, or type "just tell me"';
   if (open.question.kind === "mcq") {
     const last = OPTION_LETTERS[(open.question.options?.length ?? 1) - 1];
-    return `Type A–${last}, or say what you think, or "just tell me"`;
+    const strict = open.phase !== "teach" || open.retestOf !== undefined;
+    return strict
+      ? `Type A–${last}, or "just tell me"`
+      : `Type A–${last}, or say what you think, or "just tell me"`;
   }
   const step = stepToOpen(open);
   if (step !== undefined)

@@ -261,6 +261,29 @@ describe("memory: cards, review and the final test (spec 12 §6.5)", () => {
     expect(map.concepts.map((c) => c.due)).toEqual([2, 1, 1, 1]);
   });
 
+  test("a free-question course triggers an in-lesson re-test card right after grading the 5th teach turn", () => {
+    const { call, answer, state } = placed();
+    // 5 free teach turns (first on bounds so bounds is taught, rest on halving).
+    for (let i = 0; i < 5; i++) {
+      const concept = i === 0 ? "bounds" : "halving";
+      okValue(
+        call("tutorTurn", {
+          turn: 5 + i,
+          ...(i > 0 ? { grade: { verdict: "correct" } } : {}),
+          question: free(concept, i === 0 ? 3 : 2, `teach ${i + 1}`),
+        }),
+      );
+      okValue(answer({ kind: "text", text: "answer" }));
+    }
+    expect(state().retestAfterGrade).toBe(true);
+    // Grade-only turn triggers the daemon re-test card automatically at turn 10.
+    okValue(call("tutorTurn", { turn: 10, grade: { verdict: "correct" } }));
+    const open = state().exchanges.at(-1);
+    expect(open?.retestOf).toBe(5);
+    expect(open?.question.concept).toBe("bounds");
+    expect(state().owed).toBe(false);
+  });
+
   test("an app-graded last question of the final test ends the course in the answer, with no tutor turn", () => {
     const { call, answer, state } = placed(2);
     let n = 5;
