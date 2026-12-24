@@ -30,6 +30,7 @@ import {
 import { schedule } from "./fsrs";
 import {
   CARD_GRADE,
+  cardsOf,
   endsIfCorrect,
   explainAllowed,
   finalOf,
@@ -318,6 +319,7 @@ export class Registrar {
     const plan = this.turnPlan(track);
     const target = this.targetLevel(track);
     const levels = levelsOf(plan, rows, target);
+    const due = cardsOf(rows).filter((c) => c.dueMs <= nowMs);
     const topic = this.db
       .query<{ topic: string }, [string]>("SELECT topic FROM tracks WHERE id = ?")
       .get(track)?.topic;
@@ -331,7 +333,7 @@ export class Registrar {
         const on = rows.filter((r) => r.question.concept === l.id);
         return {
           ...l,
-          due: on.filter((r) => r.dueMs !== undefined && r.dueMs <= nowMs).length,
+          due: due.filter((c) => c.question.concept === l.id).length,
           misconceptions: [...new Set(on.flatMap((r) => r.misconception ?? []))],
         };
       }),
@@ -544,10 +546,10 @@ export class Registrar {
     return row ? QuestionSchema.parse(JSON.parse(row.question)) : undefined;
   }
 
-  // The cards due now across every Track, for `tuitor review`: oldest due first, no two in a row on
-  // the same Concept when another is due, at most `max`.
+  // The cards due now across every Track that still come back (`cardsOf`), for `tuitor review`: oldest
+  // due first, no two in a row on the same Concept when another is due, at most `max`.
   dueCards(max: number, nowMs = this.clock()): DueCard[] {
-    const due = this.db
+    const scheduled = this.db
       .query<
         {
           track_id: string;
@@ -564,6 +566,13 @@ export class Registrar {
          WHERE t.due_ms IS NOT NULL AND t.due_ms <= ? ORDER BY t.due_ms, t.track_id, t.n`,
       )
       .all(nowMs);
+    const kept = new Map(
+      [...new Set(scheduled.map((r) => r.track_id))].map((track) => [
+        track,
+        new Set(cardsOf(this.turnRows(track)).map((c) => c.n)),
+      ]),
+    );
+    const due = scheduled.filter((r) => kept.get(r.track_id)?.has(r.n));
     const picked: typeof due = [];
     while (due.length > 0 && picked.length < max) {
       const prev = picked.at(-1)?.concept_id;

@@ -19,8 +19,12 @@ first version to expose a public protocol surface worth tracking.
 - **Graphs, trees and curves come as a picture,** not as a list in the text of the question.
 - **The tutor sees your earlier questions** (up to 40) with their results, so it does not ask the same
   one again.
+- **Fewer review cards.** A concept keeps its two hardest questions, and each one you missed. Before,
+  every question you answered on your own came back: one recorded course made 47 cards, now 14. This
+  also shortens the review of the courses you already have.
 - **A re-test asks the hardest question that did not come back yet.** Before, it mostly asked the
-  first, easy questions of the placement test again.
+  first, easy questions of the placement test again, also on concepts that the lesson had not taught
+  yet.
 
 ### Fixed
 

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { type DispatchResponse, type DueCard, type LiveOp, TrackState } from "@tuitor/schemas";
+import {
+  type DispatchResponse,
+  type DueCard,
+  type LiveOp,
+  type SkillMap,
+  TrackState,
+} from "@tuitor/schemas";
 import { Dispatch, openDb } from "../src/index";
 import { req } from "./helpers";
 
@@ -241,6 +247,18 @@ describe("memory: cards, review and the final test (spec 12 §6.5)", () => {
     expect(review("partial", now)).toMatchObject({ verdict: "partial" });
     expect(cardsDue(call, now)).not.toContain(5);
     expect(cardsDue(call, now + DAY / 24)).toContain(5);
+  });
+
+  test("the review, the due count and the AI program's list leave out the easy cards of a concept", () => {
+    const { call, answer } = placed();
+    [3, 3, 4].forEach((level, i) => {
+      okValue(call("tutorTurn", { turn: 5 + i, question: mcq("halving", level) }));
+      okValue(answer({ kind: "text", text: "A" }));
+    });
+    const at = 60 * DAY;
+    expect(cardsDue(call, at).sort()).toEqual([2, 3, 4, 6, 7]);
+    const map = okValue(call("skillMap", { track: "track:bs" }, "renderer", at)) as SkillMap;
+    expect(map.concepts.map((c) => c.due)).toEqual([2, 1, 1, 1]);
   });
 
   test("an app-graded last question of the final test ends the course in the answer, with no tutor turn", () => {
