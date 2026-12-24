@@ -520,7 +520,7 @@ const HELP = `tuitor — a Socratic tutor in your terminal (pre-release — \`tu
 
 usage:
   tuitor                   home: your courses (overall level + due cards); pick one to continue
-  tuitor learn [topic] [--file <path>] [--dir <path>] [--diff [rev]] [--mastery] [--model <id>] [--effort <level>]  start or continue a course
+  tuitor learn [topic] [--file <path>] [--dir <path>] [--diff [rev]] [--max-kb <n>] [--mastery] [--model <id>] [--effort <level>]  start or continue a course
   tuitor ask "<question>" [--model <id>] [--effort <level>]             a quick answer in plain text; records nothing
   tuitor resume            continue your most recent course
   tuitor review            review your due cards offline, with zero tokens (no tutor needed)

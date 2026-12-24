@@ -13,6 +13,11 @@ first version to expose a public protocol surface worth tracking.
   with aligned line numbers, `▸` highlight markers, and zero network fetches, preserved verbatim on
   re-tests and offline `tuitor review` cards. Fenced Markdown code blocks in explanations, `tuitor
   ask`, and review model answers render highlighted too.
+- **Courses grounded in your own files, repos, and git diffs.** `tuitor learn` accepts `--file`
+  (repeatable), `--dir` (respects `.gitignore`, skips dotfiles/secrets, prioritizes source code
+  within a 24 KB default budget overridable via `--max-kb`), and `--diff [rev]` (any branch, tag,
+  commit, or range). The tutor cites code via `question.sourceRef`, and the daemon validates line
+  bounds and auto-slices exact ground-truth lines into reviewable snippets.
 
 ### Changed
 
