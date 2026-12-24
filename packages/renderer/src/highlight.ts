@@ -394,6 +394,7 @@ export function snippetView(ctx: RenderContext, snippet: CodeSnippet): BoxRender
   const ranges = highlightRanges(normalizedCode, lang);
   const numWidth = String(endLine).length;
   const hasMarks = highlighted.size > 0;
+  const gutterWidth = (hasMarks ? 2 : 0) + numWidth + 3;
   let offset = 0;
   let rangeIdx = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -416,14 +417,28 @@ export function snippetView(ctx: RenderContext, snippet: CodeSnippet): BoxRender
     gutter.push(marked ? bold(fg(theme.warn)(numStr)) : fg(theme.muted)(numStr));
     gutter.push(fg(theme.border)(" │ "));
 
-    box.add(
+    const row = new BoxRenderable(ctx, {
+      flexDirection: "row",
+      width: "100%",
+      flexShrink: 0,
+    });
+    row.add(
       new TextRenderable(ctx, {
-        width: "100%",
+        width: gutterWidth,
         flexShrink: 0,
-        wrapMode: "word",
-        content: new StyledText([...gutter, ...chunks]),
+        wrapMode: "none",
+        content: new StyledText(gutter),
       }),
     );
+    row.add(
+      new TextRenderable(ctx, {
+        flexGrow: 1,
+        flexShrink: 1,
+        wrapMode: "word",
+        content: new StyledText(chunks.length > 0 ? chunks : [fg(theme.text)("")]),
+      }),
+    );
+    box.add(row);
   }
   return box;
 }

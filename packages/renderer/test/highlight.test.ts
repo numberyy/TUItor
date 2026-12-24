@@ -148,6 +148,28 @@ describe("snippetView and synchronous non-JS editor/view highlighting", () => {
     expect(inColor(codeColors.number?.fg)).toEqual(["0.5"]);
   });
 
+  test("snippetView aligns wrapped continuation lines past the line-number gutter", async () => {
+    setup = await setupRenderer(38, 8);
+    setup.renderer.root.add(
+      snippetView(setup.renderer, {
+        language: "python",
+        filename: "sdpa.py",
+        startLine: 18,
+        highlightLines: [18],
+        code: "def decode_attention(q, k_new, v_new, cache):",
+      }),
+    );
+    await setup.renderOnce();
+    const rows = setup.captureCharFrame().split("\n");
+    const first = rows.find((r) => r.includes("▸ 18 │ ")) ?? "";
+    const cont = rows[rows.indexOf(first) + 1] ?? "";
+    // The continuation starts aligned with the code column, after the gutter width.
+    const codeCol = first.indexOf("def ");
+    expect(codeCol).toBeGreaterThan(5);
+    expect(cont.slice(0, codeCol).trim()).toBe("");
+    expect(cont.trim()).toContain("cache):");
+  });
+
   test("codeView and colorEditor highlight Python synchronously without tree-sitter", async () => {
     setup = await setupRenderer(60, 8);
     setup.renderer.root.add(codeView(setup.renderer, "def f(x): return 42", "python"));
