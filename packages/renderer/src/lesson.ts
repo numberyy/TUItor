@@ -164,34 +164,38 @@ export class Lesson {
       await this.setFocus(null);
       return;
     }
-    const focusMatch = this.teaching ? /^\/focus\s+(.+)$/i.exec(text) : null;
-    if (focusMatch) {
-      const arg = (focusMatch[1] ?? "").trim();
-      if (/^(all|none|clear)$/i.test(arg)) {
-        await this.setFocus(null);
+    const lowerText = text.toLowerCase();
+    if (this.teaching && (lowerText.startsWith("/focus ") || lowerText.startsWith("/focus\t"))) {
+      const arg = text.slice("/focus".length).trim();
+      if (arg.length > 0) {
+        if (/^(all|none|clear)$/i.test(arg)) {
+          await this.setFocus(null);
+          return;
+        }
+        const concepts = this.state?.concepts ?? [];
+        const lower = arg.toLowerCase();
+        const hit =
+          concepts.find((c) => c.id.toLowerCase() === lower) ??
+          concepts.find(
+            (c) => c.label.toLowerCase().includes(lower) || c.id.toLowerCase().includes(lower),
+          );
+        if (!hit) {
+          this.shell.showNotice(
+            `No concept matches "${arg}". Concepts: ${concepts.map((c) => c.id).join(", ") || "none yet"}`,
+            "error",
+          );
+          return;
+        }
+        await this.setFocus(hit.id, hit.label);
         return;
       }
-      const concepts = this.state?.concepts ?? [];
-      const lower = arg.toLowerCase();
-      const hit =
-        concepts.find((c) => c.id.toLowerCase() === lower) ??
-        concepts.find(
-          (c) => c.label.toLowerCase().includes(lower) || c.id.toLowerCase().includes(lower),
-        );
-      if (!hit) {
-        this.shell.showNotice(
-          `No concept matches "${arg}". Concepts: ${concepts.map((c) => c.id).join(", ") || "none yet"}`,
-          "error",
-        );
-        return;
-      }
-      await this.setFocus(hit.id, hit.label);
-      return;
     }
-    const sideMatch = this.teaching ? /^\?\s+(.+)$/.exec(text) : null;
-    if (sideMatch) {
-      await this.askSide((sideMatch[1] ?? "").trim());
-      return;
+    if (this.teaching && (text.startsWith("? ") || text.startsWith("?\t"))) {
+      const sideQ = text.slice(1).trim();
+      if (sideQ.length > 0) {
+        await this.askSide(sideQ);
+        return;
+      }
     }
     const answer: AnswerParams = /^just tell me[.!]?$/i.test(text)
       ? { kind: "tellMe" }
