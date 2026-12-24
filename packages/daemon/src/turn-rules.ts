@@ -523,11 +523,15 @@ export function testSource(code: string, tests: string[]): string {
 // The test run read off the sandbox's result: one pass/fail per test (and any per-test thrown errors),
 // or the error when the code itself did not run (then every test fails).
 export function testRunOf(
-  run: { ok: boolean; value?: string; error?: string },
+  run: { ok: boolean; value?: string; error?: string; infraError?: boolean },
   count: number,
 ): TestRun {
-  const failed = (error: string): TestRun => ({ passed: Array(count).fill(false), error });
-  if (!run.ok) return failed(run.error ?? "the code did not run");
+  const failed = (error: string, infraError?: boolean): TestRun => ({
+    passed: Array(count).fill(false),
+    error,
+    ...(infraError ? { infraError: true } : {}),
+  });
+  if (!run.ok) return failed(run.error ?? "the code did not run", run.infraError);
   let parsed: unknown;
   try {
     parsed = JSON.parse(run.value ?? "");
@@ -726,6 +730,8 @@ export function refuseTurn(
     if (runTests === undefined) throw new Error("refuseTurn: a code question needs runTests");
     const task = q.code;
     const answer = runTests(q.modelAnswer, task);
+    if (answer.infraError)
+      return `cannot create a ${task.language} code question because its runner is unavailable: ${answer.error ?? "runner unavailable"} (use js/ts or a free/mcq question with snippet instead)`;
     if (answer.error !== undefined)
       return `your modelAnswer must pass every test, but it did not run: ${answer.error}`;
     const failing = task.tests

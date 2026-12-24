@@ -63,6 +63,9 @@ type ConnState = {
   // agent child (F-AGENTLEAK) so a live quit never leaks an orphan pi-agent on the long-lived daemon.
   // The next `tuitor resume` opens a new Session and starts a new agent.
   liveSession?: string;
+  // Per-connection tail promise while an async container run is in flight so frames on the SAME
+  // connection stay strictly ordered while OTHER connections execute concurrently without blocking.
+  inFlight?: Promise<void>;
 };
 
 export type ServerHandle = {
@@ -218,10 +221,24 @@ function handleFrame(dispatch: Dispatch, socket: Socket<ConnState>, line: string
     return;
   }
 
-  // Hand the raw value to Dispatch. Dispatch validates the envelope itself and returns a
-  // structured Refusal for anything malformed — it never throws — so the server stays a dumb
-  // pipe and the pedagogy rules stay in one place.
-  writeFrame(socket, dispatch.handle(parsed));
+  // Hand the raw value to Dispatch. Fast-path synchronous execution when this connection has no
+  // in-flight async work and the request needs no container run; otherwise run asynchronously off
+  // the event loop so a slow/infinite container run on one session never blocks other sessions.
+  if (st.inFlight === undefined && !dispatch.needsAsyncRun(parsed)) {
+    writeFrame(socket, dispatch.handle(parsed));
+    return;
+  }
+  const prev = st.inFlight ?? Promise.resolve();
+  const next = prev
+    .then(async () => {
+      if (socket.data.phase !== "ready") return;
+      const response = await dispatch.handleAsync(parsed);
+      if (socket.data.phase === "ready") writeFrame(socket, response);
+    })
+    .finally(() => {
+      if (st.inFlight === next) st.inFlight = undefined;
+    });
+  st.inFlight = next;
 }
 
 // A connection dropping: clear both push-sink registrations, and close the screen of any session whose

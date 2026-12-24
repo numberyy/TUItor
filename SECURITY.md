@@ -27,10 +27,19 @@ model — so it runs **only inside the sandbox** below, never as part of TUItor 
   per-connection peer-credential check. The boundary is the filesystem permissions
   alone — which is a real, kernel-enforced boundary, just not the one you might
   assume from the phrase "peer check."
-- **Code runs in a QuickJS WASM sandbox.** Tests, model answers and your code run in
-  QuickJS compiled to WASM, on a Worker thread. The guest has no ambient host access
-  — no `require`, `process`, `fetch` or file system — and the daemon never hands it
-  a host object. The escape-attempt tests check this.
+- **Code runs in a QuickJS WASM sandbox by default.** Tests, model answers and your code
+  for JavaScript and TypeScript run in QuickJS compiled to WASM, on a Worker thread. The
+  guest has no ambient host access — no `require`, `process`, `fetch` or file system — and
+  the daemon never hands it a host object. The escape-attempt tests check this.
+- **Opt-in multi-language execution runs in a rootless Podman container.** When you
+  explicitly opt in with `--allow-exec` or `TUITOR_CODE_RUNNER=podman`, Python, C and Rust
+  code questions run asynchronously off the daemon event loop inside an ephemeral rootless
+  container with `--pull=never` (no network image pulls), `--network=none`, `--read-only`,
+  a `64m` `nosuid` `/tmp`, `--memory=256m`, `--cpus=1`, `--pids-limit=64`, `--cap-drop=ALL`,
+  `--security-opt=no-new-privileges`, `--timeout=10`, `--stop-timeout=1`, and forced container
+  cleanup on timeout. Being honest about this boundary: unlike QuickJS WASM, container
+  isolation depends on your host kernel and rootless Podman setup — which is why it is
+  strictly opt-in and disabled by default.
 - **A picture is drawn in WASM too.** The tutor can send its own SVG for a question. The library that
   draws it (resvg) is compiled to WASM with no file or network access, and the app takes only plain
   shapes and text: no images, links, styles or scripts.

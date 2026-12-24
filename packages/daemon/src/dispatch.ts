@@ -13,6 +13,7 @@ import {
   PROTOCOL_VERSION,
   type Refusal,
   ReviewCardParams,
+  type RunLanguage,
   RunRequest,
   type RunResult,
   SaveDraftParams,
@@ -28,10 +29,20 @@ import {
 } from "@tuitor/schemas";
 import { z } from "zod";
 import { type AgentHandle, type AgentSpawnConfig, spawnAgent } from "./agent-supervisor";
+import {
+  type ContainerSpawn,
+  type ContainerSpawnAsync,
+  isContainerLanguage,
+  runContainer,
+  runContainerAsync,
+  runnableLanguagesFor,
+  sentinelFor,
+  testSourceFor,
+} from "./container-runner";
 import { Journal } from "./journal";
 import { Registrar, type Result } from "./registrar";
 import { Sandbox } from "./sandbox";
-import { type RunTests, testRunOf, testSource } from "./turn-rules";
+import { type RunTests, testRunOf } from "./turn-rules";
 
 // A Digest sink: where a session's Digests go. The server registers one per subscribed session (the
 // agent's socket, which sent a Subscribe frame). The sink is push-only; the daemon never blocks on it.
@@ -50,6 +61,11 @@ export type DispatchOptions = {
   socketPath?: string;
   dataDir?: string;
   spawn?: (config: AgentSpawnConfig) => AgentHandle;
+  // Injectable environment, container spawners, and timeout for testing the opt-in Podman runner.
+  env?: Record<string, string | undefined>;
+  containerSpawn?: ContainerSpawn;
+  containerSpawnAsync?: ContainerSpawnAsync;
+  containerTimeoutMs?: number;
 };
 
 // Dispatch (CONTEXT; doc 6 §3, §7): the single typed front door. Every client call rides a
@@ -71,11 +87,15 @@ const REVIEW_SIZE = 20;
 // and the cost meter. Every closure binds the live Dispatch, so a route acts on the one authoritative
 // copy.
 type DaemonCtx = {
-  // The sandbox run of `source` precomputed BEFORE the transaction (sandbox runs are not
-  // transactional). A source that was not precomputed is a programming error: it throws.
-  ran: (source: string) => RunResult;
+  // The sandbox or container run precomputed BEFORE the transaction (runs are not transactional).
+  // A key that was not precomputed is a programming error: it throws.
+  ran: (key: string) => RunResult;
   // Run code against a code question's tests, on the precomputed runs.
   runTests: RunTests;
+  // Mark a session as opted into rootless Podman execution (`--allow-exec`).
+  enableExec: (session: string) => void;
+  // Which code languages this session can execute (JS/TS by default, plus Python/C/Rust with Podman).
+  runnableLanguages: (session: string) => RunLanguage[];
   // Wake the session's agent with the learner's words (staged; flushed after commit).
   wake: (session: string, text: string) => void;
   // Wake the session's agent for a non-destructive side clarification without closing the open question.
@@ -156,8 +176,10 @@ const ROUTES = {
       sources: z.array(TrackSource).max(20).optional(),
       // Optional concept id or label to focus on an existing course with a plan.
       focusConcept: z.string().min(1).optional(),
+      // Opt in to rootless Podman container execution (Python, C, Rust) for this session.
+      allowExec: z.boolean().optional(),
     }),
-    handle: ({ reg }, p) => {
+    handle: ({ reg, daemon }, p) => {
       if (p.sources && p.sources.length > 0) {
         const total = p.sources.reduce((sum, s) => sum + s.content.length, 0);
         if (total > 64_000) {
@@ -190,16 +212,18 @@ const ROUTES = {
       if (p.targetLevel !== undefined) reg.setTargetLevel(p.track, p.targetLevel);
       if (p.sources && p.sources.length > 0) reg.setTrackSources(p.track, p.sources);
       if (resolvedFocus !== undefined) reg.setFocus(p.track, resolvedFocus);
+      if (p.allowExec) daemon.enableExec(p.session);
       return ok({ track: p.track, session: p.session, reopened: existed });
     },
   }),
   // A new Session on an existing Track: `tuitor resume`, home, `tuitor model` and `tuitor review`.
   openSession: route({
-    params: z.object({ id: z.string(), track: z.string() }),
-    handle: ({ reg }, p) => {
+    params: z.object({ id: z.string(), track: z.string(), allowExec: z.boolean().optional() }),
+    handle: ({ reg, daemon }, p) => {
       if (!reg.trackExists(p.track))
         return refuseResult("openSession", `track ${p.track} does not exist`);
       reg.openSession(p.id, p.track);
+      if (p.allowExec) daemon.enableExec(p.id);
       return ok(undefined);
     },
   }),
@@ -212,9 +236,9 @@ const ROUTES = {
   trackState: route({
     read: true,
     params: z.object({}),
-    handle: ({ reg }, _p, session) => {
+    handle: ({ reg, daemon }, _p, session) => {
       if (!session) return refuseResult("trackState", "trackState must name its session");
-      return reg.trackState(session);
+      return reg.trackState(session, daemon.runnableLanguages(session));
     },
   }),
   // tutorTurn: the model's whole turn. The Registrar checks it against the teaching rules (a Refusal
@@ -360,12 +384,12 @@ const ROUTES = {
       return ok(daemon.reportUsage(session, p));
     },
   }),
-  // runCode brokers the QuickJS sandbox for the code editor's ctrl-r. The run was precomputed BEFORE
-  // the transaction (sandbox runs are not transactional).
+  // runCode brokers QuickJS (JS/TS) or the opt-in Podman runner (Python/C/Rust) for ctrl-r.
+  // The run was precomputed BEFORE the transaction (runs are not transactional).
   runCode: route({
     read: true,
     params: RunRequest,
-    handle: ({ daemon }, p) => ok(daemon.ran(p.source)),
+    handle: ({ daemon }, p) => ok(daemon.ran(runKey(p.language, p.source))),
   }),
   // Every Track, newest first, with its overall level, completeness and due cards: the home screen,
   // and the first is what `tuitor model`, `resume` and `review` re-enter with no argument.
@@ -434,6 +458,8 @@ export class Dispatch {
   private readonly liveSinks = new Map<string, LiveSink>();
   // One agent child per live session (ADR-0017, design §2). closeSession and shutdown KILL it.
   private readonly agents = new Map<string, AgentHandle>();
+  // Sessions that explicitly opted in via `--allow-exec`. Dropped on closeSession / closeScreen.
+  private readonly allowExecSessions = new Set<string>();
   private readonly opts: DispatchOptions;
   // What a call STAGED to run only AFTER its transaction commits (F-COMMIT): the pushes, so a
   // rolled-back call pushes nothing, and the emptying of the write-ahead log, which no transaction allows.
@@ -485,7 +511,64 @@ export class Dispatch {
   // (one SQLite transaction), so a journal append failure rolls the state change back rather than
   // leaving it durable but unjournaled. A failure never throws out of `handle` into the socket
   // callback: it is surfaced as a loud internal-error response, never a Refusal.
-  handle(raw: unknown): DispatchResponse {
+  // Quick check used by the Unix socket server to decide whether this request needs async container
+  // execution off the main event loop. Returns false for 99%+ of calls so they run synchronously.
+  needsAsyncRun(raw: unknown): boolean {
+    if (typeof raw !== "object" || raw === null) return false;
+    const method = (raw as { method?: unknown }).method;
+    if (
+      method !== "runCode" &&
+      method !== "tutorTurn" &&
+      method !== "answer" &&
+      method !== "reviewCard"
+    ) {
+      return false;
+    }
+    const parsed = DispatchRequestSchema.safeParse(raw);
+    if (!parsed.success) return false;
+    return this.collectRunSpecs(parsed.data).some((s) => isContainerLanguage(s.language));
+  }
+
+  // Asynchronous entry point used by the socket server when a request requires container execution.
+  // Runs all containers asynchronously off the event loop (so an endless loop in one session never
+  // stalls other sessions on `tuitord`), then commits the SQLite transaction synchronously via `handle`.
+  async handleAsync(raw: unknown): Promise<DispatchResponse> {
+    const parsed = DispatchRequestSchema.safeParse(raw);
+    if (!parsed.success) return this.handle(raw);
+    const req = parsed.data;
+    const specs = this.collectRunSpecs(req);
+    if (!specs.some((s) => isContainerLanguage(s.language))) {
+      return this.handle(raw);
+    }
+    const precomputed = new Map<string, RunResult>();
+    const env = this.opts.env ?? process.env;
+    await Promise.all(
+      specs.map(async (spec) => {
+        if (isContainerLanguage(spec.language)) {
+          const res = await runContainerAsync({
+            source: spec.source,
+            language: spec.language,
+            seed: spec.seed,
+            isTestRun: spec.isTestRun,
+            sentinel: spec.sentinel,
+            timeoutMs: this.opts.containerTimeoutMs,
+            env,
+            allowExec: spec.allowExec,
+            spawnAsync: this.opts.containerSpawnAsync,
+          });
+          precomputed.set(spec.key, res);
+        } else {
+          precomputed.set(
+            spec.key,
+            this.sandbox.run({ source: spec.source, language: spec.language, seed: spec.seed }),
+          );
+        }
+      }),
+    );
+    return this.handle(raw, precomputed);
+  }
+
+  handle(raw: unknown, precomputedRuns?: Map<string, RunResult>): DispatchResponse {
     const parsed = DispatchRequestSchema.safeParse(raw);
     if (!parsed.success) {
       return this.bareRefusal(raw, "malformed envelope", parsed.error.message);
@@ -504,9 +587,9 @@ export class Dispatch {
     this.afterCommit = [];
 
     try {
-      // Sandbox runs happen BEFORE the transaction opens (a run can block for up to 10 s and does no DB
-      // I/O, so holding the write lock across it would be pure contention).
-      this.runs = this.precomputeRuns(req);
+      // Sandbox/container runs happen BEFORE the transaction opens (a run can take seconds and does
+      // no DB I/O, so holding the write lock across it would be pure contention).
+      this.runs = precomputedRuns ?? this.precomputeRuns(req);
       const response = this.db.transaction(() => {
         const r = this.dispatch(req);
         this.record(req, r);
@@ -579,9 +662,15 @@ export class Dispatch {
       {
         reg: this.reg,
         daemon: {
-          ran: (source) => this.ran(source),
-          runTests: (code, task) =>
-            testRunOf(this.ran(testSource(code, task.tests)), task.tests.length),
+          ran: (key) => this.ran(key),
+          runTests: (code, task) => {
+            const sentinel = sentinelFor(this.seed);
+            const src = testSourceFor(code, task.tests, task.language, sentinel);
+            return testRunOf(this.ran(runKey(task.language, src)), task.tests.length);
+          },
+          enableExec: (s) => this.afterCommit.push(() => this.allowExecSessions.add(s)),
+          runnableLanguages: (s) =>
+            runnableLanguagesFor(this.opts.env ?? process.env, this.allowExecSessions.has(s)),
           wake: (s, text) => this.wake(s, text),
           wakeSide: (s, question, draft) => this.wakeSide(s, question, draft),
           pushState: (s, changes) => this.pushState(s, changes),
@@ -597,6 +686,7 @@ export class Dispatch {
     );
     if (result.ok && session && req.method === "closeSession") {
       this.usage.delete(session);
+      this.allowExecSessions.delete(session);
       // The session is over: KILL its agent child (ADR-0017). A clean stop is final.
       this.stopAgent(session);
     }
@@ -611,33 +701,86 @@ export class Dispatch {
   // before it runs anything (malformed params, no such question) gets no run. The seed is the
   // in-flight context's, so a run is deterministic and replays byte-identically (ADR-0010); a run
   // never throws: a guest fault, limit hit or worker crash is a structured RunResult.
-  private precomputeRuns(req: DispatchRequest): Map<string, RunResult> {
+  private collectRunSpecs(req: DispatchRequest): {
+    key: string;
+    source: string;
+    language: RunLanguage;
+    seed: number;
+    isTestRun: boolean;
+    sentinel?: string;
+    allowExec: boolean;
+  }[] {
     const session = sessionOf(req);
-    const runs = new Map<string, RunResult>();
-    const run = (source: string, language: "js" | "ts") => {
-      runs.set(source, this.sandbox.run({ source, language, seed: this.seed }));
+    const seed = req.context.seed ?? req.context.nowMs;
+    const allowExec = session !== null && this.allowExecSessions.has(session);
+    const specs: {
+      key: string;
+      source: string;
+      language: RunLanguage;
+      seed: number;
+      isTestRun: boolean;
+      sentinel?: string;
+      allowExec: boolean;
+    }[] = [];
+    const seen = new Set<string>();
+    const add = (source: string, language: RunLanguage, isTestRun: boolean, sentinel?: string) => {
+      const key = runKey(language, source);
+      if (seen.has(key)) return;
+      seen.add(key);
+      specs.push({ key, source, language, seed, isTestRun, sentinel, allowExec });
     };
-    const runTests = (code: string, task: CodeTask) =>
-      run(testSource(code, task.tests), task.language);
+    const addTests = (code: string, task: CodeTask) => {
+      const sentinel = sentinelFor(seed);
+      add(testSourceFor(code, task.tests, task.language, sentinel), task.language, true, sentinel);
+    };
     if (req.method === "runCode") {
       const p = RunRequest.safeParse(req.params);
-      if (p.success) run(p.data.source, p.data.language);
+      if (p.success) add(p.data.source, p.data.language, false);
     } else if (req.method === "tutorTurn") {
       const q = TutorTurnParams.safeParse(req.params).data?.question;
       if (q?.code !== undefined) {
-        runTests(q.modelAnswer, q.code);
-        runTests(q.code.starter, q.code);
+        addTests(q.modelAnswer, q.code);
+        addTests(q.code.starter, q.code);
       }
     } else if (req.method === "answer") {
       const p = AnswerParams.safeParse(req.params).data;
       if (p?.kind === "code" && p.turn !== undefined && session) {
         const task = this.reg.openQuestion(session, p.turn)?.code;
-        if (task !== undefined) runTests(p.code, task);
+        if (task !== undefined) addTests(p.code, task);
       }
     } else if (req.method === "reviewCard") {
       const p = ReviewCardParams.safeParse(req.params).data;
       const task = p ? this.reg.turnQuestion(p.track, p.card)?.code : undefined;
-      if (p?.reply.kind === "code" && task !== undefined) runTests(p.reply.code, task);
+      if (p?.reply.kind === "code" && task !== undefined) addTests(p.reply.code, task);
+    }
+    return specs;
+  }
+
+  private precomputeRuns(req: DispatchRequest): Map<string, RunResult> {
+    const runs = new Map<string, RunResult>();
+    const env = this.opts.env ?? process.env;
+    for (const spec of this.collectRunSpecs(req)) {
+      if (isContainerLanguage(spec.language)) {
+        runs.set(
+          spec.key,
+          runContainer({
+            source: spec.source,
+            language: spec.language,
+            seed: spec.seed,
+            isTestRun: spec.isTestRun,
+            sentinel: spec.sentinel,
+            timeoutMs: this.opts.containerTimeoutMs,
+            env,
+            allowExec: spec.allowExec,
+            spawn: this.opts.containerSpawn,
+          }),
+        );
+      } else {
+        runs.set(
+          spec.key,
+          this.sandbox.run({ source: spec.source, language: spec.language, seed: spec.seed }),
+        );
+      }
     }
     return runs;
   }
@@ -686,9 +829,13 @@ export class Dispatch {
   // (F-COMMIT), and read only for a session that a live screen shows.
   private pushState(session: string, changes: LevelChange[]): void {
     const track = this.reg.trackOfSession(session);
+    const env = this.opts.env ?? process.env;
     for (const [live, sink] of this.liveSinks) {
       if (live !== session && this.reg.trackOfSession(live) !== track) continue;
-      const state = this.reg.trackState(live);
+      const state = this.reg.trackState(
+        live,
+        runnableLanguagesFor(env, this.allowExecSessions.has(live)),
+      );
       if (!state.ok) throw new Error(state.refusal.reason);
       this.afterCommit.push(() => sink({ type: "track", state: state.value, changes }));
     }
@@ -736,6 +883,7 @@ export class Dispatch {
   // when it is a quick question. Nothing of a quick question is kept, also when its terminal was killed.
   closeScreen(session: string): void {
     this.stopAgent(session);
+    this.allowExecSessions.delete(session);
     const track = this.reg.trackOfSession(session);
     if (track !== null && this.reg.quickTracks().includes(track)) this.forget([track]);
   }
@@ -867,6 +1015,10 @@ function refusalResponse(
 // An internal error: a real failure on the call path, distinct from a pedagogical Refusal. It
 // carries no permitted alternatives, so a caller can never mistake a lost write for the teaching
 // rules saying no.
+function runKey(language: RunLanguage, source: string): string {
+  return `${language}\0${source}`;
+}
+
 function errorResponse(req: DispatchRequest, message: string): DispatchResponse {
   return {
     protocolVersion: PROTOCOL_VERSION,

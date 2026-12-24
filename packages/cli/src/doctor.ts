@@ -11,6 +11,7 @@ import {
   readProviderConfig,
   verifyCodexCredential,
 } from "@tuitor/agent";
+import { type PodmanProbe, probePodman } from "@tuitor/daemon";
 import { resolvePaths } from "@tuitor/daemon/paths";
 import { UsageReport } from "@tuitor/schemas";
 
@@ -46,6 +47,8 @@ export type DoctorStatus = {
   // use the model, pi's catalog does not list it, or the server rejected a sign-in that has not
   // expired yet — so the verdict is NOT "good to go".
   modelCheck?: ModelCheck;
+  // Optional rootless Podman multi-language runner status (only printed when enabled).
+  runner?: PodmanProbe;
   // The prompt-cache health read off the journal. Optional so the pure formatter stays callable without
   // it; runDoctor always supplies it. Telemetry only: it never gates the "good to go" verdict.
   cache?: CacheHealth;
@@ -194,6 +197,14 @@ export function buildDoctorReport(
     );
   }
 
+  if (status.runner?.enabled) {
+    lines.push(
+      "",
+      "RUNNER",
+      `  podman: ${status.runner.ok ? `OK — ${status.runner.detail}` : `FAILED — ${status.runner.detail}`}`,
+    );
+  }
+
   if (status.cache !== undefined) lines.push("", "CACHE", cacheLine(status.cache));
 
   lines.push("");
@@ -270,6 +281,7 @@ export async function runDoctor(): Promise<boolean> {
   const liveCheck = provider === CODEX_PROVIDER ? await verifyCodexCredential(dataDir) : undefined;
   const modelCheck =
     config !== undefined && (liveCheck?.ok ?? true) ? await probeModel(config, dataDir) : undefined;
+  const runner = probePodman(envWithDir);
   const status: DoctorStatus = {
     provider,
     model: config && { id: config.model, reasoningEffort: config.reasoningEffort },
@@ -277,10 +289,11 @@ export async function runDoctor(): Promise<boolean> {
     error,
     codex: codexAuthStatus(dataDir),
     liveCheck,
+    runner,
     // The cache-health read is journal-only and read-only (readCacheHealth): safe with or without
     // a live daemon, and it reports its own failure inside the CacheHealth rather than throwing.
     cache: readCacheHealth(dbPath),
   };
   process.stdout.write(`${buildDoctorReport(envWithDir, status)}\n`);
-  return modelCheck?.ok === true;
+  return modelCheck?.ok === true && (!runner.enabled || runner.ok);
 }

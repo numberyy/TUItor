@@ -156,7 +156,7 @@ export class CodeBox extends BoxRenderable {
       const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
       throw new Error(why);
     }
-    this.show(outputOf(res.value as RunResult));
+    this.show(outputOf(res.value as RunResult, this.task.language));
   }
 
   private show(content: StyledText): void {
@@ -183,7 +183,7 @@ function boxRows(windowRows: number): number {
 }
 
 // What a run printed, its value or its error, one line each.
-function outputOf(result: RunResult): StyledText {
+function outputOf(result: RunResult, language: CodeTask["language"]): StyledText {
   const lines: TextChunk[][] = [];
   if (result.output.length > 0) {
     for (const line of result.output.split("\n")) {
@@ -196,9 +196,15 @@ function outputOf(result: RunResult): StyledText {
     lines.push([fg(theme.accent)("=> "), fg(theme.text)(result.value)]);
   }
   if (lines.length === 0) {
-    lines.push([
-      fg(theme.muted)("(no output — add console.log(...) to inspect, or ctrl-s to submit)"),
-    ]);
+    const printHint =
+      language === "python"
+        ? "print(...)"
+        : language === "c"
+          ? "printf(...)"
+          : language === "rust"
+            ? "println!(...)"
+            : "console.log(...)";
+    lines.push([fg(theme.muted)(`(no output — add ${printHint} to inspect, or ctrl-s to submit)`)]);
   }
   return new StyledText(
     lines.flatMap((line, i) => (i === 0 ? line : [fg(theme.text)("\n"), ...line])),

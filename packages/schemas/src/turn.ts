@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Picture } from "./picture";
+import { RunLanguage } from "./runcode";
 
 // The Socratic turn loop's wire shapes (spec 12 §6). One model call per learner action: the agent
 // reads TrackState, the model answers with exactly one TutorTurn, the daemon checks it against the
@@ -30,9 +31,9 @@ export const ConceptKey = z
 // their answer, in a sandbox and with no model. A test is one expression that is true for a right
 // answer.
 export const CodeTask = z.object({
-  language: z
-    .enum(["js", "ts"])
-    .describe("JavaScript or TypeScript; it runs in a sandbox: no imports, no DOM, no Node APIs"),
+  language: RunLanguage.describe(
+    "JavaScript or TypeScript (QuickJS WASM sandbox), or Python/C/Rust when the rootless Podman runner is enabled",
+  ),
   starter: z
     .string()
     .max(2000)
@@ -188,6 +189,8 @@ export const TestRun = z.object({
   passed: z.array(z.boolean()),
   errors: z.array(z.string().nullable()).optional(),
   error: z.string().optional(),
+  // True when the code runner itself failed (disabled, missing image, podman error); never grade as wrong.
+  infraError: z.boolean().optional(),
 });
 export type TestRun = z.infer<typeof TestRun>;
 
@@ -356,6 +359,7 @@ export const TrackState = z.object({
   endsIfCorrect: z.boolean(),
   retestAfterGrade: z.boolean().optional(),
   focusConcept: ConceptKey.optional(),
+  runnableLanguages: z.array(RunLanguage).optional(),
   weakest: z.array(WeakArea),
   sources: z.array(TrackSource).optional(),
   exchanges: z.array(Exchange),

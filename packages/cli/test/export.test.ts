@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TrackExport } from "@tuitor/schemas";
+import { buildDoctorReport } from "../src/doctor";
 import { formatTrackMarkdown } from "../src/export";
 
 describe("formatTrackMarkdown — zero-token study note export", () => {
@@ -60,5 +61,28 @@ describe("formatTrackMarkdown — zero-token study note export", () => {
     expect(md).toContain("```python\nscores = q @ k.transpose(-2, -1)");
     expect(md).toContain("**Answer:** Dot-product variance grows as d_k");
     expect(md).toContain("> **Misconception:** divides by d_k instead of sqrt(d_k)");
+  });
+});
+
+describe("buildDoctorReport — RUNNER section", () => {
+  test("omits RUNNER when disabled, and reports status when TUITOR_CODE_RUNNER=podman", () => {
+    const base = {
+      provider: "openai-codex",
+      model: { id: "gpt-6.2-sol" },
+      codex: { provider: "openai-codex" as const, configured: true },
+      modelCheck: { ok: true, detail: "answered in 1.0s" },
+    };
+    const withoutRunner = buildDoctorReport(
+      {},
+      { ...base, runner: { enabled: false, ok: true, detail: "disabled" } },
+    );
+    expect(withoutRunner).not.toContain("RUNNER");
+
+    const withRunner = buildDoctorReport(
+      { TUITOR_CODE_RUNNER: "podman" },
+      { ...base, runner: { enabled: true, ok: true, detail: "podman version 5.4.0 (pull=never)" } },
+    );
+    expect(withRunner).toContain("RUNNER");
+    expect(withRunner).toContain("podman: OK — podman version 5.4.0");
   });
 });

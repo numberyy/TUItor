@@ -28,6 +28,12 @@ first version to expose a public protocol surface worth tracking.
 - **Offline Markdown export (`tuitor export [topic] [--out <file>]`).** Export any course's skill
   map, grounded sources, misconceptions, and graded Q&A cards (with fenced code snippets) using zero
   tokens.
+- **Opt-in rootless Podman multi-language code runner (`--allow-exec` / `TUITOR_CODE_RUNNER=podman`).**
+  Execute Python, C, and Rust code questions asynchronously off the daemon event loop inside
+  ephemeral network-free rootless containers (`--pull=never`, `--network=none`, `--read-only`,
+  `--cap-drop=ALL`, `--timeout=10`, `--stop-timeout=1`, forced cleanup on timeout). Runner or
+  missing-image errors return a structured refusal instead of grading answers wrong, and `tuitor
+  doctor` reports Podman runner status when enabled.
 
 ### Changed
 
