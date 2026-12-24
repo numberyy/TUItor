@@ -23,9 +23,11 @@ FSRS scheduling on local SQLite). Everything stays on your machine except the mo
 - **It remembers you.** Questions you answered on your own come back as cards: the two hardest of each
   concept, and each one you missed. You see them in the lesson (re-tests) and in `tuitor review`; a
   miss lowers that concept's level, so the next lesson goes back to it.
-- **It grades code by running it.** For JavaScript or TypeScript the tutor can ask you to write a
-  small program in an editor; the app runs the question's tests on your code in a WASM sandbox and
-  grades it, with no model call.
+- **It grades code by running it, and highlights code in any language.** For JavaScript or
+  TypeScript the tutor can ask you to write a small program in an editor; the app runs the
+  question's tests on your code in a WASM sandbox and grades it, with no model call. For Python,
+  C/C++, CUDA, Rust, Go, SQL, Bash and more, questions can carry numbered, syntax-highlighted code
+  snippets (with zero network grammar fetches) that stay on your offline review cards.
 - **It shows pictures and formulas.** A question can have a curve, a tree, a network, a drawing or a
   formula. You see a real picture in kitty and Ghostty; tmux and other terminals show it in coarse
   blocks with the data in words, and a formula as text.

@@ -71,6 +71,9 @@ const OLDER_SHOWN = 120;
 const CODE_SHOWN = 600;
 // Unfinished code is shown up to the longest starter, so the tutor can give it back as one.
 const DRAFT_SHOWN = 2000;
+// A snippet on the last exchange is shown in full (up to CodeSnippet's 4000-char max) so the tutor
+// can grade answers referring to any line of it.
+const SNIPPET_SHOWN_LAST = 4000;
 
 function codeText(code: string, shown = CODE_SHOWN): string {
   return JSON.stringify(code.length > shown ? `${code.slice(0, shown)} …` : code);
@@ -131,7 +134,9 @@ function questionLines(e: Exchange, last: boolean): string[] {
     const hl = q.snippet.highlightLines?.length
       ? `, highlight [${q.snippet.highlightLines.join(",")}]`
       : "";
-    lines.push(`   snippet (${q.snippet.language}, ${where}${hl}): ${codeText(q.snippet.code)}`);
+    lines.push(
+      `   snippet (${q.snippet.language}, ${where}${hl}): ${codeText(q.snippet.code, last ? SNIPPET_SHOWN_LAST : CODE_SHOWN)}`,
+    );
   }
   if (q.steps) {
     const seen = q.steps.slice(0, e.stepsSeen ?? 0).map((s) => s.text);

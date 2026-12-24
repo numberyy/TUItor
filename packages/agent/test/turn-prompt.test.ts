@@ -277,4 +277,31 @@ test("a code snippet comes back in the state block with its filename, range, hig
   });
   expect(block).toContain("snippet (python, attn.py:12-13, highlight [13]):");
   expect(block).toContain("scores = q @ k.transpose(-2, -1)");
+
+  // On the last exchange (the one being graded), long snippets up to 4000 chars are shown in full;
+  // earlier exchanges still trim at 600 chars to keep the prompt compact.
+  const longCode = `${"x = 1\n".repeat(200)}return sentinel_end`;
+  const two = stateBlock({
+    ...FINAL,
+    phase: "teach",
+    exchanges: [
+      {
+        turn: 1,
+        phase: "teach",
+        question: { ...question("halving"), snippet: { language: "python", code: longCode } },
+        reply: { kind: "text", text: "ok" },
+        verdict: "correct",
+      },
+      {
+        turn: 2,
+        phase: "teach",
+        question: { ...question("halving"), snippet: { language: "python", code: longCode } },
+        reply: { kind: "text", text: "sentinel_end" },
+      },
+    ],
+  });
+  const firstSnippetLine = two.split("\n").find((l) => l.includes("snippet (python")) ?? "";
+  const lastSnippetLine = two.split("\n").findLast((l) => l.includes("snippet (python")) ?? "";
+  expect(firstSnippetLine).not.toContain("sentinel_end");
+  expect(lastSnippetLine).toContain("sentinel_end");
 });
