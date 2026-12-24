@@ -116,6 +116,29 @@ describe("a graph's layout", () => {
     expect((at.larger?.x ?? 0) - (at.smaller?.x ?? 0)).toBeGreaterThanOrEqual(65);
   });
 
+  test("no label covers another label where edges cross", () => {
+    const square: [number, number, string][] = [
+      [0, 1, "1"],
+      [1, 3, "9"],
+      [0, 2, "3"],
+      [2, 3, "2"],
+    ];
+    const all = ["p", "q", "r", "s", "t", "u"];
+    const pairs = all.flatMap((_, a) =>
+      all.slice(a + 1).map((_, b): [number, number, string] => [a, a + b + 1, `${a}${a + b + 1}`]),
+    );
+    for (const p of [graph(["S", "A", "B", "T"], square), graph(all, pairs)]) {
+      const at = Object.entries(places(p));
+      for (const [i, [name, a]] of at.entries())
+        for (const [other, b] of at.slice(i + 1))
+          expect([name, other, Math.abs(a.x - b.x) >= 14 || Math.abs(a.y - b.y) >= 20]).toEqual([
+            name,
+            other,
+            true,
+          ]);
+    }
+  });
+
   test("a chain is a row; a cycle, a loop and a second root stand on a ring", () => {
     const row = places(
       graph(

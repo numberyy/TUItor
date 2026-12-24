@@ -232,10 +232,14 @@ function graphSvg(p: Graph, colors: Colors): Svg {
   if (root === undefined) placeRing(nodes);
   else if (p.nodes.every((_, i) => childrenOf(p, i).length < 2)) placeRow(p, nodes, root);
   else placeTree(p, nodes, root, 0, 0, 0);
-  const edges = p.edges.map((e) => edgeShape(p, e, nodes, colors));
+  const edges = p.edges.flatMap((e) => edgeShape(p, e, nodes, colors) ?? []);
   const shapes = [
     ...edges.map((e) => e.line),
-    ...edges.map((e) => e.label),
+    ...labelBoxes(edges, nodes).map(
+      ({ label, box }) =>
+        `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" fill="${colors.bg}"/>` +
+        textAt(box.x + box.width / 2, box.y + box.height / 2, label, colors.warn),
+    ),
     ...nodes.map(
       (n) =>
         `<rect x="${n.x - n.half}" y="${n.y - NODE_HEIGHT / 2}" width="${n.half * 2}" height="${NODE_HEIGHT}" rx="8" fill="${colors.bg}" stroke="${colors.accent}" stroke-width="2"/>` +
@@ -321,20 +325,56 @@ function placeRing(nodes: GraphNode[]): void {
   });
 }
 
+// An edge as drawn: `at` gives the spot at a part (0 to 1) of its line.
+type EdgeShape = { line: string; label?: string; at: (part: number) => Spot };
+
+// Where a label may stand on its edge: in the middle, else nearer to an end.
+const LABEL_PARTS = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8];
+const LINE_PARTS = Array.from({ length: 41 }, (_, i) => i / 40);
+
+// A label goes to the first spot where it covers no other label, node or line (the diagonals of a square
+// cross in the middle of both), or to the spot where it covers the least.
+function labelBoxes(edges: EdgeShape[], nodes: GraphNode[]): { label: string; box: Box }[] {
+  const taken = nodes.map((n) => ({
+    x: n.x - n.half,
+    y: n.y - NODE_HEIGHT / 2,
+    width: n.half * 2,
+    height: NODE_HEIGHT,
+  }));
+  const lines = edges.map((e) => LINE_PARTS.map(e.at));
+  return edges.flatMap(({ label, at }, i) => {
+    if (label === undefined) return [];
+    const width = textWidth(label);
+    const [first, ...others] = LABEL_PARTS.map((part) => {
+      const { x, y } = at(part);
+      const box = { x: x - width / 2, y: y - 11, width, height: 22 };
+      const covered =
+        taken.filter((t) => touch(box, t)).length +
+        lines.filter((l, j) => j !== i && l.some((s) => touch(box, { ...s, width: 0, height: 0 })))
+          .length;
+      return { box, covered };
+    });
+    if (first === undefined) return [];
+    const { box } = others.reduce((best, o) => (o.covered < best.covered ? o : best), first);
+    taken.push(box);
+    return [{ label, box }];
+  });
+}
+
+function touch(a: Box, b: Box): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
 function edgeShape(
   p: Graph,
   edge: Graph["edges"][number],
   nodes: GraphNode[],
   colors: Colors,
-): { line: string; label: string } {
+): EdgeShape | undefined {
   const a = nodes[edge.from];
   const b = nodes[edge.to];
-  if (a === undefined || b === undefined) return { line: "", label: "" };
-  const label = (x: number, y: number) =>
-    edge.label === undefined
-      ? ""
-      : `<rect x="${x - textWidth(edge.label) / 2}" y="${y - 11}" width="${textWidth(edge.label)}" height="22" fill="${colors.bg}"/>` +
-        textAt(x, y, edge.label, colors.warn);
+  if (a === undefined || b === undefined) return undefined;
+  const label = edge.label === undefined ? {} : { label: edge.label };
   const line = (d: string) =>
     `<path d="${d}" fill="none" stroke="${colors.muted}" stroke-width="2"/>`;
   if (a === b) {
@@ -346,7 +386,8 @@ function edgeShape(
       line:
         line(`M${a.x - 14} ${y}C${a.x - 40} ${bend} ${a.x + 40} ${bend} ${end.x} ${end.y}`) +
         (p.directed ? arrow({ x: a.x + 24, y: bend }, end, colors) : ""),
-      label: label(a.x, y + up * LOOP * 0.75),
+      ...label,
+      at: () => ({ x: a.x, y: y + up * LOOP * 0.75 }),
     };
   }
   // Two edges between the same nodes in both directions bend away from each other.
@@ -363,7 +404,11 @@ function edgeShape(
     line:
       line(`M${start.x} ${start.y}Q${round(middle.x)} ${round(middle.y)} ${end.x} ${end.y}`) +
       (p.directed ? arrow(middle, end, colors) : ""),
-    label: label((start.x + end.x) / 4 + middle.x / 2, (start.y + end.y) / 4 + middle.y / 2),
+    ...label,
+    at: (t) => ({
+      x: (1 - t) ** 2 * start.x + 2 * t * (1 - t) * middle.x + t ** 2 * end.x,
+      y: (1 - t) ** 2 * start.y + 2 * t * (1 - t) * middle.y + t ** 2 * end.y,
+    }),
   };
 }
 

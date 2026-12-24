@@ -28,6 +28,8 @@ first version to expose a public protocol surface worth tracking.
 
 ### Fixed
 
+- **Each weight of a graph is readable.** Where two edges crossed in the middle, one label covered the
+  other. A label now moves along its edge to a free spot.
 - **`tuitor review` shows the right answer after a miss** on a multiple-choice or a code card. Before,
   it said only "Not right".
 
