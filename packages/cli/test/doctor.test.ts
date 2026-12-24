@@ -33,4 +33,21 @@ describe("buildDoctorReport — TERMINAL section", () => {
       "multiplexer: none",
     );
   });
+
+  test("server error details ending with a period do not render a double period", () => {
+    const r = buildDoctorReport(
+      {},
+      {
+        provider: "openai-codex",
+        codex: { provider: "openai-codex", configured: true },
+        modelCheck: {
+          ok: false,
+          detail: "Your authentication token has expired. Please try refreshing it.",
+          fix: "Run `tuitor login` to sign in again.",
+        },
+      },
+    );
+    expect(r).toContain("Please try refreshing it.\n");
+    expect(r).not.toContain("..");
+  });
 });

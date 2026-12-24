@@ -79,6 +79,62 @@ function liveDeps(now: () => number = Date.now): FlowDeps {
 // message: the agent takes the turn the Track is owed as soon as it starts. An `ask` sitting sends the
 // learner's question as its `opening`, through the composer's own path. On teardown the renderer
 // closes; the daemon keeps running and the agent stops on session close.
+const EFFORTS = new Set(["off", "minimal", "low", "medium", "high"]);
+
+function agentOverrides(
+  env: Record<string, string | undefined>,
+  opts: { model?: string; effort?: string } = {},
+): Record<string, string> {
+  const effort = opts.effort ?? env.TUITOR_AGENT_REASONING_EFFORT;
+  if (effort !== undefined && effort.length > 0 && !EFFORTS.has(effort)) {
+    throw new Error(`unknown effort "${effort}" — use one of: ${[...EFFORTS].join(", ")}`);
+  }
+  const provider = env.TUITOR_AGENT_PROVIDER;
+  const model = opts.model ?? env.TUITOR_AGENT_MODEL;
+  return {
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { reasoningEffort: effort } : {}),
+  };
+}
+
+function parseSessionArgs(
+  args: string[],
+  opts: { mastery?: boolean } = {},
+): {
+  words: string[];
+  mastery: boolean;
+  model?: string;
+  effort?: string;
+} {
+  const words: string[] = [];
+  let mastery = false;
+  let model: string | undefined;
+  let effort: string | undefined;
+  let literal = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (literal) {
+      words.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      literal = true;
+    } else if (opts.mastery && arg === "--mastery") {
+      mastery = true;
+    } else if (arg === "--model" || arg.startsWith("--model=")) {
+      model = arg.includes("=") ? arg.slice("--model=".length) : args[++i];
+      if (!model) throw new Error("missing value for --model");
+    } else if (arg === "--effort" || arg.startsWith("--effort=")) {
+      effort = arg.includes("=") ? arg.slice("--effort=".length) : args[++i];
+      if (!effort) throw new Error("missing value for --effort");
+    } else {
+      words.push(arg);
+    }
+  }
+  return { words, mastery, model, effort };
+}
+
 async function runLiveSession(
   conn: Conn,
   session: string,
@@ -88,10 +144,19 @@ async function runLiveSession(
   // existing track … resuming it"), so a steered learn never silently lands the learner somewhere they
   // didn't ask for. Transient transcript lines (Shell.showNotice).
   notices: string[] = [],
+  opts: { model?: string; effort?: string } = {},
 ): Promise<void> {
+  const overrides = agentOverrides(env, opts);
+  const effectiveEnv = {
+    ...env,
+    ...(overrides.model ? { TUITOR_AGENT_MODEL: overrides.model } : {}),
+    ...(overrides.reasoningEffort
+      ? { TUITOR_AGENT_REASONING_EFFORT: overrides.reasoningEffort }
+      : {}),
+  };
   // Home, `model` and `resume` come here with no check before: a learner with no setup reads how to make
   // one, and no screen opens.
-  if (!tutorConfiguredOrReport(env)) {
+  if (!tutorConfiguredOrReport(effectiveEnv)) {
     disconnect(conn);
     process.exit(1);
   }
@@ -103,7 +168,7 @@ async function runLiveSession(
     callId: `${session}-agent`,
     caller: "renderer",
     method: "startAgent",
-    params: {},
+    params: overrides,
     context: { nowMs: Date.now(), session },
   });
   const { startLiveSession } = await import("./live");
@@ -116,13 +181,21 @@ async function runLiveSession(
 export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
-  opts: { mastery?: boolean } = {},
+  opts: { mastery?: boolean; model?: string; effort?: string } = {},
 ): Promise<void> {
   // Pre-flight BEFORE opening the daemon or writing anything: with no terminal, or a learner with no
   // setup, the command says why and ends here, so it leaves no empty Track behind (runLiveSession
   // checks both again, but only after `learn` has written the Track).
   needTerminal();
-  if (!tutorConfiguredOrReport(env)) process.exit(1);
+  const overrides = agentOverrides(env, opts);
+  const effectiveEnv = {
+    ...env,
+    ...(overrides.model ? { TUITOR_AGENT_MODEL: overrides.model } : {}),
+    ...(overrides.reasoningEffort
+      ? { TUITOR_AGENT_REASONING_EFFORT: overrides.reasoningEffort }
+      : {}),
+  };
+  if (!tutorConfiguredOrReport(effectiveEnv)) process.exit(1);
   const deps = liveDeps();
   const session = deps.sessionId();
   const conn = await connectOrSpawn(env);
@@ -140,6 +213,7 @@ export async function runLearn(
     undefined,
     env,
     opened.steered ? [steeringNotice(opened.steered)] : [],
+    opts,
   );
   disconnect(conn);
 }
@@ -157,9 +231,18 @@ function steeringNotice(steered: { track: string; topic: string }): string {
 export async function runAsk(
   question: string,
   env: Record<string, string | undefined> = process.env,
+  opts: { model?: string; effort?: string } = {},
 ): Promise<void> {
   needTerminal();
-  if (!tutorConfiguredOrReport(env)) process.exit(1);
+  const overrides = agentOverrides(env, opts);
+  const effectiveEnv = {
+    ...env,
+    ...(overrides.model ? { TUITOR_AGENT_MODEL: overrides.model } : {}),
+    ...(overrides.reasoningEffort
+      ? { TUITOR_AGENT_REASONING_EFFORT: overrides.reasoningEffort }
+      : {}),
+  };
+  if (!tutorConfiguredOrReport(effectiveEnv)) process.exit(1);
   const deps = liveDeps();
   const session = deps.sessionId();
   const conn = await connectOrSpawn(env);
@@ -172,7 +255,7 @@ export async function runAsk(
   const title = titleTrack(question);
   const opened = { track, topic: title, session, posture: "answer" };
   okValue(await caller.send("learnTrack", opened, deps.clock()));
-  await runLiveSession(conn, session, question, env);
+  await runLiveSession(conn, session, question, env, [], opts);
   disconnect(conn);
   process.stdout.write(
     `quick answer — nothing saved. Teach it properly: tuitor learn "${title}"\n`,
@@ -399,8 +482,8 @@ const HELP = `tuitor — a Socratic tutor in your terminal (pre-release — \`tu
 
 usage:
   tuitor                   home: your courses (overall level + due cards); pick one to continue
-  tuitor learn "<topic>" [--mastery]  start or continue a course (--mastery: aim for level 5)
-  tuitor ask "<question>"  a quick answer in plain text; ask follow-ups; records nothing
+  tuitor learn "<topic>" [--mastery] [--model <id>] [--effort <level>]  start or continue a course
+  tuitor ask "<question>" [--model <id>] [--effort <level>]             a quick answer in plain text; records nothing
   tuitor resume            continue your most recent course
   tuitor review            review your due cards offline, with zero tokens (no tutor needed)
   tuitor model [topic]     a course's skill map: each concept's level 0–5, due cards, misconceptions
@@ -456,21 +539,27 @@ if (import.meta.main) {
       const { runMcp } = await import("./mcp");
       await runMcp();
     } else if (cmd === "learn") {
-      if (!course) {
+      const parsed = parseSessionArgs(rest, { mastery: true });
+      const topic = parsed.words.join(" ").trim();
+      if (!topic) {
         process.stderr.write('usage: tuitor learn "<topic>" [--mastery]\n');
         process.exit(2);
       }
-      await runLearn(course, process.env, { mastery: rest.includes("--mastery") });
+      await runLearn(topic, process.env, {
+        mastery: parsed.mastery,
+        model: parsed.model,
+        effort: parsed.effort,
+      });
     } else if (cmd === "ask") {
       // `tuitor ask "<question>"`: the quick-answer posture (G1). The question is the remaining args
-      // joined, so an unquoted multi-word question still works (a bare `tuitor ask` with no question is a
-      // usage error, never an empty Track).
-      const question = rest.join(" ").trim();
+      // joined, so an unquoted multi-word question (including words like `--force`) still works.
+      const parsed = parseSessionArgs(rest);
+      const question = parsed.words.join(" ").trim();
       if (!question) {
         process.stderr.write('usage: tuitor ask "<question>"\n');
         process.exit(2);
       }
-      await runAsk(question);
+      await runAsk(question, process.env, { model: parsed.model, effort: parsed.effort });
     } else if (cmd === "resume") {
       await runResume();
     } else if (cmd === "review") {

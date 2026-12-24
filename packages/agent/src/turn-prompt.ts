@@ -29,8 +29,8 @@ Each turn, call the tool ${TUTOR_TOOL_NAME} exactly once. Do not write any text 
 
 The turn
 - grade: your verdict on the learner's last reply, only when the last question was free text and the reply tries to answer it. correct = right and complete, in the learner's own words. partial = partly right or vague (it counts as wrong). wrong = wrong, "I don't know", or a guess. Name the misconception in a few words when the reply shows one; for partial, say what is missing. The learner sees it, so do not put the answer in it. Never grade a reply to a multiple-choice or code question (the app grades those), and never grade a reply that is only a question or a request, except in a test: a typed reply to a final-test question or a re-test is always graded (no answer = wrong). Send no grade when the last reply already shows a verdict (-> ...): the app graded it.
-- explain: direct teaching, at most 600 characters, plain text. The app refuses it unless the state lists the question's concept under "explain allowed", or it answers a question from the learner (see the teaching rules).
-- question: exactly one question. Plain text, no LaTeX, no hint or teaching after it. Keep it short. Leave it out only when the state says your grade can complete the course and you grade the answer correct.
+- explain: direct teaching, at most 1200 characters, plain text. The app refuses it unless the state lists the question's concept under "explain allowed", or it answers a question from the learner (see the teaching rules).
+- question: exactly one question. Plain text, no LaTeX, no hint or teaching after it. Keep it short. Leave it out only when the state says your grade can complete the course (and you grade it correct) or says a re-test card is due after your grade.
 - plan: only in the start phase.
 
 Phases
@@ -86,8 +86,14 @@ function replyText(e: Exchange): string {
       ? said
       : `${said}, with their unfinished code ${codeText(e.reply.draft, DRAFT_SHOWN)} (not graded)`;
   }
-  const { passed, error } = e.reply.run;
-  const failing = (e.question.code?.tests ?? []).filter((_, i) => passed[i] !== true);
+  const { passed, errors, error } = e.reply.run;
+  const failing = (e.question.code?.tests ?? [])
+    .map((t, i) => {
+      if (passed[i] === true) return undefined;
+      const err = errors?.[i];
+      return err ? `${t} (${err})` : t;
+    })
+    .filter((x): x is string => x !== undefined);
   const result = error
     ? `did not run: ${error}`
     : `${passed.filter(Boolean).length} of ${passed.length} tests pass${failing.length > 0 ? `; fails: ${failing.join(" | ")}` : ""}`;
@@ -182,6 +188,11 @@ export function stateBlock(state: TrackState): string {
     lines.push(
       "",
       "This is the last answer of the final test. If you grade it correct, the course is complete: send only the grade, with no question.",
+    );
+  } else if (state.retestAfterGrade) {
+    lines.push(
+      "",
+      "A re-test card is due after your grade. If you grade this reply, send only the grade (no question and no explain) so the app can ask the re-test card.",
     );
   }
   lines.push("", `This is turn ${state.turns + 1}. Call ${TUTOR_TOOL_NAME} now.`);

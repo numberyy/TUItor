@@ -18,7 +18,9 @@ import {
   RETEST_EVERY,
   type RunTests,
   refuseTurn,
+  retestAfterGrade,
   retestCard,
+  retestCardAfterGrade,
   stepsAllowed,
   type TurnRow,
   testRunOf,
@@ -84,6 +86,12 @@ describe("phase and turn ownership", () => {
   test("start → placement → teach is derived from the plan and the placement rows", () => {
     expect(phaseOf([], [], T)).toBe("start");
     expect(phaseOf(PLAN, placementDone.slice(0, 3), T)).toBe("placement");
+    // The Nth placement question is still placement until the learner replies to it.
+    const openLast = [
+      ...placementDone.slice(0, 3),
+      { n: 4, phase: "placement" as const, question: q("complexity") },
+    ];
+    expect(phaseOf(PLAN, openLast, T)).toBe("placement");
     expect(phaseOf(PLAN, placementDone, T)).toBe("teach");
   });
 
@@ -535,6 +543,12 @@ describe("the daemon grades code by its tests", () => {
 
   test("the test run is read off the program's value; a run that failed fails every test", () => {
     expect(testRunOf({ ok: true, value: "[true,false]" }, 2)).toEqual({ passed: [true, false] });
+    expect(
+      testRunOf({ ok: true, value: '{"p":[true,false],"e":[null,"Error: boom"]}' }, 2),
+    ).toEqual({
+      passed: [true, false],
+      errors: [null, "Error: boom"],
+    });
     expect(testRunOf({ ok: false, error: "interrupted" }, 2)).toEqual({
       passed: [false, false],
       error: "interrupted",
@@ -574,6 +588,11 @@ describe("gradeReply — the daemon's verdict on a reply to the open question", 
       refuse: expect.stringContaining("submit your code"),
     });
     expect(gradeReply(row(code, retest), tellMe)).toEqual({ verdict: "wrong" });
+    // Placement MCQ refuses unmatchable prose so a learner answer never vanishes ungraded.
+    expect(gradeReply(row(mcq, { phase: "placement" }), said("I multiply Q and K"))).toEqual({
+      refuse: expect.stringContaining("pick one of the options"),
+    });
+    expect(gradeReply(row(mcq, { phase: "placement" }), tellMe)).toEqual({});
     // The tutor grades a typed answer to a free test question.
     expect(gradeReply(row(q("halving"), final), said("an answer"))).toEqual({});
   });
@@ -961,13 +980,28 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
       verdict: "correct",
     });
     expect(retestCard(PLAN, coded, T)?.n).toBe(3);
-    // A typed answer waits for the tutor's grade: no re-test in front of it.
+    // A typed answer waits for the tutor's grade: no re-test in front of it, but it triggers after grade.
     const typed = append(base.slice(0, -1), {
       phase: "teach",
       question: q("halving"),
       reply: said("x"),
     });
     expect(retestCard(PLAN, typed, T)).toBeUndefined();
+    expect(retestAfterGrade(PLAN, typed, T)).toBe(true);
+    const graded = typed.map((r, i) =>
+      i === typed.length - 1 ? { ...r, verdict: "correct" as const } : r,
+    );
+    expect(retestCardAfterGrade(PLAN, graded, T)?.n).toBe(3);
+    expect(
+      refuseTurn(PLAN, typed, T, { turn: typed.length + 1, grade: { verdict: "correct" } }),
+    ).toBeUndefined();
+    expect(
+      refuseTurn(PLAN, typed, T, {
+        turn: typed.length + 1,
+        grade: { verdict: "correct" },
+        question: q("bounds"),
+      }),
+    ).toContain("re-test is due");
   });
 
   test("a re-test asks the hardest card of the concept that was not asked again yet", () => {

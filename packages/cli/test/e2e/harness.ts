@@ -263,7 +263,7 @@ export class Screen {
   // Leave a lesson or a review: tab out of the composer, then q; the command must end with 0. Call it when
   // the question shows: a new question takes the focus back to the composer, and q is then a letter.
   async quit(): Promise<void> {
-    this.type("\t");
+    this.type(this.text().includes("esc leave") ? "\x1b" : "\t");
     await this.shows("q quit");
     this.type("q");
     return this.ended(0);

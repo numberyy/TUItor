@@ -83,7 +83,10 @@ type DaemonCtx = {
   // cannot spawn a stray child.
   sessionExists: (session: string) => boolean;
   // Spawn (once) the session's agent child; idempotent — a live agent is a no-op.
-  startAgent: (session: string) => { spawned: boolean };
+  startAgent: (
+    session: string,
+    overrides?: { provider?: string; model?: string; reasoningEffort?: string },
+  ) => { spawned: boolean };
   // Fold one model call's usage into the session cumulative, which the status bar shows.
   reportUsage: (session: string, report: UsageReport) => SessionUsage;
 };
@@ -117,9 +120,13 @@ function refuseResult(
 }
 
 // startAgent params (ADR-0017, design §2): the CLI calls this after opening a lesson session; the
-// daemon spawns the model tutor for it. The scripted adapter needs a script, so a test spawns it with
-// spawnAgent.
-const StartAgentParams = z.object({});
+// daemon spawns the model tutor for it. Non-secret provider/model/effort overrides ride here so
+// changing them on a new session works without restarting tuitord (secrets stay out of Dispatch).
+const StartAgentParams = z.object({
+  provider: z.string().min(1).optional(),
+  model: z.string().min(1).optional(),
+  reasoningEffort: z.enum(["off", "minimal", "low", "medium", "high"]).optional(),
+});
 
 // agentText params: the agent forwards a message from the tutor that is not a turn (the answer in an
 // `ask` session, or why a turn failed). The daemon pushes it straight to the session's live sink as a
@@ -250,7 +257,7 @@ const ROUTES = {
   // spawned:false.
   startAgent: route({
     params: StartAgentParams,
-    handle: ({ daemon }, _p, session) => {
+    handle: ({ daemon }, p, session) => {
       if (!session)
         return refuseResult("startAgent", "an agent must name its session in the context");
       if (!daemon.sessionExists(session))
@@ -259,7 +266,7 @@ const ROUTES = {
           `session ${session} is not open; open it before starting its agent`,
           [{ method: "openSession", description: "open or learn the session first" }],
         );
-      return ok(daemon.startAgent(session));
+      return ok(daemon.startAgent(session, p));
     },
   }),
   // reportUsage folds one model call's measured usage into the session cumulative and returns the
@@ -498,7 +505,7 @@ export class Dispatch {
           emptyWal: () =>
             this.afterCommit.push(() => this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);")),
           sessionExists: (s) => this.reg.sessionExists(s),
-          startAgent: (s) => this.startAgent(s),
+          startAgent: (s, overrides) => this.startAgent(s, overrides),
           reportUsage: (s, report) => this.reportUsage(s, report),
         },
       },
@@ -595,7 +602,10 @@ export class Dispatch {
   // session that already has a live agent is a no-op. Returns spawned:false if the daemon was stood up
   // with no socket path — an in-memory Dispatch cannot host an agent that connects back. The
   // supervisor restarts an unexpected crash and is reaped on closeSession / shutdown.
-  private startAgent(session: string): { spawned: boolean } {
+  private startAgent(
+    session: string,
+    overrides?: { provider?: string; model?: string; reasoningEffort?: string },
+  ): { spawned: boolean } {
     if (this.agents.has(session)) return { spawned: false };
     if (!this.opts.socketPath || this.opts.dataDir === undefined) return { spawned: false };
     const spawn = this.opts.spawn ?? spawnAgent;
@@ -604,6 +614,9 @@ export class Dispatch {
       dataDir: this.opts.dataDir,
       session,
       adapter: "model",
+      ...(overrides?.provider ? { provider: overrides.provider } : {}),
+      ...(overrides?.model ? { model: overrides.model } : {}),
+      ...(overrides?.reasoningEffort ? { reasoningEffort: overrides.reasoningEffort } : {}),
       // Crash-loop give-up (F-GIVEUP): drop the dead entry (only if it is still THIS handle) so a
       // fresh startAgent respawns, log it loudly, and tell the live screen, which would otherwise sit
       // at "thinking…" forever.

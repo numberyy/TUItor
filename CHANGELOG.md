@@ -4,6 +4,26 @@ All notable changes to TUItor are recorded here. The format is loosely
 [Keep a Changelog](https://keepachangelog.com/). This file is born with v0.2 — the
 first version to expose a public protocol surface worth tracking.
 
+## [Unreleased]
+
+### Changed
+
+- **Per-session `--model` and `--effort` overrides** on `tuitor learn` and `tuitor ask` take effect
+  immediately without restarting `tuitord` (non-secret overrides only).
+- **Code editor ergonomics.** `Tab` indents by 2 spaces inside the code editor (`Esc` or `Shift+Tab`
+  leaves it), and an empty `ctrl-r` run tells you how to print or submit.
+- **Longer explanations.** Raised the `explain` limit from 600 to 1,200 characters.
+
+### Fixed
+
+- **Placement test phase stays accurate** until the learner actually answers the final placement
+  question, and placement multiple-choice questions refuse unmatchable prose instead of dropping it
+  ungraded.
+- **In-lesson re-tests now fire on free-question courses** via a grade-only handoff after the tutor
+  grades a free-text answer.
+- **Failing code tests show thrown runtime errors** to both the learner and the tutor.
+- **`tuitor doctor`** no longer prints a double period when a server error ends in `.`.
+
 ## [0.5.3] — Lessons that teach
 
 ### Changed

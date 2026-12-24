@@ -46,7 +46,9 @@ import {
   placementLength,
   type RunTests,
   refuseTurn,
+  retestAfterGrade,
   retestCard,
+  retestCardAfterGrade,
   stepsAllowed,
   type TurnRow,
   trackConceptsOf,
@@ -302,6 +304,7 @@ export class Registrar {
       turns: rows.length,
       owed: phase !== "done" && turnOwed(rows),
       endsIfCorrect: endsIfCorrect(plan, rows, target),
+      ...(retestAfterGrade(plan, rows, target) ? { retestAfterGrade: true } : {}),
       weakest: weakestOf(plan, rows),
       exchanges: lessonRows(rows)
         .slice(-TRACK_STATE_EXCHANGES)
@@ -421,7 +424,14 @@ export class Registrar {
         this.settleCard(track, graded, last.n, now);
       }
       const q = turn.question;
-      if (q === undefined || phase === "start" || phase === "done") return;
+      if (q === undefined) {
+        if (phase === "teach" && turn.grade) {
+          const card = retestCardAfterGrade(plan, this.turnRows(track), target);
+          if (card) this.askAgain(track, session, turn.turn, card.n, "teach", now);
+        }
+        return;
+      }
+      if (phase === "start" || phase === "done") return;
       this.db
         .query(
           `INSERT INTO turns (track_id, n, session_id, phase, concept_id, plan, question, explain, asked_ms)

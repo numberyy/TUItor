@@ -74,22 +74,17 @@ export async function startReviewSession(conn: Conn, track: string): Promise<Rev
   // Ctrl-C quits. `q` quits only when neither the composer nor a code card's editor has focus (a
   // letter typed there is an answer). Tab moves focus from the composer to the open code editor if
   // there is one, from there off both, and from there back to the composer.
-  renderer.keyInput.on("keypress", (key: { name: string; ctrl: boolean }) => {
+  renderer.keyInput.on("keypress", (key: { name: string; ctrl: boolean; shift?: boolean }) => {
     const editor = review.codeEditor;
     if (key.ctrl && key.name === "c") stop();
-    else if (key.name === "tab") {
+    else if (editor?.focused === true) {
+      if (key.name === "escape" || (key.name === "tab" && key.shift === true)) editor.blur();
+    } else if (key.name === "tab") {
       if (shell.input?.focused === true) {
         if (editor) editor.focus();
         else shell.input.blur();
-      } else if (editor?.focused === true) editor.blur();
-      else shell.focusInput();
-    } else if (
-      key.name === "q" &&
-      !key.ctrl &&
-      shell.input?.focused !== true &&
-      editor?.focused !== true
-    )
-      stop();
+      } else shell.focusInput();
+    } else if (key.name === "q" && !key.ctrl && shell.input?.focused !== true) stop();
   });
 
   const closeSession = () =>

@@ -121,7 +121,9 @@ export function finalLeft(plan: PlanEntry[], rows: TurnRow[]): string[] {
 // all correct). A miss moves the course back to the teach loop by lowering a level.
 export function phaseOf(plan: PlanEntry[], rows: TurnRow[], target: number): LoopPhase {
   if (plan.length === 0) return "start";
-  const placed = lessonRows(rows).filter((r) => r.phase === "placement").length;
+  const placed = lessonRows(rows).filter(
+    (r) => r.phase === "placement" && r.reply !== undefined,
+  ).length;
   if (placed < placementLength(plan.length)) return "placement";
   if (levelsOf(plan, rows, target).some((c) => c.level < target)) return "teach";
   const run = finalRun(rows);
@@ -376,21 +378,22 @@ export function cardsOf(rows: TurnRow[]): Card[] {
 // in the placement test waits for its lesson): one the learner missed the last time first, else a card
 // of the Concept whose latest Check is the oldest: the one asked again the fewest times, then the one
 // with the highest target (an easy question asked again shows little).
-export function retestCard(
+function pickRetestCard(
   plan: PlanEntry[],
   rows: TurnRow[],
   target: number,
+  allowFree: boolean,
 ): TurnRow | undefined {
   if (phaseOf(plan, rows, target) !== "teach") return undefined;
   const lesson = lessonRows(rows);
   const last = lesson.at(-1);
-  const appGraded =
+  const eligible =
     last !== undefined &&
-    last.question.kind !== "free" &&
+    (allowFree ? last.question.kind === "free" : last.question.kind !== "free") &&
     last.reply !== undefined &&
     last.reply.kind !== "tellMe" &&
     last.verdict !== undefined;
-  if (!appGraded) return undefined;
+  if (!eligible) return undefined;
   const after = Math.max(
     lesson.findLastIndex((r) => r.retestOf !== undefined),
     lesson.findLastIndex((r) => r.phase === "placement"),
@@ -419,6 +422,37 @@ export function retestCard(
       b.question.targetLevel - a.question.targetLevel ||
       byDue(a, b),
   )[0];
+}
+
+export function retestCard(
+  plan: PlanEntry[],
+  rows: TurnRow[],
+  target: number,
+): TurnRow | undefined {
+  return pickRetestCard(plan, rows, target, false);
+}
+
+// The card the app asks again right after the tutor grades a free answer in the teach loop.
+export function retestCardAfterGrade(
+  plan: PlanEntry[],
+  rows: TurnRow[],
+  target: number,
+): TurnRow | undefined {
+  return pickRetestCard(plan, rows, target, true);
+}
+
+// Whether grading the learner's last free answer in teach will immediately trigger a re-test card.
+export function retestAfterGrade(plan: PlanEntry[], rows: TurnRow[], target: number): boolean {
+  const last = lessonRows(rows).at(-1);
+  if (
+    last?.reply?.kind !== "text" ||
+    last.verdict !== undefined ||
+    last.question.kind !== "free" ||
+    last.phase !== "teach"
+  )
+    return false;
+  if (endsIfCorrect(plan, rows, target)) return false;
+  return retestCardAfterGrade(plan, withGrade(rows, "correct"), target) !== undefined;
 }
 
 // The Concepts the learner missed most (up to 3), with the misconceptions their answers showed: the
@@ -468,39 +502,44 @@ export function gradeChoice(question: Question, text: string): Verdict | undefin
 }
 
 // The sandbox source that runs `code` against a code question's tests: the code, then each test in its
-// own try, with the results as the program's final value (a JSON array). The value channel carries the
-// verdict, so console output cannot forge it; the intrinsics the tests need are captured before the
-// code runs, so code that replaces them cannot either.
+// own try, with the results and any thrown error per test as the program's final value (JSON). The
+// value channel carries the verdict, so console output cannot forge it; the intrinsics the tests need
+// are captured before the code runs, so code that replaces them cannot either.
 export function testSource(code: string, tests: string[]): string {
   const thunks = tests.map((t) => `function(){return (${t}\n)}`).join(",");
   return [
-    `const __B=Boolean,__J=JSON.stringify,__T=[${thunks}],__N=__T.length;`,
+    `const __B=Boolean,__J=JSON.stringify,__S=String,__T=[${thunks}],__N=__T.length;`,
     code,
-    ";(function(){var r=[];for(var i=0;i<__N;i++){try{r.push(__B(__T[i]()))}catch(e){r.push(false)}}return __J(r)})()",
+    ";(function(){var p=[],e=[];for(var i=0;i<__N;i++){try{p.push(__B(__T[i]()));e.push(null)}catch(x){p.push(false);e.push(x&&x.message?__S(x.name||'Error')+': '+__S(x.message):__S(x))}}return __J({p:p,e:e})})()",
   ].join("\n");
 }
 
-// The test run read off the sandbox's result: one pass/fail per test, or the error when the code did
-// not run (then every test fails).
+// The test run read off the sandbox's result: one pass/fail per test (and any per-test thrown errors),
+// or the error when the code itself did not run (then every test fails).
 export function testRunOf(
   run: { ok: boolean; value?: string; error?: string },
   count: number,
 ): TestRun {
   const failed = (error: string): TestRun => ({ passed: Array(count).fill(false), error });
   if (!run.ok) return failed(run.error ?? "the code did not run");
-  let passed: unknown;
+  let parsed: unknown;
   try {
-    passed = JSON.parse(run.value ?? "");
+    parsed = JSON.parse(run.value ?? "");
   } catch {
     return failed("the tests did not finish");
   }
-  if (
-    !Array.isArray(passed) ||
-    passed.length !== count ||
-    !passed.every((p) => typeof p === "boolean")
-  )
+  const isBoolArray = (v: unknown): v is boolean[] =>
+    Array.isArray(v) && v.length === count && v.every((p) => typeof p === "boolean");
+  if (isBoolArray(parsed)) return { passed: parsed };
+  if (typeof parsed !== "object" || parsed === null || !("p" in parsed))
     return failed("the tests did not finish");
-  return { passed };
+  const { p, e } = parsed as { p: unknown; e?: unknown };
+  if (!isBoolArray(p)) return failed("the tests did not finish");
+  const errors =
+    Array.isArray(e) && e.length === count && e.every((x) => x === null || typeof x === "string")
+      ? (e as (string | null)[])
+      : undefined;
+  return errors?.some((x) => x !== null) ? { passed: p, errors } : { passed: p };
 }
 
 // Runs `code` against a code question's tests (the daemon backs it with the sandbox).
@@ -528,10 +567,12 @@ export function gradeReply(
     const verdict = gradeChoice(open.question, reply.text);
     if (verdict !== undefined) return { verdict };
   }
-  if (tested && open.question.kind === "mcq")
+  if ((tested || open.phase === "placement") && open.question.kind === "mcq")
     return {
       refuse:
-        "this is a test question: pick one of the options (a letter, a number or the option text)",
+        open.phase === "placement"
+          ? 'pick one of the options (a letter, a number or the option text), or say "just tell me"'
+          : "this is a test question: pick one of the options (a letter, a number or the option text)",
     };
   if (tested && open.question.kind === "code")
     return {
@@ -587,6 +628,15 @@ export function refuseTurn(
       return "your grade completes the course: send only the grade, with no question and no explain";
     return undefined;
   }
+  if (
+    turn.grade !== undefined &&
+    phase === "teach" &&
+    retestCardAfterGrade(fullPlan, graded, target) !== undefined
+  ) {
+    if (q !== undefined || (turn.explain ?? "").length > 0)
+      return "a re-test is due after your grade: send only the grade, with no question and no explain";
+    return undefined;
+  }
   if (q === undefined)
     return "send the next question (leave it out only when your grade completes the course)";
   if (!ids.includes(q.concept))
@@ -608,7 +658,13 @@ export function refuseTurn(
     const answer = runTests(q.modelAnswer, task);
     if (answer.error !== undefined)
       return `your modelAnswer must pass every test, but it did not run: ${answer.error}`;
-    const failing = task.tests.filter((_, i) => answer.passed[i] !== true);
+    const failing = task.tests
+      .map((t, i) => {
+        if (answer.passed[i] === true) return undefined;
+        const err = answer.errors?.[i];
+        return err ? `${t} (${err})` : t;
+      })
+      .filter((x): x is string => x !== undefined);
     if (failing.length > 0)
       return `your modelAnswer must pass every test; it fails: ${failing.join(" | ")}`;
     if (runTests(task.starter, task).passed.every(Boolean))

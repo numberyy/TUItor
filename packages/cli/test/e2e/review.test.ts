@@ -209,7 +209,7 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
   await again.shows("Were you right?");
   again.say("y");
   await again.shows("card 3 of 3", "Write root(h)", "ctrl-s submit");
-  again.type("\t");
+  again.type("\x1b");
   await again.shows("q quit");
   again.type("\t");
   await again.shows("enter send");
