@@ -89,7 +89,16 @@ describe("forgetTrack", () => {
     };
     const track = `track:${MARK}`;
     const lesson = (id: string, session: string, mark: string) => {
-      call("learnTrack", { track: id, topic: `${mark} topic`, session }, session);
+      call(
+        "learnTrack",
+        {
+          track: id,
+          topic: `${mark} topic`,
+          session,
+          sources: [{ path: `${mark}.py`, language: "python", content: `x = "${mark}_source"` }],
+        },
+        session,
+      );
       const question = { ...freeQuestion("halving"), text: `${mark} q`, modelAnswer: `${mark} a` };
       call("tutorTurn", { turn: 1, plan: PLAN, question }, session, "agent");
       call("answer", { kind: "text", text: `${mark} reply`, turn: 1 }, session);

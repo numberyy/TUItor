@@ -14,7 +14,17 @@ import { codeColors, muted, theme } from "./theme";
 // without fetching remote WASM grammars. Uses the same semantic palette as `codeColors` (theme.ts).
 
 export type HighlightGroup =
-  "comment" | "keyword" | "function" | "string" | "number" | "boolean" | "constant" | "type";
+  | "comment"
+  | "keyword"
+  | "function"
+  | "string"
+  | "number"
+  | "boolean"
+  | "constant"
+  | "type"
+  | "diffAdd"
+  | "diffDel"
+  | "diffHunk";
 
 export type HighlightRange = { start: number; end: number; group: HighlightGroup };
 
@@ -169,10 +179,12 @@ const TITLES: Record<string, string> = {
   sql: "SQL",
   bash: "Bash",
   json: "JSON",
+  diff: "Diff",
 };
 
 export function normalizeLanguage(language: string): string {
   const key = language.trim().toLowerCase();
+  if (key === "diff" || key === "patch") return "diff";
   return ALIASES[key]?.canonical ?? key;
 }
 
@@ -186,6 +198,7 @@ export function languageTitle(language: string): string {
 
 export function languageFromPath(path: string): string {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "diff" || ext === "patch") return "diff";
   return ALIASES[ext]?.canonical ?? (ext || "text");
 }
 
@@ -195,6 +208,29 @@ function specFor(language: string): LangSpec | undefined {
 
 // Tokenize `code` into non-overlapping highlighted ranges for `language`.
 export function highlightRanges(code: string, language: string): HighlightRange[] {
+  if (normalizeLanguage(language) === "diff") {
+    const ranges: HighlightRange[] = [];
+    let pos = 0;
+    for (const line of code.split("\n")) {
+      const end = pos + line.length;
+      if (line.startsWith("@@")) {
+        ranges.push({ start: pos, end, group: "diffHunk" });
+      } else if (
+        line.startsWith("diff --git") ||
+        line.startsWith("index ") ||
+        line.startsWith("--- ") ||
+        line.startsWith("+++ ")
+      ) {
+        ranges.push({ start: pos, end, group: "comment" });
+      } else if (line.startsWith("+")) {
+        ranges.push({ start: pos, end, group: "diffAdd" });
+      } else if (line.startsWith("-")) {
+        ranges.push({ start: pos, end, group: "diffDel" });
+      }
+      pos = end + 1;
+    }
+    return ranges;
+  }
   const spec = specFor(language);
   if (!spec) return [];
   const ranges: HighlightRange[] = [];
@@ -326,6 +362,9 @@ export function highlightRanges(code: string, language: string): HighlightRange[
 }
 
 function colorOf(group: HighlightGroup): string {
+  if (group === "diffAdd") return theme.correct;
+  if (group === "diffDel") return theme.wrong;
+  if (group === "diffHunk") return theme.accent;
   return codeColors[group]?.fg ?? theme.text;
 }
 

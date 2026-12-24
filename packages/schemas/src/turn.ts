@@ -70,6 +70,28 @@ export const CodeSnippet = z.object({
 });
 export type CodeSnippet = z.infer<typeof CodeSnippet>;
 
+// A source file attached to a code-grounded Track (`tuitor learn --file / --dir / --diff`).
+export const TrackSource = z.object({
+  path: z.string().min(1).max(260),
+  language: z.string().min(1).max(30),
+  content: z.string().min(1).max(60_000),
+});
+export type TrackSource = z.infer<typeof TrackSource>;
+
+// A reference into one of the Track's attached source files; the daemon validates the path and
+// line range and materializes `question.snippet` from the ground-truth source automatically.
+export const SourceRef = z.object({
+  path: z.string().min(1).max(260).describe("exact file path from the course sources"),
+  startLine: z.number().int().min(1).describe("first 1-based line number to display"),
+  endLine: z.number().int().min(1).describe("last 1-based line number to display (inclusive)"),
+  highlightLines: z
+    .array(z.number().int().min(1))
+    .max(20)
+    .optional()
+    .describe("1-based line numbers within startLine..endLine to highlight with a marker"),
+});
+export type SourceRef = z.infer<typeof SourceRef>;
+
 // One step of a question's solution.
 export const SolutionStep = z.object({
   text: z.string().min(1).max(200).describe("one step, plain text"),
@@ -93,6 +115,9 @@ export const Question = z.object({
   picture: Picture.optional().describe("what the learner must look at to answer"),
   snippet: CodeSnippet.optional().describe(
     "read-only code excerpt to read, trace, or critique in any language (stays on the review card)",
+  ),
+  sourceRef: SourceRef.optional().describe(
+    "slice exact lines from the course's attached source files; the app fills snippet automatically",
   ),
   options: z.array(z.string().min(1)).optional().describe("mcq only: 3 to 5 options"),
   answerIndex: z
@@ -330,6 +355,7 @@ export const TrackState = z.object({
   endsIfCorrect: z.boolean(),
   retestAfterGrade: z.boolean().optional(),
   weakest: z.array(WeakArea),
+  sources: z.array(TrackSource).optional(),
   exchanges: z.array(Exchange),
 });
 export type TrackState = z.infer<typeof TrackState>;

@@ -57,6 +57,7 @@ Teaching rules
 - Use mcq for quick checks (3-5 options, exactly one right, set answerIndex). Use free when the learner must explain or apply.
 - Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). question.text asks only for the program: the tests cannot grade a "why". Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions using question.snippet.
 - Use snippet whenever a question asks the learner to read, trace, predict output of, or spot a bug in code of any language (Python, PyTorch, C, C++/CUDA, Rust, Go, JS/TS, SQL, Bash). Put the code in question.snippet (with language, optional filename, startLine, and highlightLines) — NEVER inside explain or fenced markdown in question.text, because only question.snippet is syntax-highlighted with line numbers and preserved on review cards.
+- Course sources: when the state includes "Course sources", ground the entire course in those files. Build the 4-10 concept plan from the code's actual modules, data flow, invariants, edge cases, and failure modes — not generic textbook definitions. Whenever a question refers to code in those files, set question.sourceRef (path, startLine, endLine, optional highlightLines) instead of copying lines into snippet; the app slices the exact lines from the source file, syntax-highlights them, and keeps them on review cards.
 - Use steps when the question is a problem that takes a procedure of 2 to 6 steps (a calculation, a trace of an algorithm, a derivation), in the teach phase, with kind free. Not for a fact, a definition or an opinion. Send the whole solution of this question, one step each, with the result only in the last step, and put only that result in modelAnswer. The app lets the learner open the first steps, fewer each time, and the learner does the rest: question.text asks for the final result, so that it fits any number of open steps. Then leave a worked example out of explain. At most 2 steps can have a picture.
 - Use picture when a question gives a graph, a tree, links with weights, points or a curve: put that data in the picture, not in the text. Use it also when the learner must look at a shape to answer, or asks for a picture. Other questions need none. The picture must not show the answer. The app shows it between explain and the question text. Use plot for curves and measurements (send points; the app draws the axes) and graph for trees, lists, networks and state machines (send nodes and edges; the app places them). Use drawing, your own SVG, only for what those two cannot show; keep it to a few shapes, because the learner waits while you write it. Use formula, in TeX, for a formula that is hard to read on one line (a fraction, a root, a sum, an integral, a limit, a matrix). In every other field write math as plain text (x², √2, a/b), never TeX.
 - "harder" or "easier" from the learner: change targetLevel by one.
@@ -185,14 +186,26 @@ function conceptLine(c: TrackConcept, targetLevel: number): string {
 // The per-turn user message: the Track's state, the recent exchanges, and what this turn must do.
 export function stateBlock(state: TrackState): string {
   const levels = state.concepts.map((c) => conceptLine(c, state.targetLevel));
-  const lines = [
-    `Topic: ${state.topic}`,
+  const lines = [`Topic: ${state.topic}`];
+  // Course sources stay right after Topic so the prefix stays byte-stable across turns for prompt caching.
+  if (state.sources && state.sources.length > 0) {
+    lines.push("", "Course sources (cite lines with question.sourceRef):");
+    for (const src of state.sources) {
+      const srcLines = src.content.replace(/\r\n/g, "\n").split("\n");
+      lines.push(`--- ${src.path} (${src.language}, ${srcLines.length} lines) ---`);
+      srcLines.forEach((line, i) => {
+        lines.push(`${i + 1}| ${line}`);
+      });
+    }
+    lines.push("");
+  }
+  lines.push(
     `Phase: ${state.phase}${phaseDetail(state)}`,
     `Target level: ${state.targetLevel}`,
     state.concepts.length > 0 ? "Concepts:" : "Concepts: none yet (send the plan)",
     ...levels,
     `Explain allowed: ${state.explainAllowed.length > 0 ? state.explainAllowed.join(", ") : "none"}`,
-  ];
+  );
   const older = state.exchanges.slice(0, -EXCHANGE_WINDOW).filter((e) => e.retestOf === undefined);
   if (older.length > 0)
     lines.push("", "Earlier questions (oldest first):", ...older.map(olderLine));

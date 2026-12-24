@@ -12,6 +12,7 @@ import {
   slugTrack,
   titleTrack,
 } from "./flow";
+import { loadSources, looksLikeGitRev, type SourceOptions } from "./sources";
 import { runStop } from "./stop";
 
 // The tuitor CLI: the command surface, a Dispatch client over the daemon socket. The connect-or-spawn
@@ -100,17 +101,25 @@ function agentOverrides(
 
 function parseSessionArgs(
   args: string[],
-  opts: { mastery?: boolean } = {},
+  opts: { mastery?: boolean; sources?: boolean } = {},
 ): {
   words: string[];
   mastery: boolean;
   model?: string;
   effort?: string;
+  files: string[];
+  dir?: string;
+  diff?: string | true;
+  maxKb?: number;
 } {
   const words: string[] = [];
+  const files: string[] = [];
   let mastery = false;
   let model: string | undefined;
   let effort: string | undefined;
+  let dir: string | undefined;
+  let diff: string | true | undefined;
+  let maxKb: number | undefined;
   let literal = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
@@ -128,11 +137,36 @@ function parseSessionArgs(
     } else if (arg === "--effort" || arg.startsWith("--effort=")) {
       effort = arg.includes("=") ? arg.slice("--effort=".length) : args[++i];
       if (!effort) throw new Error("missing value for --effort");
+    } else if (opts.sources && (arg === "--file" || arg.startsWith("--file="))) {
+      const value = arg.includes("=") ? arg.slice("--file=".length) : args[++i];
+      if (!value) throw new Error("missing value for --file");
+      files.push(value);
+    } else if (opts.sources && (arg === "--dir" || arg.startsWith("--dir="))) {
+      dir = arg.includes("=") ? arg.slice("--dir=".length) : args[++i];
+      if (!dir) throw new Error("missing value for --dir");
+    } else if (opts.sources && arg === "--diff") {
+      const next = args[i + 1];
+      if (next !== undefined && !next.startsWith("--") && looksLikeGitRev(next)) {
+        diff = next;
+        i++;
+      } else {
+        diff = true;
+      }
+    } else if (opts.sources && arg.startsWith("--diff=")) {
+      const value = arg.slice("--diff=".length);
+      diff = value || true;
+    } else if (opts.sources && (arg === "--max-kb" || arg.startsWith("--max-kb="))) {
+      const raw = arg.includes("=") ? arg.slice("--max-kb=".length) : args[++i];
+      const n = Number.parseInt(raw ?? "", 10);
+      if (!Number.isFinite(n) || n < 1 || n > 56) {
+        throw new Error(`--max-kb must be an integer between 1 and 56 (got "${raw ?? ""}")`);
+      }
+      maxKb = n;
     } else {
       words.push(arg);
     }
   }
-  return { words, mastery, model, effort };
+  return { words, mastery, model, effort, files, dir, diff, maxKb };
 }
 
 async function runLiveSession(
@@ -181,11 +215,10 @@ async function runLiveSession(
 export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
-  opts: { mastery?: boolean; model?: string; effort?: string } = {},
+  opts: { mastery?: boolean; model?: string; effort?: string } & SourceOptions = {},
 ): Promise<void> {
   // Pre-flight BEFORE opening the daemon or writing anything: with no terminal, or a learner with no
-  // setup, the command says why and ends here, so it leaves no empty Track behind (runLiveSession
-  // checks both again, but only after `learn` has written the Track).
+  // setup, or bad source paths, the command says why and ends here, leaving no empty Track behind.
   needTerminal();
   const overrides = agentOverrides(env, opts);
   const effectiveEnv = {
@@ -196,6 +229,13 @@ export async function runLearn(
       : {}),
   };
   if (!tutorConfiguredOrReport(effectiveEnv)) process.exit(1);
+  const hasSources =
+    (opts.files?.length ?? 0) > 0 || opts.dir !== undefined || opts.diff !== undefined;
+  const loaded = hasSources ? loadSources(opts) : undefined;
+  const effectiveTopic = topic || loaded?.derivedTopic || "";
+  if (!effectiveTopic) {
+    throw new Error('give a topic or --file / --dir / --diff (e.g. tuitor learn "Binary search")');
+  }
   const deps = liveDeps();
   const session = deps.sessionId();
   const conn = await connectOrSpawn(env);
@@ -203,18 +243,16 @@ export async function runLearn(
   // Posture "teach": the Socratic loop. `--mastery` aims for level 5 instead of 4.
   const opened = await learn(
     caller,
-    topic,
+    effectiveTopic,
     { ...deps, sessionId: () => session },
     opts.mastery ? 5 : undefined,
+    loaded?.sources,
   );
-  await runLiveSession(
-    conn,
-    session,
-    undefined,
-    env,
-    opened.steered ? [steeringNotice(opened.steered)] : [],
-    opts,
-  );
+  const notices = [
+    ...(loaded ? [loaded.notice] : []),
+    ...(opened.steered ? [steeringNotice(opened.steered)] : []),
+  ];
+  await runLiveSession(conn, session, undefined, env, notices, opts);
   disconnect(conn);
 }
 
@@ -482,7 +520,7 @@ const HELP = `tuitor — a Socratic tutor in your terminal (pre-release — \`tu
 
 usage:
   tuitor                   home: your courses (overall level + due cards); pick one to continue
-  tuitor learn "<topic>" [--mastery] [--model <id>] [--effort <level>]  start or continue a course
+  tuitor learn [topic] [--file <path>] [--dir <path>] [--diff [rev]] [--mastery] [--model <id>] [--effort <level>]  start or continue a course
   tuitor ask "<question>" [--model <id>] [--effort <level>]             a quick answer in plain text; records nothing
   tuitor resume            continue your most recent course
   tuitor review            review your due cards offline, with zero tokens (no tutor needed)
@@ -539,16 +577,24 @@ if (import.meta.main) {
       const { runMcp } = await import("./mcp");
       await runMcp();
     } else if (cmd === "learn") {
-      const parsed = parseSessionArgs(rest, { mastery: true });
+      const parsed = parseSessionArgs(rest, { mastery: true, sources: true });
       const topic = parsed.words.join(" ").trim();
-      if (!topic) {
-        process.stderr.write('usage: tuitor learn "<topic>" [--mastery]\n');
+      const hasSources =
+        parsed.files.length > 0 || parsed.dir !== undefined || parsed.diff !== undefined;
+      if (!topic && !hasSources) {
+        process.stderr.write(
+          'usage: tuitor learn "<topic>" [--file <path>] [--dir <path>] [--diff [rev]] [--mastery]\n',
+        );
         process.exit(2);
       }
       await runLearn(topic, process.env, {
         mastery: parsed.mastery,
         model: parsed.model,
         effort: parsed.effort,
+        files: parsed.files,
+        dir: parsed.dir,
+        diff: parsed.diff,
+        maxKb: parsed.maxKb,
       });
     } else if (cmd === "ask") {
       // `tuitor ask "<question>"`: the quick-answer posture (G1). The question is the remaining args

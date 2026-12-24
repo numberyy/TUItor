@@ -638,6 +638,47 @@ describe("refuseTurn — the rules a model turn must pass", () => {
     ).toContain("highlightLine 9 is outside");
   });
 
+  test("sourceRef validates path, bounds, and highlightLines against attached track sources", () => {
+    const sources = [
+      {
+        path: "attn.py",
+        language: "python",
+        content: "def sdpa(q, k, v):\n    scores = q @ k.T\n    return softmax(scores) @ v",
+      },
+    ];
+    const withRef = (sourceRef: {
+      path: string;
+      startLine: number;
+      endLine: number;
+      highlightLines?: number[];
+    }) =>
+      refuseTurn(
+        [],
+        [],
+        T,
+        { ...start, question: q("halving", 1, { sourceRef }) },
+        undefined,
+        sources,
+      );
+    expect(
+      withRef({ path: "attn.py", startLine: 2, endLine: 3, highlightLines: [2] }),
+    ).toBeUndefined();
+    expect(withRef({ path: "nope.py", startLine: 1, endLine: 2 })).toContain(
+      "not in the course sources",
+    );
+    expect(withRef({ path: "attn.py", startLine: 1, endLine: 9 })).toContain("exceed");
+    expect(withRef({ path: "attn.py", startLine: 3, endLine: 2 })).toContain("must be <=");
+    expect(withRef({ path: "attn.py", startLine: 2, endLine: 3, highlightLines: [1] })).toContain(
+      "outside the selected lines",
+    );
+    expect(
+      refuseTurn([], [], T, {
+        ...start,
+        question: q("halving", 1, { sourceRef: { path: "attn.py", startLine: 1, endLine: 2 } }),
+      }),
+    ).toContain("attached source files");
+  });
+
   test("the first turn must carry the plan, and only the first", () => {
     expect(refuseTurn([], [], T, start)).toBeUndefined();
     expect(refuseTurn([], [], T, { turn: 1, question: q("halving") })).toContain(

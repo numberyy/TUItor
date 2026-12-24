@@ -1,5 +1,6 @@
 import { refusePicture } from "@tuitor/picture";
 import type {
+  CodeSnippet,
   CodeTask,
   ConceptLevel,
   FsrsGrade,
@@ -10,8 +11,10 @@ import type {
   QuestionForm,
   Reply,
   RowPhase,
+  SourceRef,
   TestRun,
   TrackConcept,
+  TrackSource,
   TutorTurn,
   Verdict,
   WeakArea,
@@ -581,6 +584,69 @@ export function gradeReply(
   return {};
 }
 
+export const MAX_SOURCE_REF_LINES = 80;
+const MAX_SNIPPET_CHARS = 4000;
+
+// Validate a `sourceRef` against the Track's attached source files and slice the exact lines into
+// a `CodeSnippet`. The daemon runs this so the model never hallucinates code and every review card
+// keeps the exact excerpt verbatim.
+export function materializeSnippet(
+  ref: SourceRef,
+  sources: readonly TrackSource[],
+): { snippet: CodeSnippet } | { error: string } {
+  if (sources.length === 0) {
+    return { error: "sourceRef is only allowed when the course has attached source files" };
+  }
+  const src = sources.find((s) => s.path === ref.path);
+  if (!src) {
+    return {
+      error: `sourceRef path "${ref.path}" is not in the course sources (available: ${sources.map((s) => s.path).join(", ")})`,
+    };
+  }
+  const lines = src.content.replace(/\r\n/g, "\n").split("\n");
+  if (ref.startLine > ref.endLine) {
+    return {
+      error: `sourceRef startLine (${ref.startLine}) must be <= endLine (${ref.endLine})`,
+    };
+  }
+  if (ref.endLine > lines.length) {
+    return {
+      error: `sourceRef lines ${ref.startLine}..${ref.endLine} exceed "${ref.path}" (${lines.length} lines)`,
+    };
+  }
+  if (ref.endLine - ref.startLine + 1 > MAX_SOURCE_REF_LINES) {
+    return {
+      error: `sourceRef selects ${ref.endLine - ref.startLine + 1} lines; at most ${MAX_SOURCE_REF_LINES} lines may be shown at once`,
+    };
+  }
+  const outOfRange = (ref.highlightLines ?? []).find((l) => l < ref.startLine || l > ref.endLine);
+  if (outOfRange !== undefined) {
+    return {
+      error: `sourceRef highlightLine ${outOfRange} is outside the selected lines (${ref.startLine}..${ref.endLine})`,
+    };
+  }
+  const code = lines.slice(ref.startLine - 1, ref.endLine).join("\n");
+  if (code.trim().length === 0) {
+    return {
+      error: `sourceRef ${ref.path}:${ref.startLine}..${ref.endLine} selects only blank lines`,
+    };
+  }
+  if (code.length > MAX_SNIPPET_CHARS) {
+    return {
+      error: `sourceRef slice exceeds ${MAX_SNIPPET_CHARS} characters; pick a smaller line range`,
+    };
+  }
+  return {
+    snippet: {
+      language: src.language,
+      filename: src.path,
+      startLine: ref.startLine,
+      ...(ref.highlightLines?.length ? { highlightLines: ref.highlightLines } : {}),
+      code,
+    },
+  };
+}
+
 // Check one model turn against the rules. Returns the refusal reason, or undefined when the turn
 // may be recorded. `plan` is the Track's plan before this turn (empty in the start phase). A code
 // question needs `runTests`: its model answer must pass every test, and its starter must fail one. Each
@@ -591,6 +657,7 @@ export function refuseTurn(
   target: number,
   turn: TutorTurn & { turn: number },
   runTests?: RunTests,
+  sources: readonly TrackSource[] = [],
 ): string | undefined {
   if (phaseOf(plan, rows, target) === "done")
     return "the course is complete: there is no next turn";
@@ -675,6 +742,10 @@ export function refuseTurn(
     if (phase !== "teach") return "a question has steps only in the teach phase: leave steps out";
     if (q.steps.filter((s) => s.picture !== undefined).length > MAX_STEP_PICTURES)
       return `at most ${MAX_STEP_PICTURES} steps can have a picture`;
+  }
+  if (q.sourceRef !== undefined) {
+    const sliced = materializeSnippet(q.sourceRef, sources);
+    if ("error" in sliced) return sliced.error;
   }
   if (q.snippet !== undefined) {
     const lineCount = q.snippet.code.replace(/\r\n/g, "\n").split("\n").length;
