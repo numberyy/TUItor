@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CodeTask, PlanEntry, Question, Reply, TestRun, Verdict } from "@tuitor/schemas";
 import {
+  cardsOf,
   checksOf,
   endsIfCorrect,
   explainAllowed,
@@ -893,6 +894,38 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
       retestOf: 1,
     });
     expect(makesCard(retest, 3)).toBe(false);
+  });
+
+  test("a concept keeps its two hardest cards, the newest first, and each one the learner missed", () => {
+    const card = (concept: string, level: number, verdict: Verdict = "correct") => ({
+      phase: "teach" as const,
+      question: q(concept, level),
+      reply: said("a"),
+      verdict,
+      dueMs: 100,
+    });
+    const repeat = (of: number, verdict: Verdict) => ({
+      ...card("halving", 1, verdict),
+      phase: "review" as const,
+      retestOf: of,
+      dueMs: undefined,
+    });
+    const kept = (...more: Omit<TurnRow, "n">[]) =>
+      cardsOf(append([], ...more))
+        .map((c) => c.n)
+        .sort((a, b) => a - b);
+    const lesson = [
+      card("halving", 1),
+      card("halving", 1, "wrong"),
+      card("halving", 3),
+      card("halving", 2),
+      card("halving", 3),
+      card("bounds", 1),
+    ];
+    expect(kept(...lesson)).toEqual([2, 3, 5, 6]);
+    expect(kept(...lesson, card("halving", 3))).toEqual([2, 5, 6, 7]);
+    expect(kept(...lesson, repeat(4, "partial"), repeat(4, "correct"))).toEqual([2, 3, 4, 5, 6]);
+    expect(kept(...lesson, { ...card("halving", 4), dueMs: undefined })).toEqual([2, 3, 5, 6]);
   });
 
   test("after RETEST_EVERY teach questions the app re-tests a card on another concept, a missed one first", () => {

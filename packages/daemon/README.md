@@ -15,7 +15,7 @@ are clients; every call passes through one typed **Dispatch** seam.
   screen is built from (`trackState`, `skillMap`, `tracks`, `dueCards`). The clock is injected
   (ADR-0010) — no ambient `Date.now`, so recorded sessions replay byte-identically.
 - **turn-rules.ts** — the teaching rules as pure functions over a Track's rows: the phase, each
-  Concept's Level, what makes a card, and the reason a tutor turn is refused (a placement question
+  Concept's Level, which cards come back, and the reason a tutor turn is refused (a placement question
   may not explain; a level needs two right answers, one of them unprompted; a re-test or review miss
   lowers it). Also the code-question test harness (`testSource`), which captures the built-ins the
   tests use before the learner's code runs.

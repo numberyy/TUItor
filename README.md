@@ -2,10 +2,9 @@
 
 **A Socratic tutor in your terminal.** Name a topic and the tutor teaches it one question at a
 time: a short placement test finds what you already know, then it asks, grades and explains on a
-skill map of levels 0 to 5 until a final test. Each question you answer with no help becomes a card
-that comes back for review right before you'd forget it (a miss comes back soon; FSRS scheduling on
-local SQLite). Everything stays on your
-machine except the model call itself.
+skill map of levels 0 to 5 until a final test. The hardest questions of each concept, and the ones you
+missed, become cards that come back for review right before you'd forget them (a miss comes back soon;
+FSRS scheduling on local SQLite). Everything stays on your machine except the model call itself.
 
 > **Status: v0.5.2, pre-release.** The Socratic loop works end to end, runs on ChatGPT/Codex or an
 > Anthropic key, and review runs **offline with zero tokens**. v0.5.0 replaced the earlier
@@ -21,9 +20,9 @@ machine except the model call itself.
   answers, one of them given with no help).
 - **It shows you how, then you do it.** A problem can have its solution in steps: you open the first
   ones and do the rest, and each right answer leaves more of the next one to you.
-- **It remembers you.** A right answer you gave on your own becomes a card. Cards come back in the
-  lesson (re-tests) and in `tuitor review`; a miss lowers that concept's level, so the next lesson
-  goes back to it.
+- **It remembers you.** Questions you answered on your own come back as cards: the two hardest of each
+  concept, and each one you missed. You see them in the lesson (re-tests) and in `tuitor review`; a
+  miss lowers that concept's level, so the next lesson goes back to it.
 - **It grades code by running it.** For JavaScript or TypeScript the tutor can ask you to write a
   small program in an editor; the app runs the question's tests on your code in a WASM sandbox and
   grades it, with no model call.

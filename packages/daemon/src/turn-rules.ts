@@ -37,9 +37,12 @@ export type TurnRow = {
   misconception?: string;
   // The card (its turn) this row asked again.
   retestOf?: number;
-  // Set on a card: when it is due next.
+  // Set on a card: when it is due next (`cardsOf` says which cards still come back).
   dueMs?: number;
 };
+
+// A row that is a card.
+export type Card = TurnRow & { dueMs: number };
 
 // A Check: one graded answer, with `prompted` true when the tutor explained this Concept, or the
 // learner said "just tell me" or opened a step of a solution on it, since the previous Check on it.
@@ -60,6 +63,9 @@ export type Check = {
 
 export const MIN_PLACEMENT = 3;
 export const MAX_PLACEMENT = 5;
+// A Concept keeps this many cards, next to the ones the learner missed.
+const CARDS_PER_CONCEPT = 2;
+
 // The app asks a card again in the lesson after this many teach questions.
 export const RETEST_EVERY = 5;
 
@@ -343,6 +349,26 @@ export function makesCard(rows: TurnRow[], n: number): boolean {
   return checksOf(rows).find((c) => c.n === n)?.prompted === false;
 }
 
+// The cards that come back, in a re-test and in `tuitor review`: of each Concept the CARDS_PER_CONCEPT
+// hardest (the newest first when equal), and each one the learner ever missed. An easier question on
+// the same Concept that they answered right adds work and shows little.
+export function cardsOf(rows: TurnRow[]): Card[] {
+  const missed = new Set(
+    rows
+      .filter((r) => r.verdict !== undefined && r.verdict !== "correct")
+      .map((r) => r.retestOf ?? r.n),
+  );
+  const kept = new Map<string, number>();
+  return rows
+    .filter((r): r is Card => r.dueMs !== undefined)
+    .sort((a, b) => b.question.targetLevel - a.question.targetLevel || b.n - a.n)
+    .filter((card) => {
+      const place = (kept.get(card.question.concept) ?? 0) + 1;
+      kept.set(card.question.concept, place);
+      return place <= CARDS_PER_CONCEPT || missed.has(card.n);
+    });
+}
+
 // The card the app asks again in the lesson, with no model call (spec 12 §6.5): in the teach loop,
 // right after the app graded an answer (a multiple-choice option or code; a typed answer waits for the
 // tutor's grade, which comes with the tutor's next question), and RETEST_EVERY questions after the
@@ -369,13 +395,11 @@ export function retestCard(
     lesson.findLastIndex((r) => r.phase === "placement"),
   );
   if (lesson.length - 1 - after < RETEST_EVERY) return undefined;
-  const cards = rows.filter(
-    (r) => r.dueMs !== undefined && r.question.concept !== last.question.concept,
-  );
+  const cards = cardsOf(rows).filter((c) => c.question.concept !== last.question.concept);
   const lastVerdict = (card: TurnRow) =>
     rows.findLast((r) => (r.n === card.n || r.retestOf === card.n) && r.verdict !== undefined)
       ?.verdict;
-  const byDue = (a: TurnRow, b: TurnRow) => (a.dueMs ?? 0) - (b.dueMs ?? 0);
+  const byDue = (a: Card, b: Card) => a.dueMs - b.dueMs;
   const missed = cards.filter((c) => lastVerdict(c) !== "correct").sort(byDue);
   if (missed[0] !== undefined) return missed[0];
   const lastCheck = (concept: string) =>
