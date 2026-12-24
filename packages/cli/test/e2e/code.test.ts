@@ -127,7 +127,11 @@ test("a failing code test shows its thrown runtime error to both learner and tut
   const lesson = learner.run(["learn", "Strings", "--effort", "medium"], TALL);
   await lesson.shows("Write twice(s).", "ctrl-s submit");
   lesson.type(`${DOWN}${HOME}throw new Error("boom"); ${SUBMIT}`);
-  await lesson.shows("0 of 2 tests pass", '✗ twice("") === "" — Error: boom');
+  await lesson.shows(
+    "0 of 2 tests pass",
+    '✗ twice("") === "" — Error: boom',
+    "Which key goes first?",
+  );
   expect(told(2)).toContain('fails: twice("") === "" (Error: boom)');
   expect((learner.requests[0]?.body.reasoning as { effort?: string } | undefined)?.effort).toBe(
     "medium",
