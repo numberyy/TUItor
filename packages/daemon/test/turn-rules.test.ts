@@ -740,6 +740,12 @@ describe("refuseTurn — the rules a model turn must pass", () => {
     expect(refuseTurn(PLAN, leveled, T, { ...explainBounds, question: q("halving", 3) })).toContain(
       "not allowed",
     );
+    // Neither a grade nor an answer: the tutor forgot the grade.
+    const forgot = { turn: explainBounds.turn, question: explainBounds.question };
+    expect(refuseTurn(PLAN, leveled, T, forgot)).toContain("the learner's reply has no grade");
+    expect(
+      refuseTurn(PLAN, leveled, T, { ...forgot, grade: { verdict: "correct" } }),
+    ).toBeUndefined();
   });
 });
 

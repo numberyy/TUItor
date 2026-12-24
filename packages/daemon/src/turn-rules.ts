@@ -545,6 +545,8 @@ export function refuseTurn(
           : "there is no typed answer to a free question to grade";
   } else if (typedAnswer && (last.phase === "final" || last.retestOf !== undefined)) {
     return "grade the learner's reply: a test question is always graded (a reply that does not answer it is wrong)";
+  } else if (typedAnswer && last.phase === "teach" && !turn.explain) {
+    return "the learner's reply has no grade: grade it, or, when it is a question or a request and not an answer, answer it in explain";
   }
   const graded = withGrade(rows, turn.grade?.verdict);
   const phase = phaseOf(fullPlan, graded, target);

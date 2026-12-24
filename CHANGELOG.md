@@ -26,6 +26,8 @@ first version to expose a public protocol surface worth tracking.
 
 - **`tuitor review` shows the right answer after a miss** on a multiple-choice or a code card. Before,
   it said only "Not right".
+- **Each answer you type in a lesson gets a grade.** The tutor could forget it: then you saw no result,
+  and your next answer counted as helped. Now the app gives such a turn back to the tutor.
 
 ## [0.5.2] — A mastery course can end
 
