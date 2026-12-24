@@ -1,8 +1,21 @@
 import { fg, StyledText, type TextareaRenderable } from "@opentui/core";
-import type { DueCard, ReviewCardParams, ReviewCardResult, Verdict } from "@tuitor/schemas";
+import type {
+  DueCard,
+  Question,
+  ReviewCardParams,
+  ReviewCardResult,
+  Verdict,
+} from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { CODE_KEYS, CodeBox } from "./codebox";
-import { OPTION_LETTERS, printChange, printQuestion, printTestRun, printVerdict } from "./lesson";
+import {
+  OPTION_LETTERS,
+  optionText,
+  printChange,
+  printQuestion,
+  printTestRun,
+  printVerdict,
+} from "./lesson";
 import type { Shell } from "./shell";
 import { headerLine } from "./skillmap";
 import { keyHints, muted, prose, theme } from "./theme";
@@ -127,6 +140,7 @@ export class CardReview {
     printVerdict(this.shell, graded.verdict);
     if (card !== undefined && graded.run !== undefined)
       printTestRun(this.shell, card.question, graded.run);
+    if (card !== undefined && graded.verdict !== "correct") this.printRightAnswer(card.question);
     for (const c of graded.changes) printChange(this.shell, c);
     this.tally.reviewed += 1;
     if (graded.verdict === "correct") this.tally.right += 1;
@@ -134,6 +148,16 @@ export class CardReview {
     this.index += 1;
     this.answered(this.tally);
     this.ask();
+  }
+
+  // After a miss: with no right answer on the screen, a wrong option can stay in the learner's memory.
+  // A free card showed its model answer before the learner graded it.
+  private printRightAnswer(q: Question): void {
+    if (q.kind === "free") return;
+    this.shell.printLine(muted("The right answer:"));
+    this.shell.printLine(
+      q.kind === "code" ? { code: q.modelAnswer } : optionText(q, q.answerIndex ?? 0),
+    );
   }
 
   private ask(): void {

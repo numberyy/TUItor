@@ -61,7 +61,42 @@ test("a concept at level 4 of a target 5 course shows the forms that level 5 sti
   expect(block).toContain(
     "- bounds (lo and hi): level 4; for level 5 it still needs a right answer at target 5 to a question of form edge (an edge case) and to one of form explain (the learner teaches it back)\n",
   );
-  expect(block).toContain("- invariant (target stays in range): level 0, placement says 3?\n");
+  expect(block).toContain(
+    "- invariant (target stays in range): level 0, placement says 3?; go on at target 3\n",
+  );
+});
+
+test("a placement level says where to go on: not above the course's target, and not once it is there", () => {
+  const placed = (level: number) =>
+    stateBlock({
+      ...FINAL,
+      concepts: [{ id: "bounds", label: "lo and hi", level, provisional: 5 }],
+    });
+  expect(placed(0)).toContain("level 0, placement says 5?; go on at target 4\n");
+  expect(placed(4)).toContain("level 4, placement says 5?\n");
+});
+
+test("a question from before the last 12 is one line with its result, so the tutor does not ask it again", () => {
+  const asked = (turn: number, text: string, extra: object = {}) => ({
+    turn,
+    phase: "teach" as const,
+    question: { ...question("halving"), text },
+    reply: { kind: "text" as const, text: "x" },
+    verdict: "correct" as const,
+    ...extra,
+  });
+  const block = stateBlock({
+    ...FINAL,
+    exchanges: [
+      asked(1, "Which half goes?", { verdict: "wrong", misconception: "keeps both halves" }),
+      asked(2, "Which half goes?", { retestOf: 1 }),
+      asked(3, "w".repeat(200)),
+      ...Array.from({ length: 12 }, (_, i) => asked(i + 4, `Question ${i + 4}?`)),
+    ],
+  });
+  expect(block).toContain(
+    `Earlier questions (oldest first):\n#1 halving, target 4, wrong (keeps both halves): Which half goes?\n#3 halving, target 4, correct: ${"w".repeat(120)} …\n\nRecent exchanges (oldest first):\n#4 [teach]`,
+  );
 });
 
 test("the last answer of the final test: a correct grade alone completes the course", () => {

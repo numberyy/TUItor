@@ -366,6 +366,10 @@ describe("explain allowance (spec 12 §6.3)", () => {
       ["teach", q("invariant", 3), tellMe],
     );
     expect(explainAllowed(PLAN, told, T)).toEqual(["invariant"]);
+    // A message to a question that the app grades is a question from the learner.
+    const mcq = q("bounds", 3, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 });
+    const asks = append(leveled, { phase: "teach", question: mcq, reply: said("what is mid?") });
+    expect(explainAllowed(PLAN, asks, T)).toEqual(["bounds"]);
   });
 });
 
@@ -710,7 +714,7 @@ describe("refuseTurn — the rules a model turn must pass", () => {
     ).toBeUndefined();
   });
 
-  test("explain in teach only where allowed — and the turn's own grade counts as the second miss", () => {
+  test("explain in teach: after a second miss with the turn's own grade, or to answer the learner's question", () => {
     const leveled = rows(
       ["placement", q("halving", 2), said("a"), "correct"],
       ["placement", q("invariant", 2), said("a"), "correct"],
@@ -725,10 +729,17 @@ describe("refuseTurn — the rules a model turn must pass", () => {
       explain: "lo moves past mid because…",
       question: q("bounds", 3),
     };
-    expect(refuseTurn(PLAN, leveled, T, explainBounds)).toContain("not allowed");
+    expect(
+      refuseTurn(PLAN, leveled, T, { ...explainBounds, grade: { verdict: "correct" } }),
+    ).toContain("not allowed");
     expect(
       refuseTurn(PLAN, leveled, T, { ...explainBounds, grade: { verdict: "wrong" } }),
     ).toBeUndefined();
+    // No grade: the typed reply was a question. It gets an answer on its own concept only.
+    expect(refuseTurn(PLAN, leveled, T, explainBounds)).toBeUndefined();
+    expect(refuseTurn(PLAN, leveled, T, { ...explainBounds, question: q("halving", 3) })).toContain(
+      "not allowed",
+    );
   });
 });
 
@@ -916,6 +927,38 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
       reply: said("x"),
     });
     expect(retestCard(PLAN, typed, T)).toBeUndefined();
+  });
+
+  test("a re-test asks the hardest card of the concept that was not asked again yet", () => {
+    const right = (concept: string, level: number, extra: Partial<Omit<TurnRow, "n">> = {}) => ({
+      phase: "teach" as const,
+      question: q(concept, level),
+      reply: said("a"),
+      verdict: "correct" as const,
+      dueMs: level * 1_000,
+      ...extra,
+    });
+    const last = right("halving", 1, {
+      question: q("halving", 1, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 }),
+      reply: said("A"),
+    });
+    const lesson = [
+      right("bounds", 1, { phase: "placement" }),
+      ...["halving", "invariant", "complexity"].map((c) => right(c, 1, { phase: "placement" })),
+      right("bounds", 2),
+      right("bounds", 3),
+      ...["invariant", "complexity", "halving"].map((c) => right(c, 2)),
+    ];
+    const first = append([], ...lesson, last);
+    expect(retestCard(PLAN, first, T)?.n).toBe(6);
+    const again = append(
+      [],
+      ...lesson,
+      right("bounds", 3, { retestOf: 6, dueMs: undefined }),
+      ...["invariant", "complexity", "invariant", "complexity"].map((c) => right(c, 2)),
+      last,
+    );
+    expect(retestCard(PLAN, again, T)?.n).toBe(5);
   });
 
   test("the weakest areas are the concepts with the most misses, with their misconceptions", () => {

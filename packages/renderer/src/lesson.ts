@@ -330,16 +330,20 @@ export function printQuestion(shell: Shell, q: Question, label: string, explain?
   if (q.picture) parts.push({ picture: q.picture }, muted(""));
   parts.push(prose(q.text, true));
   if (q.options) parts.push(muted(""));
-  (q.options ?? []).forEach((option, i) => {
-    parts.push(
-      new StyledText([bold(fg(theme.accent)(`${OPTION_LETTERS[i]}  `)), ...prose(option).chunks]),
-    );
+  (q.options ?? []).forEach((_, i) => {
+    parts.push(optionText(q, i));
   });
   if (q.code !== undefined) {
     parts.push(muted(""), muted("The app runs these tests on your code:"));
     parts.push({ code: q.code.tests.map((test) => `  ${test}`).join("\n") });
   }
   return shell.printBlock(parts, true);
+}
+
+// Option `i` of a multiple-choice question, with its letter.
+export function optionText(q: Question, i: number): StyledText {
+  const letter = bold(fg(theme.accent)(`${OPTION_LETTERS[i]}  `));
+  return new StyledText([letter, ...prose(q.options?.[i] ?? "").chunks]);
 }
 
 // Steps `from` to `to` of a question's solution, each with its number.

@@ -4,6 +4,29 @@ All notable changes to TUItor are recorded here. The format is loosely
 [Keep a Changelog](https://keepachangelog.com/). This file is born with v0.2 — the
 first version to expose a public protocol surface worth tracking.
 
+## [Unreleased]
+
+### Changed
+
+- **A course goes on from your placement level.** The tutor started every concept again at level 1,
+  also when the placement test showed level 3 or 4. Now it goes on at that level, and one more right
+  answer confirms it.
+- **Your question gets an answer.** While it teaches, the tutor may now explain when you ask
+  something, on the concept of the open question. Before, it could often answer only with another
+  question. The next answer then counts as prompted, so a level is still earned.
+- **New material is taught, not only tested.** If you do not know a new concept, the tutor explains it
+  with a small example first. A learner who is lost gets a simpler explanation and an easier question.
+- **Graphs, trees and curves come as a picture,** not as a list in the text of the question.
+- **The tutor sees your earlier questions** (up to 40) with their results, so it does not ask the same
+  one again.
+- **A re-test asks the hardest question that did not come back yet.** Before, it mostly asked the
+  first, easy questions of the placement test again.
+
+### Fixed
+
+- **`tuitor review` shows the right answer after a miss** on a multiple-choice or a code card. Before,
+  it said only "Not right".
+
 ## [0.5.2] — A mastery course can end
 
 ### Fixed

@@ -154,8 +154,7 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
   await review.shows("Not taken: pick one of the options");
   review.say("B");
   await review.shows(
-    "✗ Not right",
-    "shape of the tree: level 2 → 1",
+    "✗ Not right The right answer: A the right one ▼ shape of the tree: level 2 → 1",
     "Where does a new key go first?",
   );
   review.type(CLICK_ON_TRANSCRIPT);
@@ -184,6 +183,8 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
   const end = await review.shows(
     "0 of 2 tests pass",
     "✗ root([7, 3]) === 7",
+    "The right answer:",
+    "const root = (h) => h[0];",
     "shape of the tree: level 1 → 0",
     "Review done: 2 of 5 right.",
     "Review done. Press tab, then q to quit",
