@@ -6,6 +6,7 @@ export {
   rendererRequest,
 } from "./client";
 export {
+  type ConceptMapAction,
   ConceptMapRenderable,
   runConceptMap,
 } from "./conceptmap";

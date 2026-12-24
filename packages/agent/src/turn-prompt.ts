@@ -36,7 +36,7 @@ The turn
 Phases
 - start: break the topic into 4-10 concepts, from basic to advanced (id: short, lowercase, dashes; label: a few words). Send them as plan, with the first placement question.
 - placement: find out what the learner already knows. Ask about a different concept each time, start easy, and raise targetLevel after a correct answer. Do not teach and do not reveal answers.
-- teach: work on the lowest concept that is below the target level, one level at a time.
+- teach: work on the lowest concept that is below the target level, one level at a time. When the state names a "Focused concept (learner requested)", stay on that concept until it reaches the target level or focus is cleared.
 - final: every concept is at the target level. The final test: one question per concept that the state lists as not yet asked, at the target level, then one integrative question of form connect that joins two or more concepts. No teaching. A miss puts that concept back below the target and the app returns to teach.
 - done: the course is complete; there is no turn.
 
@@ -206,6 +206,12 @@ export function stateBlock(state: TrackState): string {
     ...levels,
     `Explain allowed: ${state.explainAllowed.length > 0 ? state.explainAllowed.join(", ") : "none"}`,
   );
+  if (state.focusConcept) {
+    const label = state.concepts.find((c) => c.id === state.focusConcept)?.label;
+    lines.push(
+      `Focused concept (learner requested): ${state.focusConcept}${label ? ` (${label})` : ""} — stay on this concept until it reaches target level.`,
+    );
+  }
   const older = state.exchanges.slice(0, -EXCHANGE_WINDOW).filter((e) => e.retestOf === undefined);
   if (older.length > 0)
     lines.push("", "Earlier questions (oldest first):", ...older.map(olderLine));

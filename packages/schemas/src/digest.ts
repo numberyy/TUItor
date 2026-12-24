@@ -16,5 +16,9 @@ export const Digest = z.object({
   version: z.literal(DIGEST_VERSION),
   session: z.string(),
   text: z.string(),
+  // "side" wakes the agent for a non-destructive clarification without closing the open question.
+  mode: z.enum(["turn", "side"]).optional(),
+  // Current unsaved editor draft when the learner asks a side clarification during a code question.
+  draft: z.string().optional(),
 });
 export type Digest = z.infer<typeof Digest>;

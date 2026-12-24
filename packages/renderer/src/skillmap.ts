@@ -90,6 +90,16 @@ export function mapColumn(
     );
   line(new StyledText([bold(fg(theme.text)(state.topic))]), true);
   line(muted(phaseText(state)), true);
+  if (state.focusConcept) {
+    const focused = state.concepts.find((c) => c.id === state.focusConcept);
+    line(
+      new StyledText([
+        fg(theme.accent)("Focus: "),
+        fg(theme.text)(focused?.label ?? state.focusConcept),
+      ]),
+      true,
+    );
+  }
   line(muted(""));
   if (state.concepts.length === 0) return box;
   const label = labelWidth(state.concepts, width - ROW_CHROME);

@@ -18,9 +18,12 @@ import {
   SaveDraftParams,
   SessionPosture,
   type SessionUsage,
+  SetFocusParams,
   ShowStepParams,
+  SideQuestionParams,
   TrackSource,
   TutorTurnParams,
+  UpdatePlanParams,
   UsageReport,
 } from "@tuitor/schemas";
 import { z } from "zod";
@@ -75,6 +78,8 @@ type DaemonCtx = {
   runTests: RunTests;
   // Wake the session's agent with the learner's words (staged; flushed after commit).
   wake: (session: string, text: string) => void;
+  // Wake the session's agent for a non-destructive side clarification without closing the open question.
+  wakeSide: (session: string, question: string, draft?: string) => void;
   // Push the Track's new state, with what the call changed on the skill map, to the session's live screen
   // (staged; flushed after commit).
   pushState: (session: string, changes: LevelChange[]) => void;
@@ -149,6 +154,8 @@ const ROUTES = {
       targetLevel: z.number().int().min(1).max(5).optional(),
       // Optional source files attached via `--file`, `--dir`, or `--diff`.
       sources: z.array(TrackSource).max(20).optional(),
+      // Optional concept id or label to focus on an existing course with a plan.
+      focusConcept: z.string().min(1).optional(),
     }),
     handle: ({ reg }, p) => {
       if (p.sources && p.sources.length > 0) {
@@ -165,10 +172,24 @@ const ROUTES = {
         }
       }
       const existed = reg.trackExists(p.track);
+      // Validate `--focus` BEFORE opening any Track or Session so invalid focus leaves no empty Track.
+      let resolvedFocus: string | undefined;
+      if (p.focusConcept !== undefined) {
+        if (!existed) {
+          return refuseResult(
+            "learnTrack",
+            "cannot focus a concept on a new course before it has a plan — start the course first, then use /focus or tuitor model",
+          );
+        }
+        const resolved = reg.resolveConcept(p.track, p.focusConcept);
+        if (!resolved.ok) return resolved;
+        resolvedFocus = resolved.value.id;
+      }
       if (!existed) reg.openTrack(p.track, p.topic);
       reg.openSession(p.session, p.track, p.posture);
       if (p.targetLevel !== undefined) reg.setTargetLevel(p.track, p.targetLevel);
       if (p.sources && p.sources.length > 0) reg.setTrackSources(p.track, p.sources);
+      if (resolvedFocus !== undefined) reg.setFocus(p.track, resolvedFocus);
       return ok({ track: p.track, session: p.session, reopened: existed });
     },
   }),
@@ -251,6 +272,50 @@ const ROUTES = {
       if (shown.ok) daemon.pushState(session, []);
       return shown;
     },
+  }),
+  // sideQuestion: a non-destructive clarifying question (`? <question>`) during the teach phase.
+  // Records side help on the open turn row (so the Check counts as prompted) and wakes the tutor
+  // for a plain-text clarification without closing the open question or editor.
+  sideQuestion: route({
+    params: SideQuestionParams,
+    callers: ["renderer"],
+    handle: ({ reg, daemon }, p, session) => {
+      if (!session) return refuseResult("sideQuestion", "a side question must name its session");
+      const recorded = reg.recordSideHelp(session);
+      if (!recorded.ok) return recorded;
+      daemon.wakeSide(session, p.question, p.draft);
+      return ok({ asked: true, turn: recorded.value.turn });
+    },
+  }),
+  // setFocus: focus a course on one Concept (or null to clear focus).
+  setFocus: route({
+    params: SetFocusParams,
+    callers: ["renderer"],
+    handle: ({ reg, daemon }, p, session) => {
+      const track = p.track ?? (session ? reg.trackOfSession(session) : null);
+      if (!track) return refuseResult("setFocus", "setFocus needs a track or active session");
+      const res = reg.setFocus(track, p.concept);
+      if (res.ok && session) daemon.pushState(session, []);
+      return res;
+    },
+  }),
+  // updatePlan: add or remove a Concept from an active Track's plan (kept within 4..10; refused in final/done).
+  updatePlan: route({
+    params: UpdatePlanParams,
+    callers: ["renderer"],
+    handle: ({ reg, daemon }, p, session) => {
+      const track = p.track ?? (session ? reg.trackOfSession(session) : null);
+      if (!track) return refuseResult("updatePlan", "updatePlan needs a track or active session");
+      const res = reg.updatePlan(track, p);
+      if (res.ok && session) daemon.pushState(session, []);
+      return res;
+    },
+  }),
+  // exportTrack: read-only export of a course's skill map, source list, and graded Q&A cards (`tuitor export`).
+  exportTrack: route({
+    read: true,
+    params: z.object({ track: z.string() }),
+    handle: ({ reg }, p) => reg.exportTrack(p.track),
   }),
   // dueCards: the cards due now across every Track (`tuitor review`).
   dueCards: route({
@@ -518,6 +583,7 @@ export class Dispatch {
           runTests: (code, task) =>
             testRunOf(this.ran(testSource(code, task.tests)), task.tests.length),
           wake: (s, text) => this.wake(s, text),
+          wakeSide: (s, question, draft) => this.wakeSide(s, question, draft),
           pushState: (s, changes) => this.pushState(s, changes),
           emptyWal: () =>
             this.afterCommit.push(() => this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);")),
@@ -590,7 +656,20 @@ export class Dispatch {
   // Wake the session's agent with the learner's words. Staged like every push (F-COMMIT); a session
   // whose agent is not attached holds the Digest until it subscribes.
   private wake(session: string, text: string): void {
-    const digest: Digest = { version: DIGEST_VERSION, session, text };
+    this.enqueueDigest(session, { version: DIGEST_VERSION, session, text });
+  }
+
+  private wakeSide(session: string, question: string, draft?: string): void {
+    this.enqueueDigest(session, {
+      version: DIGEST_VERSION,
+      session,
+      text: question,
+      mode: "side",
+      ...(draft !== undefined ? { draft } : {}),
+    });
+  }
+
+  private enqueueDigest(session: string, digest: Digest): void {
     const sink = this.sinks.get(session);
     if (sink) {
       this.afterCommit.push(() => {

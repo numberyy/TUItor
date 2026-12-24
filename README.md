@@ -57,7 +57,8 @@ tuitor ask "<question>"    # a quick answer in plain text; records nothing (--mo
 tuitor                     # home: your courses (level bar + due cards); pick one to continue
 tuitor resume              # continue your most recent course
 tuitor review              # your due cards, offline, with zero tokens
-tuitor model "<topic>"     # a course's skill map: each concept's level 0–5, due cards, misconceptions
+tuitor model "<topic>"     # a course's skill map: focus or drop concepts, view levels, due cards, misconceptions
+tuitor export [topic] --out notes.md  # export a course's skill map and Q&A cards to Markdown (offline, zero tokens)
 tuitor forget "<topic>" --yes  # delete a course and everything under it (a dry run without --yes)
 tuitor mcp                 # the read-only learner-model MCP server (stdio)
 tuitor --help
@@ -66,10 +67,12 @@ tuitor --help
 In a lesson, type your answer and press Enter (a letter picks a multiple-choice option). When a
 question has its solution in steps, Enter on an empty line opens the next step. Tab moves
 focus out of the composer; then `p` shows your progress, `r` asks the tutor to just tell you, and `q`
-quits. Page Up and Page Down scroll the lesson. In a code question's editor, Tab indents, Esc (or
-Shift+Tab) leaves the editor, ctrl-r runs your code, and ctrl-s submits it; a message to the tutor
-takes your unfinished code with it, and if you quit, it is in the editor when you come back. The
-last row always names the keys that work now.
+quits. Page Up and Page Down scroll the lesson. Type `/focus <concept>` (or `/unfocus`) to steer
+concept order, or `? <question>` during teaching to ask a quick side clarification without closing
+an open question or code editor (the daemon counts that turn as prompted). In a code question's
+editor, Tab indents, Esc (or Shift+Tab) leaves the editor, ctrl-r runs your code, and ctrl-s
+submits it; a message to the tutor takes your unfinished code with it, and if you quit, it is in the
+editor when you come back. The last row always names the keys that work now.
 
 ## How it works
 

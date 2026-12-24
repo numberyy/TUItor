@@ -35,6 +35,8 @@ export type TurnRow = {
   draft?: string;
   // How many steps of the question's solution the learner opened before they replied.
   stepsSeen?: number;
+  // How many `?` side clarifications the learner asked while this turn was open (marks Check prompted).
+  sideHelp?: number;
   reply?: Reply;
   verdict?: Verdict;
   misconception?: string;
@@ -160,7 +162,8 @@ export function checksOf(rows: TurnRow[]): Check[] {
   const promptedSince = new Map<string, boolean>();
   for (const r of rows) {
     const c = r.question.concept;
-    const helped = explained(r) || r.reply?.kind === "tellMe" || (r.stepsSeen ?? 0) > 0;
+    const helped =
+      explained(r) || r.reply?.kind === "tellMe" || (r.stepsSeen ?? 0) > 0 || (r.sideHelp ?? 0) > 0;
     if (helped) promptedSince.set(c, true);
     if (r.verdict === undefined) continue;
     checks.push({
