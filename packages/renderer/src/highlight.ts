@@ -448,20 +448,33 @@ export type ProseSegment =
 
 // Split prose that may contain Markdown fenced code blocks (```lang ... ```) into plain text and
 // highlighted CodeSnippet segments. Unclosed fences or plain prose stay untouched.
+// Uses a linear indexOf scan (no backtracking regex) to stay O(n) on arbitrary model output.
 export function splitFencedCode(text: string): ProseSegment[] {
-  const fence = /```([A-Za-z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)\r?\n```/g;
   const segments: ProseSegment[] = [];
+  let pos = 0;
   let last = 0;
-  for (const match of text.matchAll(fence)) {
-    const idx = match.index ?? 0;
-    const before = text.slice(last, idx).trim();
+  while (pos < text.length) {
+    const openIdx = text.indexOf("```", pos);
+    if (openIdx === -1) break;
+    const nlIdx = text.indexOf("\n", openIdx + 3);
+    if (nlIdx === -1) break;
+    const header = text.slice(openIdx + 3, nlIdx).replace(/\r$/, "");
+    const langMatch = /^([A-Za-z0-9_+-]*)[ \t]*$/.exec(header);
+    if (!langMatch) {
+      pos = nlIdx + 1;
+      continue;
+    }
+    const closeIdx = text.indexOf("\n```", nlIdx);
+    if (closeIdx === -1) break;
+    const before = text.slice(last, openIdx).trim();
     if (before.length > 0) segments.push({ kind: "text", text: before });
-    const lang = (match[1] ?? "").trim() || "text";
-    const code = match[2] ?? "";
+    const lang = (langMatch[1] ?? "").trim() || "text";
+    const code = text.slice(nlIdx + 1, closeIdx).replace(/\r$/, "");
     if (code.trim().length > 0) {
       segments.push({ kind: "snippet", snippet: { language: lang, code } });
     }
-    last = idx + match[0].length;
+    last = closeIdx + 4;
+    pos = last;
   }
   const after = text.slice(last).trim();
   if (after.length > 0) segments.push({ kind: "text", text: after });
