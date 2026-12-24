@@ -15,6 +15,7 @@ import {
   printQuestion,
   printTestRun,
   printVerdict,
+  proseParts,
 } from "./lesson";
 import type { Shell } from "./shell";
 import { headerLine } from "./skillmap";
@@ -73,7 +74,7 @@ export class CardReview {
       this.typed = text;
       this.shell.printBlock([
         muted("Model answer"),
-        prose(card.question.modelAnswer),
+        ...proseParts(card.question.modelAnswer),
         muted(""),
         new StyledText([
           fg(theme.text)("Were you right?   "),
@@ -110,7 +111,7 @@ export class CardReview {
     if (typeof graded === "string") throw new Error(graded);
     if (this.code !== undefined) this.shell.unmount(this.code.id);
     this.code = undefined;
-    this.echo({ code });
+    this.echo({ code, language: card.question.code?.language });
     this.next(graded);
   }
 
@@ -129,7 +130,7 @@ export class CardReview {
     return res.outcome === "refusal" ? res.refusal.reason : res.error.message;
   }
 
-  private echo(answer: string | { code: string }): void {
+  private echo(answer: string | { code: string; language?: string }): void {
     this.block?.settle();
     this.shell.echoLearnerMessage(answer);
   }
@@ -156,7 +157,9 @@ export class CardReview {
     if (q.kind === "free") return;
     this.shell.printLine(muted("The right answer:"));
     this.shell.printLine(
-      q.kind === "code" ? { code: q.modelAnswer } : optionText(q, q.answerIndex ?? 0),
+      q.kind === "code"
+        ? { code: q.modelAnswer, language: q.code?.language }
+        : optionText(q, q.answerIndex ?? 0),
     );
   }
 

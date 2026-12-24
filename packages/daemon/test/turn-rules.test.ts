@@ -616,6 +616,28 @@ describe("refuseTurn — the rules a model turn must pass", () => {
     expect(withEdge(2)).toContain("names a node that is not there");
   });
 
+  test("a snippet's highlightLines must lie within its rendered line range", () => {
+    const snippet = (highlightLines: number[]) => ({
+      language: "python",
+      filename: "attn.py",
+      startLine: 10,
+      highlightLines,
+      code: "scores = q @ k.T\nweights = softmax(scores)",
+    });
+    expect(
+      refuseTurn([], [], T, {
+        ...start,
+        question: q("halving", 1, { snippet: snippet([10, 11]) }),
+      }),
+    ).toBeUndefined();
+    expect(
+      refuseTurn([], [], T, { ...start, question: q("halving", 1, { snippet: snippet([12]) }) }),
+    ).toContain("highlightLine 12 is outside");
+    expect(
+      refuseTurn([], [], T, { ...start, question: q("halving", 1, { snippet: snippet([9]) }) }),
+    ).toContain("highlightLine 9 is outside");
+  });
+
   test("the first turn must carry the plan, and only the first", () => {
     expect(refuseTurn([], [], T, start)).toBeUndefined();
     expect(refuseTurn([], [], T, { turn: 1, question: q("halving") })).toContain(

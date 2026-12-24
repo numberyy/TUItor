@@ -6,6 +6,14 @@ first version to expose a public protocol surface worth tracking.
 
 ## [Unreleased]
 
+### Added
+
+- **Multi-language code snippets & local-first syntax highlighting.** Questions can carry a
+  read-only `snippet` (Python/PyTorch/Triton, C/C++/CUDA, Rust, Go, SQL, Bash, JSON, JS/TS) rendered
+  with aligned line numbers, `▸` highlight markers, and zero network fetches, preserved verbatim on
+  re-tests and offline `tuitor review` cards. Fenced Markdown code blocks in explanations, `tuitor
+  ask`, and review model answers render highlighted too.
+
 ### Changed
 
 - **Per-session `--model` and `--effort` overrides** on `tuitor learn` and `tuitor ask` take effect

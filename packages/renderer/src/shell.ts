@@ -11,8 +11,9 @@ import {
   type TextChunk,
   TextRenderable,
 } from "@opentui/core";
-import type { Picture } from "@tuitor/schemas";
+import type { CodeSnippet, Picture } from "@tuitor/schemas";
 import { codeView } from "./code";
+import { snippetView } from "./highlight";
 import { pictureView } from "./picture";
 import { BAR, type KeyHint, keyHints, muted, prose, theme } from "./theme";
 
@@ -61,9 +62,13 @@ const COMPOSER_KEYS: KeyHint[] = [
 // maxHeight. Without that minimum the box is as tall as its content.
 export const FIT_CONTENT = { minHeight: 0 };
 
-// What a transcript line or paragraph holds: styled text, program code, which gets its colors here, or
-// the picture of a question.
-export type Content = StyledText | { code: string } | { picture: Picture };
+// What a transcript line or paragraph holds: styled text, program code, a numbered/highlighted
+// code snippet, or the picture of a question.
+export type Content =
+  | StyledText
+  | { code: string; language?: string }
+  | { snippet: CodeSnippet }
+  | { picture: Picture };
 
 // A tutor block in the transcript (Shell.printBlock).
 export type Block = { settle: () => void; add: (parts: Content[]) => void };
@@ -453,7 +458,7 @@ export class Shell {
 
   // Append the learner's words to the transcript, after the mark the composer shows. The learner may
   // have scrolled back to read before the answer: the view goes to the end, where the reply comes.
-  echoLearnerMessage(said: string | { code: string }): void {
+  echoLearnerMessage(said: string | { code: string; language?: string }): void {
     this.printLine(typeof said === "string" ? new StyledText([fg(theme.text)(said)]) : said, {
       mark: fg(theme.accent)("❯"),
       gap: true,
@@ -487,8 +492,9 @@ export class Shell {
   private contentView(content: Content): Renderable {
     if (content instanceof StyledText)
       return new TextRenderable(this.renderer, { wrapMode: "word", content });
+    if ("snippet" in content) return snippetView(this.renderer, content.snippet);
     return "code" in content
-      ? codeView(this.renderer, content.code)
+      ? codeView(this.renderer, content.code, content.language)
       : pictureView(this.renderer, content.picture);
   }
 

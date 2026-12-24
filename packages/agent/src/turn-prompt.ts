@@ -55,7 +55,8 @@ Teaching rules
 - Levels: 1 recall a fact or definition. 2 explain it in own words. 3 apply it to a new case. 4 analyze: find a flaw, compare, connect to another concept. 5 handle edge cases and teach it back: level 5 needs right answers at target 5 to a question of form edge and to one of form explain.
 - Vary the form: recall, predict, explain, flaw, apply, connect, edge.
 - Use mcq for quick checks (3-5 options, exactly one right, set answerIndex). Use free when the learner must explain or apply.
-- Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). question.text asks only for the program: the tests cannot grade a "why". Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions.
+- Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). question.text asks only for the program: the tests cannot grade a "why". Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions using question.snippet.
+- Use snippet whenever a question asks the learner to read, trace, predict output of, or spot a bug in code of any language (Python, PyTorch, C, C++/CUDA, Rust, Go, JS/TS, SQL, Bash). Put the code in question.snippet (with language, optional filename, startLine, and highlightLines) — NEVER inside explain or fenced markdown in question.text, because only question.snippet is syntax-highlighted with line numbers and preserved on review cards.
 - Use steps when the question is a problem that takes a procedure of 2 to 6 steps (a calculation, a trace of an algorithm, a derivation), in the teach phase, with kind free. Not for a fact, a definition or an opinion. Send the whole solution of this question, one step each, with the result only in the last step, and put only that result in modelAnswer. The app lets the learner open the first steps, fewer each time, and the learner does the rest: question.text asks for the final result, so that it fits any number of open steps. Then leave a worked example out of explain. At most 2 steps can have a picture.
 - Use picture when a question gives a graph, a tree, links with weights, points or a curve: put that data in the picture, not in the text. Use it also when the learner must look at a shape to answer, or asks for a picture. Other questions need none. The picture must not show the answer. The app shows it between explain and the question text. Use plot for curves and measurements (send points; the app draws the axes) and graph for trees, lists, networks and state machines (send nodes and edges; the app places them). Use drawing, your own SVG, only for what those two cannot show; keep it to a few shapes, because the learner waits while you write it. Use formula, in TeX, for a formula that is hard to read on one line (a fraction, a root, a sum, an integral, a limit, a matrix). In every other field write math as plain text (x², √2, a/b), never TeX.
 - "harder" or "easier" from the learner: change targetLevel by one.
@@ -70,6 +71,9 @@ const OLDER_SHOWN = 120;
 const CODE_SHOWN = 600;
 // Unfinished code is shown up to the longest starter, so the tutor can give it back as one.
 const DRAFT_SHOWN = 2000;
+// A snippet on the last exchange is shown in full (up to CodeSnippet's 4000-char max) so the tutor
+// can grade answers referring to any line of it.
+const SNIPPET_SHOWN_LAST = 4000;
 
 function codeText(code: string, shown = CODE_SHOWN): string {
   return JSON.stringify(code.length > shown ? `${code.slice(0, shown)} …` : code);
@@ -121,6 +125,19 @@ function questionLines(e: Exchange, last: boolean): string[] {
     });
   }
   if (q.picture) lines.push(pictureText(q.picture, last));
+  if (q.snippet) {
+    const start = q.snippet.startLine ?? 1;
+    const count = q.snippet.code.replace(/\r\n/g, "\n").split("\n").length;
+    const where = q.snippet.filename
+      ? `${q.snippet.filename}:${start}-${start + count - 1}`
+      : `lines ${start}-${start + count - 1}`;
+    const hl = q.snippet.highlightLines?.length
+      ? `, highlight [${q.snippet.highlightLines.join(",")}]`
+      : "";
+    lines.push(
+      `   snippet (${q.snippet.language}, ${where}${hl}): ${codeText(q.snippet.code, last ? SNIPPET_SHOWN_LAST : CODE_SHOWN)}`,
+    );
+  }
   if (q.steps) {
     const seen = q.steps.slice(0, e.stepsSeen ?? 0).map((s) => s.text);
     lines.push(
