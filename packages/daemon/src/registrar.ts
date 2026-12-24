@@ -21,6 +21,7 @@ import {
   type SessionPosture,
   type ShowStepParams,
   type SkillMap,
+  type TrackSource,
   type TrackState,
   type TrackSummary,
   type TutorTurnParams,
@@ -41,6 +42,7 @@ import {
   levelChanges,
   levelsOf,
   makesCard,
+  materializeSnippet,
   overallOf,
   phaseOf,
   placementLength,
@@ -210,6 +212,22 @@ export class Registrar {
     this.db.query("UPDATE tracks SET target_level = ? WHERE id = ?").run(level, track);
   }
 
+  setTrackSources(track: string, sources: TrackSource[]): void {
+    this.db.query("DELETE FROM track_sources WHERE track_id = ?").run(track);
+    const insert = this.db.query(
+      "INSERT INTO track_sources (track_id, path, language, content) VALUES (?, ?, ?, ?)",
+    );
+    for (const s of sources) insert.run(track, s.path, s.language, s.content);
+  }
+
+  trackSources(track: string): TrackSource[] {
+    return this.db
+      .query<{ path: string; language: string; content: string }, [string]>(
+        "SELECT path, language, content FROM track_sources WHERE track_id = ? ORDER BY path",
+      )
+      .all(track);
+  }
+
   // The question JSON keeps the short Concept key the model used; concept_id holds the full id.
   private turnRows(track: string): TurnRow[] {
     return this.db
@@ -288,6 +306,7 @@ export class Registrar {
     const plan = this.turnPlan(track);
     const target = this.targetLevel(track);
     const phase = phaseOf(plan, rows, target);
+    const sources = this.trackSources(track);
     return ok({
       track,
       topic: topic ?? track,
@@ -306,6 +325,7 @@ export class Registrar {
       endsIfCorrect: endsIfCorrect(plan, rows, target),
       ...(retestAfterGrade(plan, rows, target) ? { retestAfterGrade: true } : {}),
       weakest: weakestOf(plan, rows),
+      ...(sources.length > 0 ? { sources } : {}),
       exchanges: lessonRows(rows)
         .slice(-TRACK_STATE_EXCHANGES)
         .map((r) => exchangeOf(r, rows)),
@@ -400,7 +420,8 @@ export class Registrar {
     const rows = this.turnRows(track);
     const plan = this.turnPlan(track);
     const target = this.targetLevel(track);
-    const reason = refuseTurn(plan, rows, target, turn, runTests);
+    const sources = this.trackSources(track);
+    const reason = refuseTurn(plan, rows, target, turn, runTests, sources);
     if (reason !== undefined)
       return refuse("tutorTurn", reason, [
         { method: "tutorTurn", description: "send a corrected turn" },
@@ -432,6 +453,11 @@ export class Registrar {
         return;
       }
       if (phase === "start" || phase === "done") return;
+      let storedQuestion = q;
+      if (q.sourceRef !== undefined) {
+        const sliced = materializeSnippet(q.sourceRef, sources);
+        if ("snippet" in sliced) storedQuestion = { ...q, snippet: sliced.snippet };
+      }
       this.db
         .query(
           `INSERT INTO turns (track_id, n, session_id, phase, concept_id, plan, question, explain, asked_ms)
@@ -444,7 +470,7 @@ export class Registrar {
           phase,
           conceptId(q.concept),
           turn.plan ? JSON.stringify(turn.plan) : null,
-          JSON.stringify(q),
+          JSON.stringify(storedQuestion),
           turn.explain ? turn.explain : null,
           now,
         );

@@ -305,3 +305,21 @@ test("a code snippet comes back in the state block with its filename, range, hig
   expect(firstSnippetLine).not.toContain("sentinel_end");
   expect(lastSnippetLine).toContain("sentinel_end");
 });
+
+test("attached course sources appear line-numbered right after Topic for prompt-cache stability", () => {
+  const block = stateBlock({
+    ...FINAL,
+    phase: "start",
+    sources: [
+      {
+        path: "kv_cache.py",
+        language: "python",
+        content: "class KVCache:\n    def append(self, k, v):\n        pass",
+      },
+    ],
+  });
+  expect(block.indexOf("Topic: Binary search")).toBeLessThan(block.indexOf("Course sources"));
+  expect(block.indexOf("Course sources")).toBeLessThan(block.indexOf("Phase: start"));
+  expect(block).toContain("--- kv_cache.py (python, 3 lines) ---");
+  expect(block).toContain("1| class KVCache:\n2|     def append(self, k, v):\n3|         pass");
+});

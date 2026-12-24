@@ -109,6 +109,13 @@ describe("highlightRanges — multi-language local-first lexer", () => {
     expect(languageTitle("python")).toBe("Python");
     expect(languageTitle("ts")).toBe("TypeScript");
     expect(languageTitle("cuda")).toBe("CUDA");
+    expect(languageTitle("diff")).toBe("Diff");
+    expect(tokens("@@ -1,2 +1,2 @@\n-old\n+new\n--- a/x.py", "diff")).toEqual({
+      diffHunk: ["@@ -1,2 +1,2 @@"],
+      diffDel: ["-old"],
+      diffAdd: ["+new"],
+      comment: ["--- a/x.py"],
+    });
   });
 });
 

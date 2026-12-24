@@ -32,7 +32,7 @@ test("a new learner tries the commands, and each one says what to do first", asy
     text: `unknown command "frobnicate"\n${help.text}`,
   });
   for (const [command, usage] of [
-    ["learn", 'learn "<topic>" [--mastery]'],
+    ["learn", 'learn "<topic>" [--file <path>] [--dir <path>] [--diff [rev]] [--mastery]'],
     ["ask", 'ask "<question>"'],
     ["forget", 'forget "<topic>" [--yes]'],
   ] as const) {

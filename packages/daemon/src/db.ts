@@ -103,6 +103,20 @@ const MIGRATIONS: { id: number; up: string }[] = [
       ALTER TABLE turns ADD COLUMN steps_seen INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    id: 4,
+    up: `
+      -- Source files attached to a code-grounded course (\`--file\`, \`--dir\`, \`--diff\`).
+      -- Deleted with the Track via ON DELETE CASCADE.
+      CREATE TABLE IF NOT EXISTS track_sources (
+        track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        path     TEXT NOT NULL,
+        language TEXT NOT NULL,
+        content  TEXT NOT NULL,
+        PRIMARY KEY (track_id, path)
+      );
+    `,
+  },
 ];
 
 // If `path` holds an older-generation database, fold its WAL into the file and rename it to

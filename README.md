@@ -52,6 +52,7 @@ and doesn't survive `bun build --compile`.
 
 ```sh
 tuitor learn "<topic>"     # start or continue a course (--mastery, --model <id>, --effort <level>)
+tuitor learn --file a.py   # ground a course in your own file(s), directory (--dir), or git diff (--diff [rev])
 tuitor ask "<question>"    # a quick answer in plain text; records nothing (--model, --effort)
 tuitor                     # home: your courses (level bar + due cards); pick one to continue
 tuitor resume              # continue your most recent course

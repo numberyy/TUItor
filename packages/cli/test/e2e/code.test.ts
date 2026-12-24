@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { choice, Learner, PLAN } from "./harness";
 
 let learner: Learner;
@@ -298,4 +301,76 @@ test("a Python code snippet renders with line numbers and highlight markers and 
   await review.shows("Review done: 1 of 1 right.");
   await review.quit();
   expect(learner.requests).toHaveLength(before);
+}, 60_000);
+
+test("tuitor learn --file grounds the tutor in real source code, auto-slices sourceRef, and keeps the excerpt for offline review", async () => {
+  learner.signIn();
+  const dir = mkdtempSync(join(tmpdir(), "tuitor-e2e-src-"));
+  const file = join(dir, "sdpa.py");
+  writeFileSync(
+    file,
+    [
+      "import math",
+      "def sdpa(q, k, v):",
+      "    scores = q @ k.transpose(-2, -1)",
+      "    weights = scores.softmax(dim=-1)",
+      "    return weights @ v",
+    ].join("\n"),
+  );
+  try {
+    learner.replies.push(
+      {
+        turn: {
+          plan: PLAN,
+          question: {
+            concept: "insert",
+            targetLevel: 3,
+            form: "flaw",
+            kind: "free",
+            sourceRef: { path: "sdpa.py", startLine: 2, endLine: 5, highlightLines: [3, 4] },
+            text: "What numerical bug hides on lines 3–4 when head dim grows?",
+            modelAnswer: "Missing division by math.sqrt(d_k) before softmax causes saturation.",
+          },
+        },
+      },
+      {
+        turn: {
+          grade: { verdict: "correct" },
+          question: choice("remove", "Which key goes first?"),
+        },
+      },
+    );
+    const lesson = learner.run(["learn", "--file", file], TALL);
+    await lesson.shows(
+      "grounded in 1 source (sdpa.py;",
+      "sdpa.py:2–5 (python)",
+      "2 │ def sdpa(q, k, v):",
+      "▸ 3 │     scores = q @ k.transpose(-2, -1)",
+      "▸ 4 │     weights = scores.softmax(dim=-1)",
+      "What numerical bug hides on lines 3–4 when head dim grows?",
+    );
+    expect(told(1)).toContain("Course sources (cite lines with question.sourceRef):");
+    expect(told(1)).toContain("3|     scores = q @ k.transpose(-2, -1)");
+    lesson.say("You forgot to divide scores by sqrt(d_k) before softmax.");
+    await lesson.shows("Which key goes first?");
+    await lesson.quit();
+
+    // Remove the file on disk: offline review still shows the exact materialized excerpt.
+    rmSync(dir, { recursive: true, force: true });
+    const before = learner.requests.length;
+    const review = learner.run(["review"], { ...TALL, daysLater: 30 });
+    await review.shows(
+      "sdpa.py:2–5 (python)",
+      "▸ 3 │     scores = q @ k.transpose(-2, -1)",
+      "What numerical bug hides on lines 3–4 when head dim grows?",
+    );
+    review.say("divide by sqrt(d_k)");
+    await review.shows("Model answer", "Were you right?");
+    review.say("y");
+    await review.shows("Review done: 1 of 1 right.");
+    await review.quit();
+    expect(learner.requests).toHaveLength(before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 60_000);

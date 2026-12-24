@@ -19,6 +19,7 @@ import {
   SessionPosture,
   type SessionUsage,
   ShowStepParams,
+  TrackSource,
   TutorTurnParams,
   UsageReport,
 } from "@tuitor/schemas";
@@ -146,12 +147,28 @@ const ROUTES = {
       posture: SessionPosture.optional(),
       // The level the Socratic loop aims for (default 4; `--mastery` asks for 5).
       targetLevel: z.number().int().min(1).max(5).optional(),
+      // Optional source files attached via `--file`, `--dir`, or `--diff`.
+      sources: z.array(TrackSource).max(20).optional(),
     }),
     handle: ({ reg }, p) => {
+      if (p.sources && p.sources.length > 0) {
+        const total = p.sources.reduce((sum, s) => sum + s.content.length, 0);
+        if (total > 64_000) {
+          return refuseResult(
+            "learnTrack",
+            `attached sources total ${total} characters (limit 64000); pass fewer or smaller files`,
+          );
+        }
+        const paths = p.sources.map((s) => s.path);
+        if (new Set(paths).size !== paths.length) {
+          return refuseResult("learnTrack", "attached sources contain duplicate file paths");
+        }
+      }
       const existed = reg.trackExists(p.track);
       if (!existed) reg.openTrack(p.track, p.topic);
       reg.openSession(p.session, p.track, p.posture);
       if (p.targetLevel !== undefined) reg.setTargetLevel(p.track, p.targetLevel);
+      if (p.sources && p.sources.length > 0) reg.setTrackSources(p.track, p.sources);
       return ok({ track: p.track, session: p.session, reopened: existed });
     },
   }),
