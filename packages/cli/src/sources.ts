@@ -310,14 +310,24 @@ function gitRevExists(rev: string, cwd: string): boolean {
   return res.exitCode === 0;
 }
 
+function stemTitle(path: string): string {
+  const base = basename(path);
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return stem.replace(/[_-]+/g, " ").trim() || base;
+}
+
 export function deriveSourceTopic(sources: TrackSource[], opts: SourceOptions): string {
-  if (opts.dir !== undefined) return basename(resolve(opts.dir)) || "Codebase";
+  if (opts.dir !== undefined) {
+    const dirName = basename(resolve(opts.dir)).replace(/[_-]+/g, " ").trim();
+    return dirName || "Codebase";
+  }
   if (opts.diff !== undefined && (opts.files?.length ?? 0) === 0) {
     return typeof opts.diff === "string" ? `Git diff ${opts.diff}` : "Git diff";
   }
-  if (sources.length === 1) return basename(sources[0]?.path ?? "Code");
+  if (sources.length === 1) return stemTitle(sources[0]?.path ?? "Code");
   if (sources.length === 2) {
-    return `${basename(sources[0]?.path ?? "a")} and ${basename(sources[1]?.path ?? "b")}`;
+    return `${stemTitle(sources[0]?.path ?? "a")} and ${stemTitle(sources[1]?.path ?? "b")}`;
   }
-  return `${basename(sources[0]?.path ?? "code")} and ${sources.length - 1} more files`;
+  return `${stemTitle(sources[0]?.path ?? "code")} and ${sources.length - 1} more files`;
 }

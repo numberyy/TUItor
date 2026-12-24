@@ -34,7 +34,7 @@ describe("loadSources — --file, --dir, and --diff", () => {
         content: "def sdpa(q, k, v):\n    return q @ k.T\n",
       },
     ]);
-    expect(one.derivedTopic).toBe("attn.py");
+    expect(one.derivedTopic).toBe("attn");
     expect(one.notice).toContain("grounded in 1 source (src/attn.py;");
 
     const two = loadSources({ files: ["src/attn.py", "src/kernel.cu"] }, root);
@@ -42,7 +42,7 @@ describe("loadSources — --file, --dir, and --diff", () => {
       ["src/attn.py", "python"],
       ["src/kernel.cu", "cuda"],
     ]);
-    expect(two.derivedTopic).toBe("attn.py and kernel.cu");
+    expect(two.derivedTopic).toBe("attn and kernel");
 
     expect(() => loadSources({ files: ["bin.dat"] }, root)).toThrow("binary");
     expect(() => loadSources({ files: ["src"] }, root)).toThrow("use --dir");
