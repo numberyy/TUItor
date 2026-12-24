@@ -4,7 +4,7 @@ All notable changes to TUItor are recorded here. The format is loosely
 [Keep a Changelog](https://keepachangelog.com/). This file is born with v0.2 — the
 first version to expose a public protocol surface worth tracking.
 
-## [Unreleased]
+## [0.5.3] — Lessons that teach
 
 ### Changed
 
