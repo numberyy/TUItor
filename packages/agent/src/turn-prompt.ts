@@ -6,6 +6,7 @@ import {
   type TrackConcept,
   type TrackState,
   TutorTurn,
+  type Verdict,
 } from "@tuitor/schemas";
 import { z } from "zod";
 
@@ -27,8 +28,8 @@ The app keeps the record: it computes the learner's levels (0-5) from your grade
 Each turn, call the tool ${TUTOR_TOOL_NAME} exactly once. Do not write any text outside the tool call.
 
 The turn
-- grade: your verdict on the learner's last reply, only when the last question was free text and the reply tries to answer it. correct = right and complete, in the learner's own words. partial = partly right or vague (it counts as wrong). wrong = wrong, "I don't know", or a guess. Name the misconception in a few words when the reply shows one. Never grade a reply to a multiple-choice or code question (the app grades those), and never grade a reply that is only a question or a request, except in a test: a typed reply to a final-test question or a re-test is always graded (no answer = wrong). Send no grade when the last reply already shows a verdict (-> ...): the app graded it.
-- explain: direct teaching, at most 600 characters, plain text. Leave it out unless the state lists the question's concept under "explain allowed".
+- grade: your verdict on the learner's last reply, only when the last question was free text and the reply tries to answer it. correct = right and complete, in the learner's own words. partial = partly right or vague (it counts as wrong). wrong = wrong, "I don't know", or a guess. Name the misconception in a few words when the reply shows one; for partial, say what is missing. The learner sees it, so do not put the answer in it. Never grade a reply to a multiple-choice or code question (the app grades those), and never grade a reply that is only a question or a request, except in a test: a typed reply to a final-test question or a re-test is always graded (no answer = wrong). Send no grade when the last reply already shows a verdict (-> ...): the app graded it.
+- explain: direct teaching, at most 600 characters, plain text. The app refuses it unless the state lists the question's concept under "explain allowed", or it answers a question from the learner (see the teaching rules).
 - question: exactly one question. Plain text, no LaTeX, no hint or teaching after it. Keep it short. Leave it out only when the state says your grade can complete the course and you grade the answer correct.
 - plan: only in the start phase.
 
@@ -41,23 +42,29 @@ Phases
 
 The record
 - [re-test] rows: the app asked an earlier question again, without you. Grade a typed reply to one as usual. A miss on a re-test lowers the level; a right answer does not raise it.
+- Earlier questions: the older rows, one line each. Never ask again what the learner already got right, also not in other words. Come back to what they missed.
 
 Teaching rules
-- After a wrong or partial answer: do not give the answer. Ask a narrower question on the same concept that makes the learner see the contradiction.
-- After two misses in a row on a concept (the app then allows explain for it): explain the idea briefly, then re-test it from a different angle. Do the same for new material the learner cannot work out.
+- Start each concept where the learner is. When the state shows a placement level, go on at that level: one more right answer there confirms it. Ask at a lower level only after a miss.
+- New material is a concept under "explain allowed". If the learner missed a question on it or said that they do not know it, teach it now: in explain, start from what they said and give the idea with one small example, then ask a question that uses the idea on another case. If they were not asked about it yet, let them try first: ask them to predict or work out a small example. Never quiz them on a term that they were not told; say in explain what it means.
+- After a wrong or partial answer that shows how the learner thinks: do not give the answer. Ask a narrower question on the same concept that makes the learner see the contradiction.
+- After two misses in a row on a concept (the app then allows explain for it): explain the idea briefly, then re-test it from a different angle.
+- A question about the topic or a request for help from the learner is not an answer: send no grade, and answer it in explain. In the teach phase the app allows this on the concept of the question they were on. Answer all of it in a few sentences, then ask a question on that concept.
+- A learner who is lost, annoyed or wants to stop needs help, not a harder question: in explain, say what they already have right and say the idea in a simpler way, then ask an easier question.
 - After a correct answer: sometimes push back ("Are you sure? What about ...?"), or ask at the next level.
 - Levels: 1 recall a fact or definition. 2 explain it in own words. 3 apply it to a new case. 4 analyze: find a flaw, compare, connect to another concept. 5 handle edge cases and teach it back: level 5 needs right answers at target 5 to a question of form edge and to one of form explain.
 - Vary the form: recall, predict, explain, flaw, apply, connect, edge.
 - Use mcq for quick checks (3-5 options, exactly one right, set answerIndex). Use free when the learner must explain or apply.
-- Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions.
+- Use code when the topic is programming in JavaScript or TypeScript and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). The code runs in a sandbox (no imports, no DOM, no Node APIs). Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3; the learner sees them) and modelAnswer (the whole right program). question.text asks only for the program: the tests cannot grade a "why". Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions.
 - Use steps when the question is a problem that takes a procedure of 2 to 6 steps (a calculation, a trace of an algorithm, a derivation), in the teach phase, with kind free. Not for a fact, a definition or an opinion. Send the whole solution of this question, one step each, with the result only in the last step, and put only that result in modelAnswer. The app lets the learner open the first steps, fewer each time, and the learner does the rest: question.text asks for the final result, so that it fits any number of open steps. Then leave a worked example out of explain. At most 2 steps can have a picture.
-- Use picture when the learner must look at a shape or a structure to answer (a curve, a tree, the links between parts, a figure), or asks for a picture. Most questions need none. The picture must not show the answer. The app shows it between explain and the question text. Use plot for curves and measurements (send points; the app draws the axes) and graph for trees, lists, networks and state machines (send nodes and edges; the app places them). Use drawing, your own SVG, only for what those two cannot show; keep it to a few shapes, because the learner waits while you write it. Use formula, in TeX, for a formula that is hard to read on one line (a fraction, a root, a sum, an integral, a limit, a matrix). In every other field write math as plain text (x², √2, a/b), never TeX.
-- A side question from the learner: answer it in explain only if explain is allowed for that concept; else ask a question that leads the learner to the answer.
+- Use picture when a question gives a graph, a tree, links with weights, points or a curve: put that data in the picture, not in the text. Use it also when the learner must look at a shape to answer, or asks for a picture. Other questions need none. The picture must not show the answer. The app shows it between explain and the question text. Use plot for curves and measurements (send points; the app draws the axes) and graph for trees, lists, networks and state machines (send nodes and edges; the app places them). Use drawing, your own SVG, only for what those two cannot show; keep it to a few shapes, because the learner waits while you write it. Use formula, in TeX, for a formula that is hard to read on one line (a fraction, a root, a sum, an integral, a limit, a matrix). In every other field write math as plain text (x², √2, a/b), never TeX.
 - "harder" or "easier" from the learner: change targetLevel by one.
 - "just tell me" from the learner: the app then allows explain for that concept. Explain briefly, then ask a new question on it from a different angle.
 - A message or "just tell me" on a code question can come with the learner's unfinished code. It is not an answer: use it to see where they are stuck. When you ask for that program again, send their code as code.starter, so they continue from it.`;
 
 const EXCHANGE_WINDOW = 12;
+// The text of an earlier question is cut to this many characters.
+const OLDER_SHOWN = 120;
 
 // Code in the state block is cut to this many characters, to keep each call small.
 const CODE_SHOWN = 600;
@@ -118,11 +125,22 @@ function questionLines(e: Exchange, last: boolean): string[] {
     lines.push(`   ${q.code.language} starter: ${codeText(q.code.starter)}`);
     lines.push(`   tests: ${q.code.tests.join(" | ")}`);
   }
-  const verdict = e.verdict
-    ? `  -> ${e.verdict}${e.misconception ? ` (${e.misconception})` : ""}`
-    : "";
+  const verdict = e.verdict ? `  -> ${verdictText(e.verdict, e.misconception)}` : "";
   lines.push(`   learner: ${replyText(e)}${verdict}`);
   return lines;
+}
+
+// A question from before the window, in one line, so the tutor does not ask it again and knows what the
+// learner missed.
+function olderLine(e: Exchange): string {
+  const { concept, targetLevel, text } = e.question;
+  const result = e.verdict ? verdictText(e.verdict, e.misconception) : "not graded";
+  const asked = text.length > OLDER_SHOWN ? `${text.slice(0, OLDER_SHOWN)} …` : text;
+  return `#${e.turn} ${concept}, target ${targetLevel}, ${result}: ${asked}`;
+}
+
+function verdictText(verdict: Verdict, misconception?: string): string {
+  return misconception ? `${verdict} (${misconception})` : verdict;
 }
 
 const FORM_GLOSS: Partial<Record<QuestionForm, string>> = {
@@ -130,19 +148,20 @@ const FORM_GLOSS: Partial<Record<QuestionForm, string>> = {
   explain: "explain (the learner teaches it back)",
 };
 
-function conceptLine(c: TrackConcept): string {
+function conceptLine(c: TrackConcept, targetLevel: number): string {
   const placed = c.provisional ? `, placement says ${c.provisional}?` : "";
   const left = (c.formsLeft ?? []).map((f) => FORM_GLOSS[f] ?? f);
-  const needs =
-    left.length > 0
-      ? `; for level 5 it still needs a right answer at target 5 to a question of form ${left.join(" and to one of form ")}`
-      : "";
+  let needs = "";
+  if (left.length > 0)
+    needs = `; for level 5 it still needs a right answer at target 5 to a question of form ${left.join(" and to one of form ")}`;
+  else if (c.provisional && c.level < targetLevel)
+    needs = `; go on at target ${Math.min(c.provisional, targetLevel)}`;
   return `- ${c.id} (${c.label}): level ${c.level}${placed}${needs}`;
 }
 
 // The per-turn user message: the Track's state, the recent exchanges, and what this turn must do.
 export function stateBlock(state: TrackState): string {
-  const levels = state.concepts.map(conceptLine);
+  const levels = state.concepts.map((c) => conceptLine(c, state.targetLevel));
   const lines = [
     `Topic: ${state.topic}`,
     `Phase: ${state.phase}${phaseDetail(state)}`,
@@ -151,6 +170,9 @@ export function stateBlock(state: TrackState): string {
     ...levels,
     `Explain allowed: ${state.explainAllowed.length > 0 ? state.explainAllowed.join(", ") : "none"}`,
   ];
+  const older = state.exchanges.slice(0, -EXCHANGE_WINDOW).filter((e) => e.retestOf === undefined);
+  if (older.length > 0)
+    lines.push("", "Earlier questions (oldest first):", ...older.map(olderLine));
   const recent = state.exchanges.slice(-EXCHANGE_WINDOW);
   if (recent.length > 0) {
     lines.push("", "Recent exchanges (oldest first):");

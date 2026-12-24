@@ -278,8 +278,9 @@ export function levelChanges(before: ConceptLevel[], after: ConceptLevel[]): Lev
 }
 
 // The Concepts the next turn may teach directly (spec 12 §6.3), teach phase only: the learner said
-// "just tell me" on it; or 2 misses on it since its last correct answer; or it is new material
-// (level 0–1, provisional level included, and never explained).
+// "just tell me" on it, or sent a message to a question that the app grades; or 2 misses on it since
+// its last correct answer; or it is new material (level 0–1, provisional level included, and never
+// explained).
 export function explainAllowed(plan: PlanEntry[], rows: TurnRow[], target: number): string[] {
   if (phaseOf(plan, rows, target) !== "teach") return [];
   // A provisional placement level counts here: a learner who showed level 2 in placement is not
@@ -287,10 +288,13 @@ export function explainAllowed(plan: PlanEntry[], rows: TurnRow[], target: numbe
   const levels = new Map(levelsOf(plan, rows, target).map((l) => [l.id, l.provisional ?? l.level]));
   const lesson = lessonRows(rows);
   const last = lesson.at(-1);
+  const message =
+    last?.reply?.kind === "text" && last.question.kind !== "free" && last.verdict === undefined;
+  const asked = message || last?.reply?.kind === "tellMe" ? last?.question.concept : undefined;
   return plan
     .map((p) => p.id)
     .filter((id) => {
-      if (last?.reply?.kind === "tellMe" && last.question.concept === id) return true;
+      if (id === asked) return true;
       const on = lesson.filter((r) => r.question.concept === id);
       const sinceCorrect = on.slice(on.findLastIndex((r) => r.verdict === "correct") + 1);
       if (sinceCorrect.filter((r) => r.verdict !== undefined).length >= 2) return true;
@@ -343,7 +347,8 @@ export function makesCard(rows: TurnRow[], n: number): boolean {
 // right after the app graded an answer (a multiple-choice option or code; a typed answer waits for the
 // tutor's grade, which comes with the tutor's next question), and RETEST_EVERY questions after the
 // last re-test or the placement test. A card on another Concept: one the learner missed the last time
-// first, else the card of the Concept whose latest Check is the oldest.
+// first, else a card of the Concept whose latest Check is the oldest: the one asked again the fewest
+// times, then the one with the highest target (an easy question asked again shows little).
 export function retestCard(
   plan: PlanEntry[],
   rows: TurnRow[],
@@ -375,8 +380,13 @@ export function retestCard(
   if (missed[0] !== undefined) return missed[0];
   const lastCheck = (concept: string) =>
     rows.findLast((r) => r.question.concept === concept && r.verdict !== undefined)?.n ?? 0;
+  const repeats = (card: TurnRow) => rows.filter((r) => r.retestOf === card.n).length;
   return cards.sort(
-    (a, b) => lastCheck(a.question.concept) - lastCheck(b.question.concept) || byDue(a, b),
+    (a, b) =>
+      lastCheck(a.question.concept) - lastCheck(b.question.concept) ||
+      repeats(a) - repeats(b) ||
+      b.question.targetLevel - a.question.targetLevel ||
+      byDue(a, b),
   )[0];
 }
 
@@ -593,6 +603,8 @@ export function refuseTurn(
       return "no teaching before the placement test is over: leave explain out";
     if (phase === "final") return "no teaching during the final test: leave explain out";
     const allowed = explainAllowed(fullPlan, graded, target);
+    // A typed reply that the tutor does not grade is a question from the learner: it gets an answer.
+    if (typedAnswer && turn.grade === undefined) allowed.push(last.question.concept);
     if (!allowed.includes(q.concept))
       return `explain is not allowed for "${q.concept}" now; ask a narrower question instead (allowed: ${allowed.join(", ") || "none"})`;
   }

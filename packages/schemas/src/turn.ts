@@ -94,7 +94,13 @@ export type Verdict = z.infer<typeof Verdict>;
 
 export const TurnGrade = z.object({
   verdict: Verdict,
-  misconception: z.string().min(1).optional().describe("the wrong idea the answer shows, if any"),
+  misconception: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "the wrong idea the answer shows, or what a partial answer misses; the learner sees it",
+    ),
 });
 export type TurnGrade = z.infer<typeof TurnGrade>;
 
