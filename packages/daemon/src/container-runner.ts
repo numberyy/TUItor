@@ -418,6 +418,12 @@ function cap(text: string): { text: string; truncated: boolean } {
   return { text: text.slice(0, MAX_OUTPUT_CHARS), truncated: true };
 }
 
+function stripTrailingNewlines(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 10) end -= 1;
+  return end === text.length ? text : text.slice(0, end);
+}
+
 // Split optional `<sentinel>` line from stdout so user output and test JSON stay separate.
 // Works even when learner code prints without a trailing newline (`print("hi", end="")`), because
 // the test harness flushes stdout and prepends a `\n` before `<sentinel>`.
@@ -431,7 +437,7 @@ export function extractSentinel(
     const line = lines[i] ?? "";
     if (line.startsWith(sentinel)) {
       const value = line.slice(sentinel.length).trim();
-      const rest = [...lines.slice(0, i), ...lines.slice(i + 1)].join("\n").replace(/\n+$/, "");
+      const rest = stripTrailingNewlines([...lines.slice(0, i), ...lines.slice(i + 1)].join("\n"));
       return { output: rest, value };
     }
   }
@@ -441,10 +447,10 @@ export function extractSentinel(
     const after = normalized.slice(idx + sentinel.length);
     const nl = after.indexOf("\n");
     const value = (nl >= 0 ? after.slice(0, nl) : after).trim();
-    const rest = (normalized.slice(0, idx) + (nl >= 0 ? after.slice(nl) : "")).replace(/\n+$/, "");
+    const rest = stripTrailingNewlines(normalized.slice(0, idx) + (nl >= 0 ? after.slice(nl) : ""));
     return { output: rest, value };
   }
-  return { output: normalized.replace(/\n+$/, "") };
+  return { output: stripTrailingNewlines(normalized) };
 }
 
 function isMissingImageError(stderr: string): boolean {
@@ -506,7 +512,7 @@ function classifyContainerResult(
     const errMsg = missingImage
       ? `container image "${image}" is not pulled locally — run: podman pull ${image} (or set TUITOR_RUNNER_IMAGE=<local-image>)`
       : stderr || `container exited with code ${res.exitCode ?? "unknown"}`;
-    const cutOut = cap(res.stdout.replace(/\n+$/, ""));
+    const cutOut = cap(stripTrailingNewlines(res.stdout));
     const cutErr = cap(errMsg);
     return {
       version: RUNCODE_VERSION,
@@ -519,7 +525,7 @@ function classifyContainerResult(
   }
   const extracted = isTestRun
     ? extractSentinel(res.stdout, sentinel)
-    : { output: res.stdout.replace(/\n+$/, "") };
+    : { output: stripTrailingNewlines(res.stdout) };
   const cutOut = cap(extracted.output);
   return {
     version: RUNCODE_VERSION,
