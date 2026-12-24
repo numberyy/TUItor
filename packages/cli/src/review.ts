@@ -29,7 +29,11 @@ function okValue(res: DispatchResponse, what: string): unknown {
 
 // Open a review session (bound to `track`: a sessions row needs one, the cards come from every Track),
 // read the due cards, and run them on a live renderer. The clock rides the Dispatch context (ADR-0010).
-export async function startReviewSession(conn: Conn, track: string): Promise<ReviewSession> {
+export async function startReviewSession(
+  conn: Conn,
+  track: string,
+  allowExec = false,
+): Promise<ReviewSession> {
   const clock = Date.now;
   const session = `review:${clock()}`;
   const client = new SocketDispatchClient(conn, session, clock);
@@ -39,7 +43,7 @@ export async function startReviewSession(conn: Conn, track: string): Promise<Rev
       callId: `${session}-open`,
       caller: "renderer",
       method: "openSession",
-      params: { id: session, track },
+      params: { id: session, track, ...(allowExec ? { allowExec: true } : {}) },
       context: { nowMs: clock(), session },
     }),
     "openSession",

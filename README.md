@@ -25,9 +25,11 @@ FSRS scheduling on local SQLite). Everything stays on your machine except the mo
   miss lowers that concept's level, so the next lesson goes back to it.
 - **It grades code by running it, and highlights code in any language.** For JavaScript or
   TypeScript the tutor can ask you to write a small program in an editor; the app runs the
-  question's tests on your code in a WASM sandbox and grades it, with no model call. For Python,
-  C/C++, CUDA, Rust, Go, SQL, Bash and more, questions can carry numbered, syntax-highlighted code
-  snippets (with zero network grammar fetches) that stay on your offline review cards.
+  question's tests on your code in a WASM sandbox and grades it, with no model call. Opt in with
+  `--allow-exec` (or `TUITOR_CODE_RUNNER=podman`) to also execute Python, C, and Rust in ephemeral
+  network-free rootless Podman containers (`--pull=never`). For any language (Python, C/C++, CUDA,
+  Rust, Go, SQL, Bash and more), questions can carry numbered, syntax-highlighted code snippets
+  (with zero network grammar fetches) that stay on your offline review cards.
 - **It shows pictures and formulas.** A question can have a curve, a tree, a network, a drawing or a
   formula. You see a real picture in kitty and Ghostty; tmux and other terminals show it in coarse
   blocks with the data in words, and a formula as text.
@@ -51,7 +53,7 @@ and doesn't survive `bun build --compile`.
 ## Quickstart
 
 ```sh
-tuitor learn "<topic>"     # start or continue a course (--mastery, --model <id>, --effort <level>)
+tuitor learn "<topic>"     # start or continue a course (--allow-exec, --mastery, --model <id>, --effort <level>)
 tuitor learn --file a.py   # ground a course in your own file(s), directory (--dir), or git diff (--diff [rev])
 tuitor ask "<question>"    # a quick answer in plain text; records nothing (--model, --effort)
 tuitor                     # home: your courses (level bar + due cards); pick one to continue
@@ -91,8 +93,9 @@ editor when you come back. The last row always names the keys that work now.
 The honest version of the security posture lives in [`SECURITY.md`](SECURITY.md). In short: learner
 data leaves the machine only as the LLM API call; the OAuth token is read from your data dir and
 never printed; only your uid can open the daemon socket (a filesystem-permission boundary the kernel
-enforces — *not* a per-connection credential check, which Bun can't do); and code runs only inside
-the QuickJS WASM sandbox, with no host access.
+enforces — *not* a per-connection credential check, which Bun can't do); code runs only inside the
+QuickJS WASM sandbox by default, and opt-in Python/C/Rust execution (`--allow-exec` or
+`TUITOR_CODE_RUNNER=podman`) runs inside network-free rootless Podman containers with `--pull=never`.
 
 ## Project layout
 

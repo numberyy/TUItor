@@ -17,6 +17,7 @@ import {
   type ReviewCardParams,
   type ReviewCardResult,
   RowPhase as RowPhaseSchema,
+  type RunLanguage,
   type SaveDraftParams,
   type SessionPosture,
   type ShowStepParams,
@@ -476,7 +477,7 @@ export class Registrar {
   // Everything the agent and the renderer need about the loop, read in one call. `exchanges` holds the
   // most recent lesson questions, so no number of reviews pushes the open one out; the agent shows the
   // model at most the last 12.
-  trackState(session: string): Result<TrackState> {
+  trackState(session: string, runnableLanguages?: RunLanguage[]): Result<TrackState> {
     const track = this.trackOfSession(session);
     if (track === null) return refuse("trackState", `session ${session} has no Track`);
     const topic = this.db
@@ -512,6 +513,7 @@ export class Registrar {
       endsIfCorrect: endsIfCorrect(plan, rows, target),
       ...(retestAfterGrade(plan, rows, target) ? { retestAfterGrade: true } : {}),
       ...(focused ? { focusConcept: focused } : {}),
+      ...(runnableLanguages && runnableLanguages.length > 2 ? { runnableLanguages } : {}),
       weakest: weakestOf(plan, rows),
       ...(sources.length > 0 ? { sources } : {}),
       exchanges: lessonRows(rows)
@@ -694,7 +696,11 @@ export class Registrar {
     if (answer.kind === "code") {
       const task = last.question.code;
       if (task === undefined) return refuse("answer", "the open question is not a code question");
-      reply = { ...answer, run: runTests(answer.code, task) };
+      const run = runTests(answer.code, task);
+      if (run.infraError) {
+        return refuse("answer", run.error ?? `${task.language} code runner is unavailable`);
+      }
+      reply = { ...answer, run };
     } else {
       reply = answer;
     }
@@ -841,6 +847,9 @@ export class Registrar {
       const task = card.question.code;
       if (task === undefined) return refuse("reviewCard", "this code card has no tests");
       const run = runTests(p.reply.code, task);
+      if (run.infraError) {
+        return refuse("reviewCard", run.error ?? `${task.language} code runner is unavailable`);
+      }
       reply = { ...p.reply, run };
       verdict = gradeCode(run);
     } else if (kind === "mcq") {

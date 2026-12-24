@@ -11,7 +11,7 @@ import { z } from "zod";
 
 export const RUNCODE_VERSION = 1;
 
-export const RunLanguage = z.enum(["js", "ts"]);
+export const RunLanguage = z.enum(["js", "ts", "python", "c", "rust"]);
 export type RunLanguage = z.infer<typeof RunLanguage>;
 
 export const RunRequest = z.object({
@@ -26,6 +26,10 @@ export const RunResult = z.object({
   output: z.string(),
   value: z.string().optional(),
   error: z.string().optional(),
+  // True when execution failed due to runner/environment infrastructure (disabled runner, missing
+  // podman or local image, container runtime error) rather than a fault in learner code. Callers
+  // must refuse the submission instead of grading a right answer as "wrong".
+  infraError: z.boolean().optional(),
   truncated: z.boolean(),
 });
 export type RunResult = z.infer<typeof RunResult>;

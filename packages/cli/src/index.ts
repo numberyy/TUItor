@@ -109,10 +109,17 @@ function agentOverrides(
 
 function parseSessionArgs(
   args: string[],
-  opts: { mastery?: boolean; sources?: boolean; focus?: boolean; out?: boolean } = {},
+  opts: {
+    mastery?: boolean;
+    sources?: boolean;
+    focus?: boolean;
+    out?: boolean;
+    allowExec?: boolean;
+  } = {},
 ): {
   words: string[];
   mastery: boolean;
+  allowExec: boolean;
   focus?: string;
   model?: string;
   effort?: string;
@@ -125,6 +132,7 @@ function parseSessionArgs(
   const words: string[] = [];
   const files: string[] = [];
   let mastery = false;
+  let allowExec = false;
   let focus: string | undefined;
   let model: string | undefined;
   let effort: string | undefined;
@@ -143,6 +151,8 @@ function parseSessionArgs(
       literal = true;
     } else if (opts.mastery && arg === "--mastery") {
       mastery = true;
+    } else if (opts.allowExec && arg === "--allow-exec") {
+      allowExec = true;
     } else if (opts.focus && (arg === "--focus" || arg.startsWith("--focus="))) {
       focus = arg.includes("=") ? arg.slice("--focus=".length) : args[++i];
       if (!focus) throw new Error("missing value for --focus");
@@ -184,7 +194,7 @@ function parseSessionArgs(
       words.push(arg);
     }
   }
-  return { words, mastery, focus, model, effort, files, dir, diff, maxKb, out };
+  return { words, mastery, allowExec, focus, model, effort, files, dir, diff, maxKb, out };
 }
 
 async function runLiveSession(
@@ -233,7 +243,13 @@ async function runLiveSession(
 export async function runLearn(
   topic: string,
   env: Record<string, string | undefined> = process.env,
-  opts: { mastery?: boolean; focus?: string; model?: string; effort?: string } & SourceOptions = {},
+  opts: {
+    mastery?: boolean;
+    allowExec?: boolean;
+    focus?: string;
+    model?: string;
+    effort?: string;
+  } & SourceOptions = {},
 ): Promise<void> {
   // Pre-flight BEFORE opening the daemon or writing anything: with no terminal, or a learner with no
   // setup, or bad source paths, the command says why and ends here, leaving no empty Track behind.
@@ -265,7 +281,7 @@ export async function runLearn(
     { ...deps, sessionId: () => session },
     opts.mastery ? 5 : undefined,
     loaded?.sources,
-    { focusConcept: opts.focus },
+    { focusConcept: opts.focus, allowExec: opts.allowExec },
   );
   const notices = [
     ...(loaded ? [loaded.notice] : []),
@@ -326,7 +342,7 @@ async function resumeTrackLive(
   conn: Conn,
   env: Record<string, string | undefined>,
   track: string,
-  opts: { model?: string; effort?: string } = {},
+  opts: { model?: string; effort?: string; allowExec?: boolean } = {},
 ): Promise<void> {
   const session = liveDeps().sessionId();
   const res = await call(conn, {
@@ -334,7 +350,7 @@ async function resumeTrackLive(
     callId: `${session}-open`,
     caller: "renderer",
     method: "openSession",
-    params: { id: session, track },
+    params: { id: session, track, ...(opts.allowExec ? { allowExec: true } : {}) },
     context: { nowMs: Date.now(), session },
   });
   if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
@@ -395,7 +411,7 @@ function trackNamed(arg: string, tracks: { id: string; topic: string }[]): strin
 async function runModel(
   arg: string | undefined,
   env: Record<string, string | undefined> = process.env,
-  opts: { model?: string; effort?: string } = {},
+  opts: { model?: string; effort?: string; allowExec?: boolean } = {},
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
@@ -514,7 +530,7 @@ export async function runExport(
 
 export async function runResume(
   env: Record<string, string | undefined> = process.env,
-  opts: { model?: string; effort?: string } = {},
+  opts: { model?: string; effort?: string; allowExec?: boolean } = {},
 ): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
@@ -535,7 +551,10 @@ export async function runResume(
 // Track.
 const NOTHING_DUE = "Nothing due right now — your review queue is empty.";
 
-async function runReview(env: Record<string, string | undefined> = process.env): Promise<void> {
+async function runReview(
+  env: Record<string, string | undefined> = process.env,
+  allowExec = false,
+): Promise<void> {
   const conn = await connectOrSpawn(env);
   try {
     const track = (await fetchTracks(conn))[0]?.id;
@@ -558,7 +577,7 @@ async function runReview(env: Record<string, string | undefined> = process.env):
       return;
     }
     const { startReviewSession } = await import("./review");
-    const review = await startReviewSession(conn, track);
+    const review = await startReviewSession(conn, track, allowExec);
     const tally = await review.done;
     process.stdout.write(
       `Review done: ${tally.reviewed} of ${review.queued} card(s), ${tally.right} right — zero tokens.\n`,
@@ -614,11 +633,11 @@ const HELP = `tuitor — a Socratic tutor in your terminal (pre-release — \`tu
 
 usage:
   tuitor                   home: your courses (overall level + due cards); pick one to continue
-  tuitor learn [topic] [--file <path>] [--dir <path>] [--diff [rev]] [--max-kb <n>] [--focus <concept>] [--mastery] [--model <id>] [--effort <level>]  start or continue a course
+  tuitor learn [topic] [--file <path>] [--dir <path>] [--diff [rev]] [--max-kb <n>] [--focus <concept>] [--allow-exec] [--mastery] [--model <id>] [--effort <level>]  start or continue a course
   tuitor ask "<question>" [--model <id>] [--effort <level>]             a quick answer in plain text; records nothing
-  tuitor resume [--model <id>] [--effort <level>]                       continue your most recent course
-  tuitor review            review your due cards offline, with zero tokens (no tutor needed)
-  tuitor model [topic]     skill map: focus or drop concepts, view levels, due cards, misconceptions
+  tuitor resume [--allow-exec] [--model <id>] [--effort <level>]        continue your most recent course
+  tuitor review [--allow-exec]                                          review your due cards offline, with zero tokens (no tutor needed)
+  tuitor model [topic] [--allow-exec]                                   skill map: focus or drop concepts, view levels, due cards, misconceptions
   tuitor export [topic] [--out <file>]                                  export a course's skill map and Q&A cards to Markdown (offline, zero tokens)
   tuitor forget "<topic>" [--yes]  delete a course and everything under it (dry run without --yes)
   tuitor login             sign in to Codex (ChatGPT) for the tutor (browser approval)
@@ -672,7 +691,12 @@ if (import.meta.main) {
       const { runMcp } = await import("./mcp");
       await runMcp();
     } else if (cmd === "learn") {
-      const parsed = parseSessionArgs(rest, { mastery: true, sources: true, focus: true });
+      const parsed = parseSessionArgs(rest, {
+        mastery: true,
+        sources: true,
+        focus: true,
+        allowExec: true,
+      });
       const topic = parsed.words.join(" ").trim();
       const hasSources =
         parsed.files.length > 0 || parsed.dir !== undefined || parsed.diff !== undefined;
@@ -684,6 +708,7 @@ if (import.meta.main) {
       }
       await runLearn(topic, process.env, {
         mastery: parsed.mastery,
+        allowExec: parsed.allowExec,
         focus: parsed.focus,
         model: parsed.model,
         effort: parsed.effort,
@@ -703,15 +728,21 @@ if (import.meta.main) {
       }
       await runAsk(question, process.env, { model: parsed.model, effort: parsed.effort });
     } else if (cmd === "resume") {
-      const parsed = parseSessionArgs(rest);
-      await runResume(process.env, { model: parsed.model, effort: parsed.effort });
+      const parsed = parseSessionArgs(rest, { allowExec: true });
+      await runResume(process.env, {
+        model: parsed.model,
+        effort: parsed.effort,
+        allowExec: parsed.allowExec,
+      });
     } else if (cmd === "review") {
-      await runReview();
+      const parsed = parseSessionArgs(rest, { allowExec: true });
+      await runReview(process.env, parsed.allowExec);
     } else if (cmd === "model") {
-      const parsed = parseSessionArgs(rest);
+      const parsed = parseSessionArgs(rest, { allowExec: true });
       await runModel(parsed.words.join(" ").trim() || undefined, process.env, {
         model: parsed.model,
         effort: parsed.effort,
+        allowExec: parsed.allowExec,
       });
     } else if (cmd === "export") {
       const parsed = parseSessionArgs(rest, { out: true });
