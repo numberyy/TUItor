@@ -23,7 +23,8 @@ first version to expose a public protocol surface worth tracking.
   every question you answered on your own came back: one recorded course made 47 cards, now 14. This
   also shortens the review of the courses you already have.
 - **A re-test asks the hardest question that did not come back yet.** Before, it mostly asked the
-  first, easy questions of the placement test again.
+  first, easy questions of the placement test again, also on concepts that the lesson had not taught
+  yet.
 
 ### Fixed
 

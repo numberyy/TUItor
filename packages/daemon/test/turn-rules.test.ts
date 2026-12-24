@@ -928,20 +928,22 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
     expect(kept(...lesson, { ...card("halving", 4), dueMs: undefined })).toEqual([2, 3, 5, 6]);
   });
 
-  test("after RETEST_EVERY teach questions the app re-tests a card on another concept, a missed one first", () => {
+  test("after RETEST_EVERY teach questions the app re-tests a card on another concept it taught, a missed one first", () => {
     const mcq = (concept: string) =>
       q(concept, 1, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 });
-    const base = rows(
-      ...PLAN.map((p) => ["placement", mcq(p.id), said("B"), "wrong"] as const),
-      ...Array.from(
-        { length: RETEST_EVERY },
-        () => ["teach", mcq("halving"), said("A"), "correct"] as const,
-      ),
-    ).map((r) => (r.phase === "placement" ? { ...r, dueMs: 100 + r.n } : r));
+    const lesson = (first: string) =>
+      rows(
+        ...PLAN.map((p) => ["placement", mcq(p.id), said("B"), "wrong"] as const),
+        ...Array.from(
+          { length: RETEST_EVERY },
+          (_, i) => ["teach", mcq(i === 0 ? first : "halving"), said("A"), "correct"] as const,
+        ),
+      ).map((r) => (r.phase === "placement" ? { ...r, dueMs: 100 + r.n } : r));
+    expect(retestCard(PLAN, lesson("halving"), T)).toBeUndefined();
+    const base = lesson("bounds");
     expect(retestCard(PLAN, base.slice(0, -1), T)).toBeUndefined();
     const pick = retestCard(PLAN, base, T);
-    expect(pick?.question.concept).not.toBe("halving");
-    expect(pick?.n).toBe(2);
+    expect(pick?.n).toBe(3);
     // Code is graded by the app too: a re-test follows it.
     const coded = append(base.slice(0, -1), {
       phase: "teach",
@@ -952,7 +954,7 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
       reply: { kind: "code", code: "x", run: { passed: [true] } },
       verdict: "correct",
     });
-    expect(retestCard(PLAN, coded, T)?.n).toBe(2);
+    expect(retestCard(PLAN, coded, T)?.n).toBe(3);
     // A typed answer waits for the tutor's grade: no re-test in front of it.
     const typed = append(base.slice(0, -1), {
       phase: "teach",

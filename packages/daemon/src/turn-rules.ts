@@ -372,9 +372,10 @@ export function cardsOf(rows: TurnRow[]): Card[] {
 // The card the app asks again in the lesson, with no model call (spec 12 §6.5): in the teach loop,
 // right after the app graded an answer (a multiple-choice option or code; a typed answer waits for the
 // tutor's grade, which comes with the tutor's next question), and RETEST_EVERY questions after the
-// last re-test or the placement test. A card on another Concept: one the learner missed the last time
-// first, else a card of the Concept whose latest Check is the oldest: the one asked again the fewest
-// times, then the one with the highest target (an easy question asked again shows little).
+// last re-test or the placement test. A card on another Concept that the lesson already taught (a miss
+// in the placement test waits for its lesson): one the learner missed the last time first, else a card
+// of the Concept whose latest Check is the oldest: the one asked again the fewest times, then the one
+// with the highest target (an easy question asked again shows little).
 export function retestCard(
   plan: PlanEntry[],
   rows: TurnRow[],
@@ -395,7 +396,13 @@ export function retestCard(
     lesson.findLastIndex((r) => r.phase === "placement"),
   );
   if (lesson.length - 1 - after < RETEST_EVERY) return undefined;
-  const cards = cardsOf(rows).filter((c) => c.question.concept !== last.question.concept);
+  const taught = new Set(
+    lesson
+      .filter((r) => r.phase === "teach" && r.retestOf === undefined)
+      .map((r) => r.question.concept),
+  );
+  taught.delete(last.question.concept);
+  const cards = cardsOf(rows).filter((c) => taught.has(c.question.concept));
   const lastVerdict = (card: TurnRow) =>
     rows.findLast((r) => (r.n === card.n || r.retestOf === card.n) && r.verdict !== undefined)
       ?.verdict;
