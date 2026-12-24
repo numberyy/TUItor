@@ -416,8 +416,8 @@ usage:
   tuitor --help            show this message
 
 A course: a placement test, then one question at a time on a 0–5 skill map, re-tests of
-earlier questions, and a final test. Questions you answer with no help become cards for
-\`tuitor review\`.
+earlier questions, and a final test. The two hardest questions of each concept that you
+answer with no help, and each one you miss, become cards for \`tuitor review\`.
 `;
 
 if (import.meta.main) {

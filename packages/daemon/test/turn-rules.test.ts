@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CodeTask, PlanEntry, Question, Reply, TestRun, Verdict } from "@tuitor/schemas";
 import {
+  cardsOf,
   checksOf,
   endsIfCorrect,
   explainAllowed,
@@ -901,20 +902,54 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
     expect(makesCard(retest, 3)).toBe(false);
   });
 
-  test("after RETEST_EVERY teach questions the app re-tests a card on another concept, a missed one first", () => {
+  test("a concept keeps its two hardest cards, the newest first, and each one the learner missed", () => {
+    const card = (concept: string, level: number, verdict: Verdict = "correct") => ({
+      phase: "teach" as const,
+      question: q(concept, level),
+      reply: said("a"),
+      verdict,
+      dueMs: 100,
+    });
+    const repeat = (of: number, verdict: Verdict) => ({
+      ...card("halving", 1, verdict),
+      phase: "review" as const,
+      retestOf: of,
+      dueMs: undefined,
+    });
+    const kept = (...more: Omit<TurnRow, "n">[]) =>
+      cardsOf(append([], ...more))
+        .map((c) => c.n)
+        .sort((a, b) => a - b);
+    const lesson = [
+      card("halving", 1),
+      card("halving", 1, "wrong"),
+      card("halving", 3),
+      card("halving", 2),
+      card("halving", 3),
+      card("bounds", 1),
+    ];
+    expect(kept(...lesson)).toEqual([2, 3, 5, 6]);
+    expect(kept(...lesson, card("halving", 3))).toEqual([2, 5, 6, 7]);
+    expect(kept(...lesson, repeat(4, "partial"), repeat(4, "correct"))).toEqual([2, 3, 4, 5, 6]);
+    expect(kept(...lesson, { ...card("halving", 4), dueMs: undefined })).toEqual([2, 3, 5, 6]);
+  });
+
+  test("after RETEST_EVERY teach questions the app re-tests a card on another concept it taught, a missed one first", () => {
     const mcq = (concept: string) =>
       q(concept, 1, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 });
-    const base = rows(
-      ...PLAN.map((p) => ["placement", mcq(p.id), said("B"), "wrong"] as const),
-      ...Array.from(
-        { length: RETEST_EVERY },
-        () => ["teach", mcq("halving"), said("A"), "correct"] as const,
-      ),
-    ).map((r) => (r.phase === "placement" ? { ...r, dueMs: 100 + r.n } : r));
+    const lesson = (first: string) =>
+      rows(
+        ...PLAN.map((p) => ["placement", mcq(p.id), said("B"), "wrong"] as const),
+        ...Array.from(
+          { length: RETEST_EVERY },
+          (_, i) => ["teach", mcq(i === 0 ? first : "halving"), said("A"), "correct"] as const,
+        ),
+      ).map((r) => (r.phase === "placement" ? { ...r, dueMs: 100 + r.n } : r));
+    expect(retestCard(PLAN, lesson("halving"), T)).toBeUndefined();
+    const base = lesson("bounds");
     expect(retestCard(PLAN, base.slice(0, -1), T)).toBeUndefined();
     const pick = retestCard(PLAN, base, T);
-    expect(pick?.question.concept).not.toBe("halving");
-    expect(pick?.n).toBe(2);
+    expect(pick?.n).toBe(3);
     // Code is graded by the app too: a re-test follows it.
     const coded = append(base.slice(0, -1), {
       phase: "teach",
@@ -925,7 +960,7 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
       reply: { kind: "code", code: "x", run: { passed: [true] } },
       verdict: "correct",
     });
-    expect(retestCard(PLAN, coded, T)?.n).toBe(2);
+    expect(retestCard(PLAN, coded, T)?.n).toBe(3);
     // A typed answer waits for the tutor's grade: no re-test in front of it.
     const typed = append(base.slice(0, -1), {
       phase: "teach",
