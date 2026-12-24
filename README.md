@@ -49,8 +49,8 @@ and doesn't survive `bun build --compile`.
 ## Quickstart
 
 ```sh
-tuitor learn "<topic>"     # start or continue a course (--mastery: aim for level 5, not 4)
-tuitor ask "<question>"    # a quick answer in plain text; records nothing
+tuitor learn "<topic>"     # start or continue a course (--mastery, --model <id>, --effort <level>)
+tuitor ask "<question>"    # a quick answer in plain text; records nothing (--model, --effort)
 tuitor                     # home: your courses (level bar + due cards); pick one to continue
 tuitor resume              # continue your most recent course
 tuitor review              # your due cards, offline, with zero tokens
@@ -63,9 +63,10 @@ tuitor --help
 In a lesson, type your answer and press Enter (a letter picks a multiple-choice option). When a
 question has its solution in steps, Enter on an empty line opens the next step. Tab moves
 focus out of the composer; then `p` shows your progress, `r` asks the tutor to just tell you, and `q`
-quits. Page Up and Page Down scroll the lesson. In a code question's editor, ctrl-s sends your code; a
-message to the tutor takes your unfinished code with it, and if you quit, it is in the editor when you
-come back. The last row always names the keys that work now.
+quits. Page Up and Page Down scroll the lesson. In a code question's editor, Tab indents, Esc (or
+Shift+Tab) leaves the editor, ctrl-r runs your code, and ctrl-s submits it; a message to the tutor
+takes your unfinished code with it, and if you quit, it is in the editor when you come back. The
+last row always names the keys that work now.
 
 ## How it works
 

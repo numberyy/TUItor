@@ -117,6 +117,15 @@ test("a learner asks quick questions beside an open lesson, and nothing is kept"
   expect(readFileSync(join(learner.dir, "run", "tuitord.log"), "utf8")).not.toMatch(/error/i);
 }, 60_000);
 
+test("tuitor ask preserves unquoted flag-like words such as --force in the question", async () => {
+  learner.signIn();
+  learner.replies.push({ text: "It overwrites remote history." });
+  const ask = learner.run(["ask", "what", "does", "git", "push", "--force", "do?"]);
+  await ask.shows("❯ what does git push --force do?", "It overwrites remote history.");
+  expect(lastRequest()).toEqual([instructions, "user: what does git push --force do?"]);
+  await ask.quit();
+}, 60_000);
+
 // Nothing of a quick question stays in the database file or its WAL. The daemon forgets it when its
 // screen leaves, so the test waits for that.
 async function forgotten(word: string): Promise<void> {

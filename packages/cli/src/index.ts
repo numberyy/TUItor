@@ -98,7 +98,10 @@ function agentOverrides(
   };
 }
 
-function parseSessionArgs(args: string[]): {
+function parseSessionArgs(
+  args: string[],
+  opts: { mastery?: boolean } = {},
+): {
   words: string[];
   mastery: boolean;
   model?: string;
@@ -108,9 +111,16 @@ function parseSessionArgs(args: string[]): {
   let mastery = false;
   let model: string | undefined;
   let effort: string | undefined;
+  let literal = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
-    if (arg === "--mastery") {
+    if (literal) {
+      words.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      literal = true;
+    } else if (opts.mastery && arg === "--mastery") {
       mastery = true;
     } else if (arg === "--model" || arg.startsWith("--model=")) {
       model = arg.includes("=") ? arg.slice("--model=".length) : args[++i];
@@ -118,7 +128,7 @@ function parseSessionArgs(args: string[]): {
     } else if (arg === "--effort" || arg.startsWith("--effort=")) {
       effort = arg.includes("=") ? arg.slice("--effort=".length) : args[++i];
       if (!effort) throw new Error("missing value for --effort");
-    } else if (!arg.startsWith("--")) {
+    } else {
       words.push(arg);
     }
   }
@@ -529,7 +539,7 @@ if (import.meta.main) {
       const { runMcp } = await import("./mcp");
       await runMcp();
     } else if (cmd === "learn") {
-      const parsed = parseSessionArgs(rest);
+      const parsed = parseSessionArgs(rest, { mastery: true });
       const topic = parsed.words.join(" ").trim();
       if (!topic) {
         process.stderr.write('usage: tuitor learn "<topic>" [--mastery]\n');
@@ -542,8 +552,7 @@ if (import.meta.main) {
       });
     } else if (cmd === "ask") {
       // `tuitor ask "<question>"`: the quick-answer posture (G1). The question is the remaining args
-      // joined, so an unquoted multi-word question still works (a bare `tuitor ask` with no question is a
-      // usage error, never an empty Track).
+      // joined, so an unquoted multi-word question (including words like `--force`) still works.
       const parsed = parseSessionArgs(rest);
       const question = parsed.words.join(" ").trim();
       if (!question) {
