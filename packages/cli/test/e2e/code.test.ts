@@ -248,3 +248,54 @@ test("a learner opens the first steps of a solution and does the rest, which is 
   expect(told3).not.toContain("No step opened");
   expect(learner.requests).toHaveLength(8);
 }, 60_000);
+
+test("a Python code snippet renders with line numbers and highlight markers and survives into offline review", async () => {
+  learner.signIn();
+  const snippetQuestion = {
+    concept: "insert",
+    targetLevel: 3,
+    form: "predict",
+    kind: "free",
+    snippet: {
+      language: "python",
+      filename: "sdpa.py",
+      startLine: 20,
+      highlightLines: [21],
+      code: "scores = q @ k.transpose(-2, -1)\nprobs = torch.softmax(scores, dim=-1)",
+    },
+    text: "What fails on line 21 when d_k is large?",
+    modelAnswer: "Missing division by sqrt(d_k) causes softmax saturation.",
+  };
+  learner.replies.push(
+    { turn: { plan: PLAN, question: snippetQuestion } },
+    {
+      turn: {
+        grade: { verdict: "correct" },
+        question: choice("remove", "Which key goes first?"),
+      },
+    },
+  );
+  const lesson = learner.run(["learn", "PyTorch Attention"], TALL);
+  await lesson.shows(
+    "sdpa.py:20–21 (python)",
+    "20 │ scores = q @ k.transpose(-2, -1)",
+    "▸ 21 │ probs = torch.softmax(scores, dim=-1)",
+    "What fails on line 21 when d_k is large?",
+  );
+  lesson.say("Missing sqrt(d_k) scaling saturates softmax.");
+  await lesson.shows("Which key goes first?");
+  await lesson.quit();
+  const before = learner.requests.length;
+  const review = learner.run(["review"], { ...TALL, daysLater: 30 });
+  await review.shows(
+    "sdpa.py:20–21 (python)",
+    "▸ 21 │ probs = torch.softmax(scores, dim=-1)",
+    "What fails on line 21 when d_k is large?",
+  );
+  review.say("softmax saturates without sqrt(d_k)");
+  await review.shows("Model answer", "Were you right?");
+  review.say("y");
+  await review.shows("Review done: 1 of 1 right.");
+  await review.quit();
+  expect(learner.requests).toHaveLength(before);
+}, 60_000);

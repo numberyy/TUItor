@@ -676,6 +676,14 @@ export function refuseTurn(
     if (q.steps.filter((s) => s.picture !== undefined).length > MAX_STEP_PICTURES)
       return `at most ${MAX_STEP_PICTURES} steps can have a picture`;
   }
+  if (q.snippet !== undefined) {
+    const lineCount = q.snippet.code.replace(/\r\n/g, "\n").split("\n").length;
+    const startLine = q.snippet.startLine ?? 1;
+    const endLine = startLine + lineCount - 1;
+    const outOfRange = (q.snippet.highlightLines ?? []).find((l) => l < startLine || l > endLine);
+    if (outOfRange !== undefined)
+      return `snippet highlightLine ${outOfRange} is outside the snippet lines (${startLine}..${endLine})`;
+  }
   for (const picture of [q.picture, ...(q.steps ?? []).map((s) => s.picture)]) {
     const reason = picture && refusePicture(picture);
     if (reason !== undefined) return reason;

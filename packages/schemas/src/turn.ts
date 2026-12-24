@@ -45,6 +45,31 @@ export const CodeTask = z.object({
 });
 export type CodeTask = z.infer<typeof CodeTask>;
 
+// A read-only code excerpt shown with a question (in any language): syntax-highlighted with line
+// numbers and optional highlight markers. Kept on the Question so it survives into re-tests and
+// offline `tuitor review`.
+export const CodeSnippet = z.object({
+  language: z
+    .string()
+    .min(1)
+    .max(30)
+    .describe("language id, e.g. python, ts, js, c, cpp, cuda, rust, go, sql, bash"),
+  code: z.string().min(1).max(4000).describe("the code excerpt to read, trace, or critique"),
+  filename: z.string().min(1).max(160).optional().describe("file path or title for the snippet"),
+  startLine: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe("first line number shown in the gutter (defaults to 1)"),
+  highlightLines: z
+    .array(z.number().int().min(1))
+    .max(20)
+    .optional()
+    .describe("1-based line numbers to highlight with a marker"),
+});
+export type CodeSnippet = z.infer<typeof CodeSnippet>;
+
 // One step of a question's solution.
 export const SolutionStep = z.object({
   text: z.string().min(1).max(200).describe("one step, plain text"),
@@ -66,6 +91,9 @@ export const Question = z.object({
   ),
   text: z.string().min(1).describe("the one question, plain text, no LaTeX"),
   picture: Picture.optional().describe("what the learner must look at to answer"),
+  snippet: CodeSnippet.optional().describe(
+    "read-only code excerpt to read, trace, or critique in any language (stays on the review card)",
+  ),
   options: z.array(z.string().min(1)).optional().describe("mcq only: 3 to 5 options"),
   answerIndex: z
     .number()

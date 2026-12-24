@@ -12,6 +12,7 @@ import type {
 } from "@tuitor/schemas";
 import type { DispatchClient } from "./client";
 import { CODE_KEYS, CodeBox } from "./codebox";
+import { splitFencedCode } from "./highlight";
 import { type Block, type Content, type Shell, SIDEBAR_TEXT_WIDTH } from "./shell";
 import {
   headerLine,
@@ -147,7 +148,7 @@ export class Lesson {
 
   // A tutor message that is not a turn: the answer in an `ask` sitting, or why a turn failed.
   text(text: string): void {
-    this.shell.printBlock([prose(text)]);
+    this.shell.printBlock(proseParts(text));
     this.shell.setThinking(false);
   }
 
@@ -206,6 +207,7 @@ export class Lesson {
     }
     const turn = this.openTurn;
     const code = this.code?.draft;
+    const language = this.state ? openOf(this.state)?.question.code?.language : undefined;
     const draft = answer.kind === "code" ? undefined : code;
     const params = { ...answer, turn, draft };
     this.answeredTurn = turn;
@@ -214,7 +216,7 @@ export class Lesson {
       this.answeredTurn = undefined;
       const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
       this.shell.showNotice(`Not sent: ${why}`, "error");
-      if (this.openTurn !== turn && code !== undefined) this.printUnsent(code);
+      if (this.openTurn !== turn && code !== undefined) this.printUnsent(code, language);
       return;
     }
     if (!ask && (res.value as { recorded: boolean }).recorded === false) {
@@ -227,9 +229,9 @@ export class Lesson {
   }
 
   // The code in an editor that closed with its question.
-  private printUnsent(code: string): void {
+  private printUnsent(code: string, language?: string): void {
     this.shell.printLine(muted("Your code (not submitted, so not graded):"));
-    this.shell.printLine({ code });
+    this.shell.printLine({ code, language });
   }
 
   private printPhase(state: TrackState, phase: "start" | "final" | "done"): void {
@@ -293,11 +295,12 @@ export class Lesson {
   }
 
   private printAnswer(e: Exchange): void {
+    const language = e.question.code?.language;
     if (e.reply && e.turn > this.shown.reply) {
       this.block?.settle();
-      this.shell.echoLearnerMessage(said(e.reply));
+      this.shell.echoLearnerMessage(said(e.reply, language));
       if (e.reply.kind !== "code" && e.reply.draft !== undefined) {
-        this.printUnsent(e.reply.draft);
+        this.printUnsent(e.reply.draft, language);
       }
       if (e.reply.kind === "tellMe") this.printOtherSteps(e);
       this.shown.reply = e.turn;
@@ -322,22 +325,35 @@ function questionLabel(e: Exchange, state: TrackState): string {
   return `${label} · level ${level}: ${LEVEL_SKILL[level]}`;
 }
 
-// An open question as a transcript block: its label, the explanation that leads to it, its picture, its
-// text, then its options lettered A–E, or the tests a code answer must pass.
+// An open question as a transcript block: its label, the explanation that leads to it, its picture,
+// its read-only code snippet, its text, then its options lettered A–E, or the tests a code answer
+// must pass.
 export function printQuestion(shell: Shell, q: Question, label: string, explain?: string): Block {
   const parts: Content[] = [muted(label)];
-  if (explain) parts.push(prose(explain), muted(""));
+  if (explain) parts.push(...proseParts(explain), muted(""));
   if (q.picture) parts.push({ picture: q.picture }, muted(""));
-  parts.push(prose(q.text, true));
+  if (q.snippet) parts.push({ snippet: q.snippet }, muted(""));
+  parts.push(...proseParts(q.text, true));
   if (q.options) parts.push(muted(""));
   (q.options ?? []).forEach((_, i) => {
     parts.push(optionText(q, i));
   });
   if (q.code !== undefined) {
     parts.push(muted(""), muted("The app runs these tests on your code:"));
-    parts.push({ code: q.code.tests.map((test) => `  ${test}`).join("\n") });
+    parts.push({
+      code: q.code.tests.map((test) => `  ${test}`).join("\n"),
+      language: q.code.language,
+    });
   }
   return shell.printBlock(parts, true);
+}
+
+// Render prose that may contain Markdown fenced code blocks into styled text and highlighted
+// snippet blocks.
+export function proseParts(text: string, strong = false): Content[] {
+  return splitFencedCode(text).map((seg) =>
+    seg.kind === "snippet" ? { snippet: seg.snippet } : prose(seg.text, strong),
+  );
 }
 
 // Option `i` of a multiple-choice question, with its letter.
@@ -383,9 +399,9 @@ export function printTestRun(shell: Shell, q: Question, run: TestRun): void {
   });
 }
 
-function said(reply: Reply): string | { code: string } {
+function said(reply: Reply, language?: string): string | { code: string; language?: string } {
   if (reply.kind === "tellMe") return "just tell me";
-  return reply.kind === "code" ? { code: reply.code } : reply.text;
+  return reply.kind === "code" ? { code: reply.code, language } : reply.text;
 }
 
 // How far the loop has moved: turns, then whether the last turn has its reply and its verdict.
