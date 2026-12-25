@@ -259,14 +259,19 @@ describe("sideQuestion prompted tracking and phase guards", () => {
       draft: "// wip",
     });
 
-    // Answer turn 5 right -> prompted!
+    // Answer turn 5 right -> prompted! (Turn 5 is the 5th check, so turn 6 is an automatic re-test.)
     call("answer", { kind: "text", text: "A", turn: 5 }, "renderer");
+    // Side questions MUST be refused during the automatic re-test on turn 6!
+    const sideOnRetest = call("sideQuestion", { question: "hint on retest?" }, "renderer");
+    expect(sideOnRetest.result.outcome).toBe("refusal");
+    // Answer the automatic re-test on turn 6 so we return to normal teach questions on turn 7.
+    call("answer", { kind: "text", text: "A", turn: 6 }, "renderer");
 
-    // Ask turn 6 on `halving` @L1, ask another `?` side question, then answer right -> ALSO prompted!
-    call("tutorTurn", { turn: 6, question: mcq("halving", 1) });
+    // Ask turn 7 on `halving` @L1, ask another `?` side question, then answer right -> ALSO prompted!
+    expect(call("tutorTurn", { turn: 7, question: mcq("halving", 1) }).result.outcome).toBe("ok");
     const side2 = call("sideQuestion", { question: "still checking syntax" }, "renderer");
     expect(side2.result.outcome).toBe("ok");
-    call("answer", { kind: "text", text: "A", turn: 6 }, "renderer");
+    call("answer", { kind: "text", text: "A", turn: 7 }, "renderer");
 
     // Even with 2 correct checks on `halving` @L1, BOTH were prompted by `?`, so level MUST remain 0
     // (ruleLevel requires ≥1 unprompted check) and NO card was minted!
@@ -275,9 +280,9 @@ describe("sideQuestion prompted tracking and phase guards", () => {
     );
     expect(stPrompted.concepts.find((c) => c.id === "halving")?.level).toBe(0);
 
-    // One unprompted right answer on turn 7 now raises `halving` to level 1!
-    call("tutorTurn", { turn: 7, question: mcq("halving", 1) });
-    call("answer", { kind: "text", text: "A", turn: 7 }, "renderer");
+    // One unprompted right answer on turn 8 now raises `halving` to level 1!
+    expect(call("tutorTurn", { turn: 8, question: mcq("halving", 1) }).result.outcome).toBe("ok");
+    call("answer", { kind: "text", text: "A", turn: 8 }, "renderer");
     const stUnprompted = TrackState.parse(
       (call("trackState", {}).result as { outcome: "ok"; value: unknown }).value,
     );

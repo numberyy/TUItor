@@ -39,6 +39,7 @@ test("a database from before migrations 2 and 3 keeps its open question, and the
     const old = new Database(path);
     old.exec(`ALTER TABLE turns DROP COLUMN draft;
       ALTER TABLE turns DROP COLUMN steps_seen;
+      ALTER TABLE turns DROP COLUMN explain_concept;
       ALTER TABLE turns DROP COLUMN explain_picture;
       ALTER TABLE turns DROP COLUMN turn_kind;
       ALTER TABLE turns DROP COLUMN status;

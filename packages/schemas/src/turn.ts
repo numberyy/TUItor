@@ -317,7 +317,7 @@ export type LoopPhase = z.infer<typeof LoopPhase>;
 export const RowPhase = z.enum(["placement", "teach", "capstone", "final", "review"]);
 export type RowPhase = z.infer<typeof RowPhase>;
 
-export const TurnKind = z.enum(["check", "teach"]);
+export const TurnKind = z.enum(["check", "teach", "closing"]);
 export type TurnKind = z.infer<typeof TurnKind>;
 
 export const TurnStatus = z.enum(["active", "dismissed"]);
