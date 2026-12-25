@@ -25,6 +25,7 @@ const free = (concept: string) => ({
   form: "recall",
   kind: "free",
   text: `What do you know about ${concept}?`,
+  rubric: ["identifies the mechanism", "explains the invariant"],
   modelAnswer: "a",
 });
 

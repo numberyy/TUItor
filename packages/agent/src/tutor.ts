@@ -92,7 +92,12 @@ export class TutorAgent implements AgentPort {
       };
     }
     if (call.argumentsError) return { ok: false, problem: call.argumentsError };
-    const res = await this.call(emit, "tutorTurn", { ...call.arguments, turn: state.turns + 1 });
+    const ackNotes = state.pendingNotes?.length ?? 0;
+    const res = await this.call(emit, "tutorTurn", {
+      ...call.arguments,
+      turn: state.turns + 1,
+      ...(ackNotes > 0 ? { ackNotes } : {}),
+    });
     if (res.result.outcome === "ok") return { ok: true };
     return {
       ok: false,
@@ -104,8 +109,18 @@ export class TutorAgent implements AgentPort {
   private async answerSide(digest: Digest, state: TrackState, emit: EmitTurnMove): Promise<void> {
     const open = state.exchanges.at(-1);
     const contextLines = [`Course: ${state.topic}`];
-    if (open && !open.reply) {
+    if (state.preferences && state.preferences.length > 0) {
+      contextLines.push(
+        `Learner preferences:\n${state.preferences.map((p) => `- ${p.rule}`).join("\n")}`,
+      );
+    }
+    if (open && !open.reply && open.question) {
       contextLines.push(`Open question (${open.question.concept}): ${open.question.text}`);
+      if (open.question.options) {
+        contextLines.push(
+          `Options:\n${open.question.options.map((o, i) => `${String.fromCharCode(65 + i)}) ${o}`).join("\n")}`,
+        );
+      }
       if (open.question.snippet) {
         contextLines.push(
           `Snippet (${open.question.snippet.language}):\n${open.question.snippet.code}`,

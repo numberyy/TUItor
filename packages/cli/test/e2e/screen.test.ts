@@ -22,6 +22,7 @@ function free(concept: string, text: string, extra: object = {}): object {
     form: "explain",
     kind: "free",
     text,
+    rubric: ["states the key invariant", "explains why it holds"],
     modelAnswer: "because of the order",
     ...extra,
   };
@@ -93,7 +94,14 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
     { turn: { question: free("insert", "Why is it fast?", { picture: plot }) } },
     {
       turn: {
-        grade: { verdict: "correct" },
+        grade: {
+          verdict: "correct",
+          evidence: {
+            matched: ["states the key invariant"],
+            missing: [],
+            quote: "Each step halves it",
+          },
+        },
         question: choice("remove", "Which child is it?", { picture: formula }),
       },
     },
@@ -105,7 +113,7 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
   ).split("\n");
   expect(learner.requests).toHaveLength(2);
   expect(asked(2)).toContain("the picture's edge 0 -> 3 names a node that is not there");
-  expect(small[0]).toContain("Placement test 1/4  ▸ shape of the tree");
+  expect(small[0]).toContain("Teaching  ▸ shape of the tree");
   expect(small[13]).toContain("❯ Type A–C");
   expect(small[15]).toMatch(/^ +enter send .* 2\.2k tokens/);
   expect(small[15]).not.toContain("ctrl-c");
@@ -114,30 +122,28 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
   await lesson.shows("❯ the");
   lesson.type(PAGE_UP);
   await lesson.hides("C another wrong one");
-  await lesson.shows("Placement test · shape of the tree", BLOCKS, "❯ the");
+  await lesson.shows("shape of the tree · level 1: recall it", BLOCKS, "❯ the");
   lesson.type(PAGE_DOWN);
   await lesson.shows("C another wrong one", "❯ the");
 
   lesson.resize(130, 40);
   const wide = await lesson.shows(
-    "Placement test 1/4 · target level 4",
+    "Teaching · target level 4",
     "▸ shape of the tree ───── 0/5",
     "build a heap ───── 0/5",
     "❯ the",
     "ctrl-c quit pgup scroll",
   );
-  expect(wide.match(/Placement test 1\/4/g)).toHaveLength(1);
+  expect(wide.match(/Teaching · target level 4/g)).toHaveLength(1);
   lesson.say("right one");
-  const second = await lesson.shows(
+  await lesson.shows(
     "❯ the right one",
     "✓ Right",
     "Why is it fast?",
     "The cost. log n: (1, 0)",
-    "Placement test 2/4",
     "shape of the tree ━──── 1?",
     "▸ insert a key ───── 0/5",
   );
-  expect(second).not.toContain("Placement test 1/4");
 
   lesson.say("Each step halves it.");
   await lesson.shows("Which child is it?", "c = (2i + 2) / 1");
@@ -148,41 +154,57 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
   await lesson.quit();
 }, 60_000);
 
-test("a learner passes the final test, and can read the whole course again", async () => {
+test("a learner completes the optional synthesis capstone, and can read the whole course again", async () => {
   learner.signIn();
   const question = (n: number, concept: string, picture = tree()) =>
     choice(concept, `Question ${n}?`, { targetLevel: 4, picture });
-  const miss = { verdict: "wrong", misconception: "a heap is sorted" };
+  const miss = {
+    verdict: "wrong",
+    misconception: "a heap is sorted",
+    evidence: {
+      matched: [],
+      missing: ["states the key invariant"],
+      quote: "A",
+    },
+  };
+  const passCapstone = {
+    verdict: "correct",
+    evidence: {
+      matched: ["states the key invariant"],
+      missing: [],
+      quote: "smallest key is at the root",
+    },
+  };
   learner.replies.push(
     { turn: { plan: PLAN, question: question(1, "shape", largest()) } },
     { turn: { question: question(2, "insert") } },
     { turn: { question: question(3, "remove") } },
     { turn: { question: free("build", "Question 4?", { picture: tree() }) } },
     { turn: { grade: miss, question: question(5, "build") } },
+    // After Turn 5 (5th check, on build), daemon auto-runs Turn 6 re-test of shape (Question 1? MCQ).
     { turn: { question: question(6, "build") } },
     { turn: { question: question(7, "shape") } },
     { turn: { question: question(8, "insert") } },
     { turn: { question: question(9, "remove") } },
-    { turn: { question: question(10, "shape") } },
-    { turn: { question: question(11, "insert") } },
-    { turn: { question: question(12, "remove") } },
-    { turn: { question: question(13, "build") } },
-    { turn: { question: free("build", "Question 14?", { form: "connect" }) } },
-    { turn: { grade: { verdict: "correct" } } },
+    // All 4 concepts now at level 4 -> enters optional capstone phase!
+    { turn: { question: free("build", "Synthesis capstone question?", { form: "connect" }) } },
+    { turn: { grade: passCapstone, completeCourse: true } },
   );
   const lesson = learner.run(["learn", "Binary heaps"]);
-  for (let n = 1; n <= 9; n++) {
+  for (let n = 1; n <= 5; n++) {
     await lesson.shows(`Question ${n}?`);
     lesson.say("A");
   }
-  await lesson.shows(
-    "Final test: one question per concept, then one that joins them. No teaching.",
-  );
-  for (let n = 10; n <= 13; n++) {
-    await lesson.shows(`Question ${n}?`, `Final test ${n - 9}/5`);
+  // Turn 6 is the automatic re-test of Turn 1 (shape MCQ).
+  await lesson.shows("Question 1?", "A the right one");
+  lesson.say("A");
+  for (let n = 6; n <= 9; n++) {
+    await lesson.shows(`Question ${n}?`);
     lesson.say("A");
   }
-  expect(await lesson.shows("Question 14?", "Final test 5/5")).not.toContain("Warning");
+  expect(
+    await lesson.shows("Capstone · optional synthesis", "Synthesis capstone question?"),
+  ).not.toContain("Warning");
   lesson.say("The smallest key is at the root.");
   await lesson.shows(
     "Course complete.",
@@ -191,7 +213,6 @@ test("a learner passes the final test, and can read the whole course again", asy
     "Your cards come back in `tuitor review`.",
     "The course is complete. Press tab, then q to quit",
   );
-  expect(asked(15)).toContain("This is the last answer of the final test.");
   await lesson.quit();
 
   const map = learner.run(["model"]);
@@ -204,7 +225,7 @@ test("a learner passes the final test, and can read the whole course again", asy
   home.type("\r");
   await home.shows("Course complete.", "Press tab, then q to quit");
   home.type(PAGE_UP.repeat(20));
-  await home.shows("Placement test · shape of the tree", BLOCKS, "A ring.");
+  await home.shows("shape of the tree · level 4", BLOCKS, "A ring.");
   home.type(REAL_PICTURES);
   await home.hides(BLOCKS);
   home.type(PAGE_DOWN);
@@ -216,5 +237,5 @@ test("a learner passes the final test, and can read the whole course again", asy
   // The terminal got the real pictures, compressed.
   expect(home.sent).toContain("\x1b_Ga=t");
   expect(home.sent.length).toBeLessThan(1_000_000);
-  expect(learner.requests).toHaveLength(15);
+  expect(learner.requests).toHaveLength(11);
 }, 60_000);

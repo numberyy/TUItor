@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { CliRenderEvents } from "@opentui/core";
 import { setRendererCapabilities } from "@opentui/core/testing";
-import type { Exchange, TrackState } from "@tuitor/schemas";
+import type { Exchange, Question, TrackState } from "@tuitor/schemas";
 import type { DispatchClient } from "../src/client";
 import { LiveDriver } from "../src/livedriver";
 import { Shell, type ShellTicker } from "../src/shell";
@@ -20,17 +20,19 @@ const CONCEPTS: TrackState["concepts"] = [
   { id: "complexity", label: "why log n", level: 0 },
 ];
 
+const Q1_QUESTION: Question = {
+  concept: "halving",
+  targetLevel: 2,
+  form: "recall",
+  kind: "free",
+  text: "What does one comparison rule out?",
+  modelAnswer: "half",
+};
+
 const Q1: Exchange = {
   turn: 1,
   phase: "placement",
-  question: {
-    concept: "halving",
-    targetLevel: 2,
-    form: "recall",
-    kind: "free",
-    text: "What does one comparison rule out?",
-    modelAnswer: "half",
-  },
+  question: Q1_QUESTION,
 };
 
 const Q2: Exchange = {
@@ -114,22 +116,24 @@ test("an attach paints the map, the history and the open question, and ends the 
   expect(f).toMatchSnapshot();
 });
 
+const TREE_QUESTION: Question = {
+  ...Q1_QUESTION,
+  text: "Where does 5 go?",
+  picture: {
+    kind: "graph",
+    caption: "A search tree.",
+    directed: false,
+    nodes: ["8", "3", "10"],
+    edges: [
+      { from: 0, to: 1 },
+      { from: 0, to: 2 },
+    ],
+  },
+};
+
 const TREE: Exchange = {
   ...Q1,
-  question: {
-    ...Q1.question,
-    text: "Where does 5 go?",
-    picture: {
-      kind: "graph",
-      caption: "A search tree.",
-      directed: false,
-      nodes: ["8", "3", "10"],
-      edges: [
-        { from: 0, to: 1 },
-        { from: 0, to: 2 },
-      ],
-    },
-  },
+  question: TREE_QUESTION,
 };
 
 test("a question shows its picture over its text; without real pictures the caption says the data", async () => {
@@ -161,7 +165,7 @@ test("a formula is text, and a picture in a terminal that shows real pictures", 
   };
   driver.apply({
     type: "track",
-    state: state([{ ...TREE, question: { ...TREE.question, picture } }]),
+    state: state([{ ...TREE, question: { ...TREE_QUESTION, picture } }]),
     changes: [],
   });
   let f = await frame();
@@ -185,18 +189,19 @@ test("a state older than the one on screen is dropped (no stale thinking line)",
 });
 
 const STARTER = "function sum(xs) {\n  // your code\n}";
+const CODE_QUESTION: Question = {
+  concept: "halving",
+  targetLevel: 2,
+  form: "apply",
+  kind: "code",
+  text: "Write sum(xs).",
+  code: { language: "js", starter: STARTER, tests: ["sum([1, 2]) === 3", "sum([]) === 0"] },
+  modelAnswer: "function sum(xs) { return xs.reduce((a, b) => a + b, 0); }",
+};
 const CODE_Q: Exchange = {
   turn: 1,
   phase: "teach",
-  question: {
-    concept: "halving",
-    targetLevel: 2,
-    form: "apply",
-    kind: "code",
-    text: "Write sum(xs).",
-    code: { language: "js", starter: STARTER, tests: ["sum([1, 2]) === 3", "sum([]) === 0"] },
-    modelAnswer: "function sum(xs) { return xs.reduce((a, b) => a + b, 0); }",
-  },
+  question: CODE_QUESTION,
 };
 
 test("Backspace that empties the last line of the starter keeps the line", async () => {
@@ -215,7 +220,7 @@ test("the editor's whole frame shows on a small window, also when its code wraps
   const starter = `function long(${"argument, ".repeat(12)}last) {\n  return 1;\n}`;
   const wrapped: Exchange = {
     ...CODE_Q,
-    question: { ...CODE_Q.question, code: { language: "js", starter, tests: ["long() === 2"] } },
+    question: { ...CODE_QUESTION, code: { language: "js", starter, tests: ["long() === 2"] } },
   };
   const output = Array.from({ length: 9 }, (_, i) => `line ${i + 1}`).join("\n");
   const client = new ScriptedClient([
@@ -229,7 +234,7 @@ test("the editor's whole frame shows on a small window, also when its code wraps
     const top = rows.findIndex((r) => r.includes("─ JavaScript ─"));
     const bottom = rows.findIndex((r, i) => i > top && r.includes("╰"));
     expect(top).toBeGreaterThan(-1);
-    expect(rows.findIndex((r) => r.includes("Write your code above"))).toBe(bottom + 2);
+    expect(rows.findIndex((r) => r.includes("Write code above"))).toBe(bottom + 2);
     return bottom - top - 1;
   };
   expect(await editorRows()).toBe(4);
@@ -357,7 +362,7 @@ const PROBLEM: Exchange = {
   phase: "teach",
   stepsAllowed: 2,
   question: {
-    ...Q1.question,
+    ...Q1_QUESTION,
     text: "Insert 3 into the heap. What is the array?",
     steps: [{ text: "Put 3 at the end." }, { text: "Swap 3 and 9." }, { text: "Swap 3 and 5." }],
     modelAnswer: "[2, 3, 4]",

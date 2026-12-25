@@ -65,6 +65,8 @@ function phaseName(state: TrackState): string {
   switch (state.phase) {
     case "placement":
       return `Placement test ${state.placement.asked}/${state.placement.length}`;
+    case "capstone":
+      return "Capstone · optional synthesis";
     case "final":
       return `Final test ${state.final.asked}/${state.final.length}`;
     case "done":
@@ -104,6 +106,13 @@ export function mapColumn(
   if (state.concepts.length === 0) return box;
   const label = labelWidth(state.concepts, width - ROW_CHROME);
   for (const c of state.concepts) line(mapRow(c, label, state.targetLevel, current));
+  if (state.preferences && state.preferences.length > 0) {
+    line(muted(""));
+    line(muted("Preferences"));
+    for (const p of state.preferences.slice(0, 6)) {
+      line(new StyledText([fg(theme.accent)("• "), fg(theme.text)(p.rule)]), true);
+    }
+  }
   return box;
 }
 

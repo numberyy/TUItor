@@ -18,6 +18,7 @@ const insertQuestion = {
   form: "explain",
   kind: "free",
   text: "Where does a new key go first?",
+  rubric: ["states the new key starts at the end of the array", "places it in the last row"],
   modelAnswer: "in the next free place of the last row",
 };
 const rootQuestion = {
@@ -87,7 +88,14 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
     { turn: { question: insertQuestion } },
     {
       turn: {
-        grade: { verdict: "correct" },
+        grade: {
+          verdict: "correct",
+          evidence: {
+            matched: ["states the new key starts at the end of the array"],
+            missing: [],
+            quote: "at the end of the array",
+          },
+        },
         question: choice("remove", "Which key goes to the root?", { targetLevel: 2 }),
       },
     },
@@ -101,7 +109,6 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
       },
     },
     { turn: { question: rootQuestion } },
-    { turn: { question: choice("insert", "How far can a new key move?") } },
   );
   const lesson = learner.run(["learn", "Binary heaps"]);
   await lesson.shows("Which key is at the root?");
@@ -114,10 +121,15 @@ test("a learner reviews the due cards with no tutor, and an AI program reads the
   lesson.say("B");
   await lesson.shows("Write root(h)", "ctrl-s submit");
   lesson.type(`const root = (h) => h[0];\r${CTRL_S}`);
-  await lesson.shows("2 of 2 tests pass", "shape of the tree: level 2? → 2", "How far can a new");
+  // 5th check triggers an automatic re-test (zero extra LLM call).
+  await lesson.shows(
+    "2 of 2 tests pass",
+    "shape of the tree: level 2? → 2",
+    "A question from earlier (re-test)",
+  );
   await lesson.quit();
   const requests = learner.requests.length;
-  expect(requests).toBe(6);
+  expect(requests).toBe(5);
 
   const today = Bun.spawn({ ...learner.command(["review"]), stdout: "pipe" });
   expect(await new Response(today.stdout).text()).toBe(

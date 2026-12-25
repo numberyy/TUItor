@@ -9,11 +9,11 @@ exports[`an attach paints the map, the history and the open question, and ends t
                                                                                 
                                                                                 
                                                                                 
- ┃ The tutor makes the plan of your course. Then a short placement test finds   
- ┃ your level.                                                                  
+ ┃ Planning your course — teaching starts directly at your level, with no       
+ ┃ forced placement quiz.                                                       
  ┃                                                                              
- ┃ Answer in your own words, or type \`just tell me\` if you do not know. The     
- ┃ test only decides where the teaching starts.                                 
+ ┃ Ask any question, steer the style (e.g. \`teach me visually\`), or type \`just  
+ ┃ tell me\` at any time.                                                        
                                                                                 
  ┃ Placement test · rule out half                                               
  ┃ What does one comparison rule out?                                           
@@ -28,7 +28,7 @@ exports[`an attach paints the map, the history and the open question, and ends t
  ┃ B  anywhere                                                                  
                                                                                 
  ╭────────────────────────────────────────────────────────────────────────────╮ 
- │ ❯ Type A–B, or "just tell me"                                              │ 
+ │ ❯ Type A–B, or ask any question anytime, or "just tell me"                 │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
   enter send   tab shortcuts   ctrl-c quit   pgup scroll                        
 "

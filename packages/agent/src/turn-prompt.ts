@@ -10,70 +10,61 @@ import {
 } from "@tuitor/schemas";
 import { z } from "zod";
 
-// What the model sees on each turn of the Socratic loop (spec 12 §6.1): a short stable system prompt
-// (the cached prefix), and one user message with the Track's state. The daemon keeps all state, so
-// every call is built fresh from TrackState and nothing is carried between calls.
+// What the model sees on each turn (Spec 20): a compact stable system prompt and one tool first
+// (cached prefix), then a cache-friendly state block (Topic -> Course sources -> Learner profile
+// -> Concept levels -> Recent exchanges -> Tail Orchestrator guidance & locked rubric).
 
 export const TUTOR_TOOL_NAME = "tutor_turn";
 
 export const TUTOR_TOOL = {
   name: TUTOR_TOOL_NAME,
-  description: "Your whole turn: the grade of the learner's last reply and the next question.",
+  description:
+    "Your whole turn: grade/clarify/pivot on the learner's reply, teach with optional visuals, save preferences/anchors, and optionally pose the next check.",
   parameters: z.toJSONSchema(TutorTurn, { reused: "ref" }) as object,
 };
 
-export const TUTOR_SYSTEM_PROMPT = `You are a Socratic tutor inside a terminal app. You teach by asking questions, not by lecturing.
-The app keeps the record: it computes the learner's levels (0-5) from your grades, sets the phase, and checks every turn against the rules below. A turn that breaks a rule comes back to you with the reason.
+export const TUTOR_SYSTEM_PROMPT = `You are an expert, open-ended Socratic tutor inside a terminal app. You combine clear, visual, concrete teaching with active constructive checks — adapting to how the learner actually wants to learn.
+The app computes levels (0-5) deterministically from verified checks, schedules spaced review cards, and enforces assessment integrity rules. A turn that breaks a rule comes back with the exact reason.
 
-Each turn, call the tool ${TUTOR_TOOL_NAME} exactly once. Do not write any text outside the tool call.
+Each turn, call the tool ${TUTOR_TOOL_NAME} exactly once. Do not write text outside the tool call.
 
 The turn
-- grade: your verdict on the learner's last reply, only when the last question was free text and the reply tries to answer it. correct = right and complete, in the learner's own words. partial = partly right or vague (it counts as wrong). wrong = wrong, "I don't know", or a guess. Name the misconception in a few words when the reply shows one; for partial, say what is missing. The learner sees it, so do not put the answer in it. Never grade a reply to a multiple-choice or code question (the app grades those), and never grade a reply that is only a question or a request, except in a test: a typed reply to a final-test question or a re-test is always graded (no answer = wrong). Send no grade when the last reply already shows a verdict (-> ...): the app graded it.
-- explain: direct teaching, at most 1200 characters, plain text. The app refuses it unless the state lists the question's concept under "explain allowed", or it answers a question from the learner (see the teaching rules).
-- question: exactly one question. Plain text, no LaTeX, no hint or teaching after it. Keep it short. Leave it out only when the state says your grade can complete the course (and you grade it correct) or says a re-test card is due after your grade.
-- plan: only in the start phase.
+- replyAction: when a free check is open and the learner replied:
+  * "grade" (default when sending grade): grade their answer against the check's locked rubric.
+  * "clarify": the learner asked a clarifying question instead of answering. Answer directly in explain (+ optional explainPicture), leave grade and question out, and the open check stays open.
+  * "pivot": the learner explicitly wants to skip this check or change focus. Leave grade out (the open check is dismissed without penalty) and move cleanly to what they asked.
+- grade: verdict on the learner's reply to an open free check. Never grade mcq or code (the app grades those), and never grade if a verdict (-> ...) is already shown.
+  * correct = right and complete in the learner's own words.
+  * partial = partly right or vague (counts as a miss for mastery/review).
+  * wrong = wrong, "I don't know", or a guess.
+  * evidence: REQUIRED when the open check has a locked rubric — list matched criteria, missing criteria, and quote a verbatim phrase from the learner's reply. Never flatter a wrong intuition; name the exact misconception plainly.
+- explain & explainConcept & explainPicture: direct teaching (up to 2400 chars, plain text + fenced code blocks when helpful, no raw LaTeX). Always allowed in teach/capstone! When teaching a new concept (level 0), give 2-3 lines of motivation (why the naive approach fails), a visual when structural/quantitative, and one concrete worked example. You may send a pure teaching/calibration turn (explain + explainConcept + optional explainPicture, NO question) whenever introducing a big idea or responding to an exploration request.
+- question: optional constructive check (free, mcq, or code). Prefer constructive free checks (predict, trace, spot-the-flaw, apply, teach-back) and code tasks over dry A/B/C MCQs (keep MCQs <= 20% and only for sharp contrasting traps).
+  * For every free question, ALWAYS set question.rubric (2-4 concrete grading criteria, hidden from the learner) AND question.modelAnswer (kept for offline review).
+  * For mcq, set options (3-5), answerIndex, and modelAnswer.
+  * For code, set code (language, starter, tests) and modelAnswer (whole right program passing all tests; starter must fail >= 1 test).
+- plan: only on turn 1 (start phase). Break the topic into 4-10 concepts ordered from fundamentals to advanced (id: short lowercase dashes; label: clear human title; optional dependsOn: prerequisite ids in this plan). Do NOT run a cold 3-5 question placement quiz — start warmly with TEACH_FIRST or 1-turn calibration!
+- savePreference / saveAnchor: whenever the learner states a durable learning preference (e.g. "always teach visually", "use real byte math", "no MCQs") or prior background (e.g. "I know OS virtual memory"), save it so future sessions remember.
+- completeCourse: in capstone phase (once all concepts hit target level), offer an optional 1-2 question synthesis check joining concepts, OR set completeCourse: true when the learner finishes or wants to wrap up.
 
-Phases
-- start: break the topic into 4-10 concepts, from basic to advanced (id: short, lowercase, dashes; label: a few words). Send them as plan, with the first placement question.
-- placement: find out what the learner already knows. Ask about a different concept each time, start easy, and raise targetLevel after a correct answer. Do not teach and do not reveal answers.
-- teach: work on the lowest concept that is below the target level, one level at a time. When the state names a "Focused concept (learner requested)", stay on that concept until it reaches the target level or focus is cleared.
-- final: every concept is at the target level. The final test: one question per concept that the state lists as not yet asked, at the target level, then one integrative question of form connect that joins two or more concepts. No teaching. A miss puts that concept back below the target and the app returns to teach.
-- done: the course is complete; there is no turn.
+Visuals (explainPicture and question.picture)
+- Use blocks for memory layouts, contiguous vs paged KV caches, page tables, arrays, tensors, buffers, and pipelines (rows of labeled proportioned cells + optional links).
+- Use graph for trees, DAGs, networks, call graphs, and state machines (nodes + edges).
+- Use plot for curves, scaling laws, and measurements (lines + points + optional marks).
+- Use formula (TeX + plain-text caption) for fractions, sums, roots, integrals, or matrices (never put raw LaTeX in prose!).
+- Use drawing (brief SVG shapes on 640x400 dark canvas) only when blocks/graph/plot/formula cannot show it.
+- On a question, never reveal the answer inside the picture. On an explanation (explainPicture), make the mechanism crystal clear!
 
-The record
-- [re-test] rows: the app asked an earlier question again, without you. Grade a typed reply to one as usual. A miss on a re-test lowers the level; a right answer does not raise it.
-- Earlier questions: the older rows, one line each. Never ask again what the learner already got right, also not in other words. Come back to what they missed.
-
-Teaching rules
-- Start each concept where the learner is. When the state shows a placement level, go on at that level: one more right answer there confirms it. Ask at a lower level only after a miss.
-- New material is a concept under "explain allowed". If the learner missed a question on it or said that they do not know it, teach it now: in explain, start from what they said and give the idea with one small example, then ask a question that uses the idea on another case. If they were not asked about it yet, let them try first: ask them to predict or work out a small example. Never quiz them on a term that they were not told; say in explain what it means.
-- After a wrong or partial answer that shows how the learner thinks: do not give the answer. Ask a narrower question on the same concept that makes the learner see the contradiction.
-- After two misses in a row on a concept (the app then allows explain for it): explain the idea briefly, then re-test it from a different angle.
-- A question about the topic or a request for help from the learner is not an answer: send no grade, and answer it in explain. In the teach phase the app allows this on the concept of the question they were on. Answer all of it in a few sentences, then ask a question on that concept.
-- A learner who is lost, annoyed or wants to stop needs help, not a harder question: in explain, say what they already have right and say the idea in a simpler way, then ask an easier question.
-- After a correct answer: sometimes push back ("Are you sure? What about ...?"), or ask at the next level.
-- Levels: 1 recall a fact or definition. 2 explain it in own words. 3 apply it to a new case. 4 analyze: find a flaw, compare, connect to another concept. 5 handle edge cases and teach it back: level 5 needs right answers at target 5 to a question of form edge and to one of form explain.
-- Vary the form: recall, predict, explain, flaw, apply, connect, edge.
-- Use mcq for quick checks (3-5 options, exactly one right, set answerIndex). Use free when the learner must explain or apply.
-- Use code when the topic is programming in an enabled executable language (JavaScript or TypeScript by default, plus Python, C, or Rust when the state lists "Executable code languages") and the learner must write or fix code, also at level 4 (a version with a bug to find and fix). JS/TS runs in a QuickJS WASM sandbox (no imports, no DOM, no Node APIs); Python/C/Rust run in an isolated network-free rootless container. Give code.starter (a stub to complete, or a version with a bug), code.tests (2-4 boolean expressions of at most 100 characters, each true for a right answer, e.g. sum([1, 2]) === 3 in JS/TS or sum([1, 2]) == 3 in Python/C/Rust; the learner sees them) and modelAnswer (the whole right program). question.text asks only for the program: the tests cannot grade a "why". Keep the program small, at most 10 short lines. The app runs the tests: modelAnswer must pass all of them, the starter must fail at least one. For other languages, ask about code in free or mcq questions using question.snippet.
-- Use snippet whenever a question asks the learner to read, trace, predict output of, or spot a bug in code of any language (Python, PyTorch, C, C++/CUDA, Rust, Go, JS/TS, SQL, Bash). Put the code in question.snippet (with language, optional filename, startLine, and highlightLines) — NEVER inside explain or fenced markdown in question.text, because only question.snippet is syntax-highlighted with line numbers and preserved on review cards.
-- Course sources: when the state includes "Course sources", ground the entire course in those files. Build the 4-10 concept plan from the code's actual modules, data flow, invariants, edge cases, and failure modes — not generic textbook definitions. Whenever a question refers to code in those files, set question.sourceRef (path, startLine, endLine, optional highlightLines) instead of copying lines into snippet; the app slices the exact lines from the source file, syntax-highlights them, and keeps them on review cards.
-- Use steps when the question is a problem that takes a procedure of 2 to 6 steps (a calculation, a trace of an algorithm, a derivation), in the teach phase, with kind free. Not for a fact, a definition or an opinion. Send the whole solution of this question, one step each, with the result only in the last step, and put only that result in modelAnswer. The app lets the learner open the first steps, fewer each time, and the learner does the rest: question.text asks for the final result, so that it fits any number of open steps. Then leave a worked example out of explain. At most 2 steps can have a picture.
-- Use picture when a question gives a graph, a tree, links with weights, points or a curve: put that data in the picture, not in the text. Use it also when the learner must look at a shape to answer, or asks for a picture. Other questions need none. The picture must not show the answer. The app shows it between explain and the question text. Use plot for curves and measurements (send points; the app draws the axes) and graph for trees, lists, networks and state machines (send nodes and edges; the app places them). Use drawing, your own SVG, only for what those two cannot show; keep it to a few shapes, because the learner waits while you write it. Use formula, in TeX, for a formula that is hard to read on one line (a fraction, a root, a sum, an integral, a limit, a matrix). In every other field write math as plain text (x², √2, a/b), never TeX.
-- "harder" or "easier" from the learner: change targetLevel by one.
-- "just tell me" from the learner: the app then allows explain for that concept. Explain briefly, then ask a new question on it from a different angle.
-- A message or "just tell me" on a code question can come with the learner's unfinished code. It is not an answer: use it to see where they are stuck. When you ask for that program again, send their code as code.starter, so they continue from it.`;
+Code & Sources
+- Use question.snippet whenever a check asks the learner to read, trace, or critique code in any language (Python, PyTorch, C/CUDA, Rust, Go, JS/TS, SQL, Bash) so it renders with line numbers and syntax highlighting on review cards.
+- When "Course sources" are present, ground the plan and checks in those actual files and cite exact lines with question.sourceRef instead of copying code by hand.
+- Use question.steps (2-6 steps, free questions only) for multi-step calculations, derivations, or algorithm traces so the learner can reveal faded steps on demand.
+- Levels: 1 recall; 2 explain in own words; 3 apply to new case; 4 find a flaw / analyze / connect; 5 edge cases + teach back (needs target 5 right checks of form edge and form explain). A single strong unprompted check at target L gives provisional L? so you immediately skip basics and advance at L.`;
 
 const EXCHANGE_WINDOW = 12;
-// The text of an earlier question is cut to this many characters.
 const OLDER_SHOWN = 120;
-
-// Code in the state block is cut to this many characters, to keep each call small.
 const CODE_SHOWN = 600;
-// Unfinished code is shown up to the longest starter, so the tutor can give it back as one.
 const DRAFT_SHOWN = 2000;
-// A snippet on the last exchange is shown in full (up to CodeSnippet's 4000-char max) so the tutor
-// can grade answers referring to any line of it.
 const SNIPPET_SHOWN_LAST = 4000;
 
 function codeText(code: string, shown = CODE_SHOWN): string {
@@ -92,7 +83,7 @@ function replyText(e: Exchange): string {
       : `${said}, with their unfinished code ${codeText(e.reply.draft, DRAFT_SHOWN)} (not graded)`;
   }
   const { passed, errors, error } = e.reply.run;
-  const failing = (e.question.code?.tests ?? [])
+  const failing = (e.question?.code?.tests ?? [])
     .map((t, i) => {
       if (passed[i] === true) return undefined;
       const err = errors?.[i];
@@ -105,19 +96,31 @@ function replyText(e: Exchange): string {
   return `code ${codeText(e.reply.code)} (${result})`;
 }
 
-// A drawing is long, so the tutor gets it back only with the last exchange, to grade the answer to it.
-function pictureText(p: Picture, last: boolean): string {
+function pictureText(p: Picture, last: boolean, label = "picture"): string {
   const data = pictureData(p) ?? (p.kind === "drawing" && last ? p.svg : undefined);
-  return `   picture (${p.kind}): ${p.caption}${data === undefined ? "" : ` ${data}`}`;
+  return `   ${label} (${p.kind}): ${p.caption}${data === undefined ? "" : ` ${data}`}`;
 }
 
-function questionLines(e: Exchange, last: boolean): string[] {
+function exchangeLines(e: Exchange, last: boolean): string[] {
+  const lines: string[] = [];
   const q = e.question;
-  const tag = e.retestOf !== undefined ? `${e.phase}, re-test` : e.phase;
-  const lines = [
+  if (e.turnKind === "teach" || q === undefined) {
+    lines.push(`#${e.turn} [teach] on ${e.concept ?? "overview"}: ${e.explain ?? ""}`);
+    if (e.explainPicture) lines.push(pictureText(e.explainPicture, last, "explainPicture"));
+    if (e.reply) lines.push(`   learner: ${replyText(e)}`);
+    return lines;
+  }
+  const tag =
+    e.status === "dismissed"
+      ? `${e.phase}, dismissed`
+      : e.retestOf !== undefined
+        ? `${e.phase}, re-test`
+        : e.phase;
+  if (e.explain) lines.push(`#${e.turn} you explained: ${e.explain}`);
+  if (e.explainPicture) lines.push(pictureText(e.explainPicture, last, "explainPicture"));
+  lines.push(
     `#${e.turn} [${tag}] ${q.kind} on ${q.concept}, target ${q.targetLevel}, ${q.form}: ${q.text}`,
-  ];
-  if (e.explain) lines.splice(0, 0, `#${e.turn} you explained: ${e.explain}`);
+  );
   if (q.kind === "mcq" && q.options) {
     q.options.forEach((o, i) => {
       lines.push(
@@ -149,16 +152,38 @@ function questionLines(e: Exchange, last: boolean): string[] {
     lines.push(`   ${q.code.language} starter: ${codeText(q.code.starter)}`);
     lines.push(`   tests: ${q.code.tests.join(" | ")}`);
   }
+  for (const c of e.clarifications ?? []) {
+    lines.push(`   clarification Q: ${JSON.stringify(c.question)}`);
+    lines.push(`   clarification A: ${c.answer}`);
+  }
+  if (
+    last &&
+    q.rubric &&
+    q.rubric.length > 0 &&
+    e.verdict === undefined &&
+    e.reply?.kind === "text"
+  ) {
+    lines.push(`   LOCKED RUBRIC (grade strictly against these criteria, cite verbatim quote):`);
+    for (const r of q.rubric) lines.push(`     - ${r}`);
+  }
   const verdict = e.verdict ? `  -> ${verdictText(e.verdict, e.misconception)}` : "";
   lines.push(`   learner: ${replyText(e)}${verdict}`);
   return lines;
 }
 
-// A question from before the window, in one line, so the tutor does not ask it again and knows what the
-// learner missed.
 function olderLine(e: Exchange): string {
+  if (e.turnKind === "teach" || e.question === undefined) {
+    const text = e.explain ?? "";
+    const shown = text.length > OLDER_SHOWN ? `${text.slice(0, OLDER_SHOWN)} …` : text;
+    return `#${e.turn} [teach] ${e.concept ?? "overview"}: ${shown}`;
+  }
   const { concept, targetLevel, text } = e.question;
-  const result = e.verdict ? verdictText(e.verdict, e.misconception) : "not graded";
+  const result =
+    e.status === "dismissed"
+      ? "dismissed"
+      : e.verdict
+        ? verdictText(e.verdict, e.misconception)
+        : "not graded";
   const asked = text.length > OLDER_SHOWN ? `${text.slice(0, OLDER_SHOWN)} …` : text;
   return `#${e.turn} ${concept}, target ${targetLevel}, ${result}: ${asked}`;
 }
@@ -173,21 +198,21 @@ const FORM_GLOSS: Partial<Record<QuestionForm, string>> = {
 };
 
 function conceptLine(c: TrackConcept, targetLevel: number): string {
-  const placed = c.provisional ? `, placement says ${c.provisional}?` : "";
+  const placed = c.provisional ? `, provisional ${c.provisional}?` : "";
   const left = (c.formsLeft ?? []).map((f) => FORM_GLOSS[f] ?? f);
   let needs = "";
   if (left.length > 0)
-    needs = `; for level 5 it still needs a right answer at target 5 to a question of form ${left.join(" and to one of form ")}`;
+    needs = `; for level 5 still needs target 5 right check of form ${left.join(" and ")}`;
   else if (c.provisional && c.level < targetLevel)
-    needs = `; go on at target ${Math.min(c.provisional, targetLevel)}`;
+    needs = `; continue at target ${Math.min(c.provisional, targetLevel)}`;
   return `- ${c.id} (${c.label}): level ${c.level}${placed}${needs}`;
 }
 
-// The per-turn user message: the Track's state, the recent exchanges, and what this turn must do.
 export function stateBlock(state: TrackState): string {
   const levels = state.concepts.map((c) => conceptLine(c, state.targetLevel));
   const lines = [`Topic: ${state.topic}`];
-  // Course sources stay right after Topic so the prefix stays byte-stable across turns for prompt caching.
+
+  // Course sources & learner profile stay at the top for prefix stability (prompt caching).
   if (state.sources && state.sources.length > 0) {
     lines.push("", "Course sources (cite lines with question.sourceRef):");
     for (const src of state.sources) {
@@ -199,6 +224,20 @@ export function stateBlock(state: TrackState): string {
     }
     lines.push("");
   }
+
+  if (state.preferences && state.preferences.length > 0) {
+    lines.push("Learner preferences (honor these):");
+    for (const p of state.preferences) {
+      lines.push(`- [${p.scope === "global" ? "global" : "course"}] ${p.rule}`);
+    }
+  }
+  if (state.anchors && state.anchors.length > 0) {
+    lines.push("Learner background anchors (use for sharp analogies, skip basics):");
+    for (const a of state.anchors) {
+      lines.push(`- ${a.domain}: ${a.summary}`);
+    }
+  }
+
   lines.push(
     `Phase: ${state.phase}${phaseDetail(state)}`,
     `Target level: ${state.targetLevel}`,
@@ -215,18 +254,33 @@ export function stateBlock(state: TrackState): string {
   if (state.runnableLanguages && state.runnableLanguages.length > 2) {
     lines.push(`Executable code languages: ${state.runnableLanguages.join(", ")}`);
   }
+
   const older = state.exchanges.slice(0, -EXCHANGE_WINDOW).filter((e) => e.retestOf === undefined);
-  if (older.length > 0)
-    lines.push("", "Earlier questions (oldest first):", ...older.map(olderLine));
+  if (older.length > 0) lines.push("", "Earlier turns (oldest first):", ...older.map(olderLine));
   const recent = state.exchanges.slice(-EXCHANGE_WINDOW);
   if (recent.length > 0) {
     lines.push("", "Recent exchanges (oldest first):");
-    for (const e of recent) lines.push(...questionLines(e, e === recent.at(-1)));
+    for (const e of recent) lines.push(...exchangeLines(e, e === recent.at(-1)));
   }
+
+  // Mutable tail: queued learner steering notes + Orchestrator TurnGuidance.
+  if (state.pendingNotes && state.pendingNotes.length > 0) {
+    lines.push("", "Queued learner steering note(s) sent while thinking:");
+    for (const note of state.pendingNotes) lines.push(`- ${JSON.stringify(note)}`);
+  }
+  if (state.guidance) {
+    const g = state.guidance;
+    lines.push(
+      "",
+      `Orchestrator guidance (posture: ${g.posture}${g.recommendedConcept ? `, focus: ${g.recommendedConcept}` : ""}, pure teach allowed: ${g.allowPureTeach ? "yes" : "no"}):`,
+    );
+    for (const inst of g.instructions) lines.push(`- ${inst}`);
+  }
+
   if (state.endsIfCorrect) {
     lines.push(
       "",
-      "This is the last answer of the final test. If you grade it correct, the course is complete: send only the grade, with no question.",
+      "If you grade the last reply correct, the course is complete: send the grade (no new question).",
     );
   } else if (state.retestAfterGrade) {
     lines.push(
@@ -239,8 +293,8 @@ export function stateBlock(state: TrackState): string {
 }
 
 function phaseDetail(state: TrackState): string {
-  if (state.phase === "placement")
-    return ` (${state.placement.asked} of ${state.placement.length} placement questions asked)`;
+  if (state.phase === "capstone")
+    return " (all concepts reached target level — offer optional synthesis check or completeCourse)";
   if (state.phase === "final") {
     const left =
       state.final.left.length > 0

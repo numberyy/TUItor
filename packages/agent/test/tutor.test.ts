@@ -34,6 +34,7 @@ const QUESTION = {
   form: "recall",
   kind: "free",
   text: "What does one comparison rule out?",
+  rubric: ["names half the search range", "explains sorted order enables elimination"],
   modelAnswer: "half the range",
 };
 
@@ -116,7 +117,7 @@ describe("TutorAgent — one model call per owed turn", () => {
   test("at start on a fresh Track it sends the plan and the first question", async () => {
     const t = setup([message([toolCall({ plan: PLAN, question: QUESTION })])]);
     await t.agent.start(t.emit);
-    expect(t.state()).toMatchObject({ phase: "placement", turns: 1, owed: false });
+    expect(t.state()).toMatchObject({ phase: "teach", turns: 1, owed: false });
     const [context] = t.contexts;
     expect(context?.systemPrompt).toBe(TUTOR_SYSTEM_PROMPT);
     expect(context?.tools?.map((tool) => tool.name)).toEqual([TUTOR_TOOL_NAME]);

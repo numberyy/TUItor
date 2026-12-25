@@ -1,11 +1,15 @@
+import { verifyQuotedEvidence } from "@tuitor/orchestrator";
 import { refusePicture } from "@tuitor/picture";
 import type {
+  Clarification,
   CodeSnippet,
   CodeTask,
   ConceptLevel,
   FsrsGrade,
+  GradeEvidence,
   LevelChange,
   LoopPhase,
+  Picture,
   PlanEntry,
   Question,
   QuestionForm,
@@ -15,45 +19,50 @@ import type {
   TestRun,
   TrackConcept,
   TrackSource,
+  TurnKind,
+  TurnStatus,
   TutorTurn,
   Verdict,
   WeakArea,
 } from "@tuitor/schemas";
 
-// The teaching rules of the Socratic loop (spec 12 §6.3–6.5) as pure functions over a Track's turn
-// rows. Nothing here is stored: the phase, the Checks, whether a Check was prompted, the levels, the
-// explain allowance, the final test and the re-test pick are all derived from the rows, so the rows
-// stay the one source of truth. A row is a question asked: by the tutor, or again by the app from a
-// card (a re-test in the lesson, or a review). Concept ids here are the short keys the model sees.
+// The academic rules & state-write preconditions (ADR-0005, ADR-0032, Spec 20) as pure functions
+// over a Track's turn rows. Nothing derived is stored apart: phase, Checks, mechanical assisted/
+// prompted flags, computed Levels 0–5, and FSRS card selection all come deterministically from rows.
+// Soft teaching strategy lives separately in @tuitor/orchestrator.
 
 export type TurnRow = {
   n: number;
   phase: RowPhase;
-  question: Question;
+  turnKind?: TurnKind;
+  status?: TurnStatus;
+  concept?: string;
+  question?: Question;
   explain?: string;
+  explainPicture?: Picture;
+  clarifications?: Clarification[];
   // On an open code question: the learner's code, kept when they quit.
   draft?: string;
   // How many steps of the question's solution the learner opened before they replied.
   stepsSeen?: number;
-  // How many `?` side clarifications the learner asked while this turn was open (marks Check prompted).
+  // How many side clarifications the learner asked while this turn was open (marks Check prompted).
   sideHelp?: number;
   reply?: Reply;
   verdict?: Verdict;
   misconception?: string;
+  evidence?: GradeEvidence;
   // The card (its turn) this row asked again.
   retestOf?: number;
   // Set on a card: when it is due next (`cardsOf` says which cards still come back).
   dueMs?: number;
 };
 
-// A row that is a card.
-export type Card = TurnRow & { dueMs: number };
+// A row that is a card (always has a Question and a dueMs timestamp).
+export type Card = TurnRow & { question: Question; dueMs: number };
 
-// A Check: one graded answer, with `prompted` true when the tutor explained this Concept, or the
-// learner said "just tell me" or opened a step of a solution on it, since the previous Check on it.
-// `repeat` marks a card asked again
-// (a re-test or a review): it can only lower a level. `drop` marks a miss that lowers the level: in the
-// final test, or on a repeat.
+// A Check: one graded answer, with `prompted` true when the tutor explained this Concept (via a
+// pure teach turn or `explain`), or the learner said "just tell me", opened a solution step, or
+// asked a side clarification on it since the previous Check on it.
 export type Check = {
   n: number;
   concept: string;
@@ -68,29 +77,32 @@ export type Check = {
 
 export const MIN_PLACEMENT = 3;
 export const MAX_PLACEMENT = 5;
-// A Concept keeps this many cards, next to the ones the learner missed.
+// A Concept keeps this many right cards (#12), next to every card the learner ever missed.
 const CARDS_PER_CONCEPT = 2;
 
-// The app asks a card again in the lesson after this many teach questions.
+// The app asks a card again in the lesson after this many graded teach questions.
 export const RETEST_EVERY = 5;
 
 // How many steps of one solution can have a picture: the learner waits while the tutor writes them.
 const MAX_STEP_PICTURES = 2;
 
-// A card's FSRS grade from a verdict (spec 12 §6.5). "Partial" counts as wrong, as it does for the
-// levels: FSRS takes "hard" as a right answer, and makes the card wait longer.
+// A card's FSRS grade from a verdict (ADR-0037). "Partial" counts as wrong everywhere:
+// FSRS takes "hard" as a right answer and pushes intervals out far too early.
 export const CARD_GRADE: Record<Verdict, FsrsGrade> = {
   correct: "good",
   partial: "again",
   wrong: "again",
 };
 
-// The placement test asks one question per Concept, 3 at least and 5 at most.
 export function placementLength(planSize: number): number {
   return Math.min(MAX_PLACEMENT, Math.max(MIN_PLACEMENT, planSize));
 }
 
-// The lesson is every row but the reviews.
+export function rowConcept(r: TurnRow): string {
+  return r.question?.concept ?? r.concept ?? "";
+}
+
+// The lesson is every row except offline reviews.
 export function lessonRows(rows: TurnRow[]): TurnRow[] {
   return rows.filter((r) => r.phase !== "review");
 }
@@ -103,7 +115,7 @@ export function withGrade(rows: TurnRow[], verdict: Verdict | undefined): TurnRo
   return rows.map((r) => (r === last ? { ...r, verdict } : r));
 }
 
-// The current final-test run: the trailing final rows of the lesson, after the last miss in them.
+// Legacy final-test run (for tracks that already have legacy `final` rows).
 function finalRun(rows: TurnRow[]): TurnRow[] {
   const lesson = lessonRows(rows);
   let start = lesson.length;
@@ -115,31 +127,36 @@ function finalRun(rows: TurnRow[]): TurnRow[] {
   return lesson.slice(start);
 }
 
-// The Concepts the current final-test run has not asked about yet.
 export function finalLeft(plan: PlanEntry[], rows: TurnRow[]): string[] {
-  const asked = new Set(finalRun(rows).map((r) => r.question.concept));
+  const asked = new Set(finalRun(rows).map(rowConcept));
   return plan.map((p) => p.id).filter((id) => !asked.has(id));
 }
 
-// start (no plan) → placement (3–5 questions) → teach (a Concept below the target) → final (every
-// Concept at the target: one question per Concept, then one integrative question) → done (that run
-// all correct). A miss moves the course back to the teach loop by lowering a level.
-export function phaseOf(plan: PlanEntry[], rows: TurnRow[], target: number): LoopPhase {
+// start (no plan) -> teach (no forced 3-5 MCQ placement test!) -> capstone (optional synthesis
+// once every concept hits target level) -> done (capstone check passed, legacy final passed, or
+// learner chose completeCourse).
+export function phaseOf(
+  plan: PlanEntry[],
+  rows: TurnRow[],
+  target: number,
+  completed = false,
+): LoopPhase {
   if (plan.length === 0) return "start";
-  const placed = lessonRows(rows).filter(
-    (r) => r.phase === "placement" && r.reply !== undefined,
-  ).length;
-  if (placed < placementLength(plan.length)) return "placement";
+  if (completed) return "done";
   if (levelsOf(plan, rows, target).some((c) => c.level < target)) return "teach";
   const run = finalRun(rows);
-  const passed = run.length === plan.length + 1 && run.every((r) => r.verdict === "correct");
-  return passed ? "done" : "final";
+  if (run.length === plan.length + 1 && run.every((r) => r.verdict === "correct")) return "done";
+  const capstonePassed = lessonRows(rows).some(
+    (r) => r.phase === "capstone" && (r.status ?? "active") === "active" && r.verdict === "correct",
+  );
+  if (capstonePassed) return "done";
+  if (run.length > 0) return "final";
+  return "capstone";
 }
 
-// The final test as trackState shows it: how many questions the current run asked, of how many, and
-// the Concepts it has not asked about yet.
-export function finalOf(plan: PlanEntry[], rows: TurnRow[], target: number) {
-  const inFinal = phaseOf(plan, rows, target) === "final";
+export function finalOf(plan: PlanEntry[], rows: TurnRow[], target: number, completed = false) {
+  const phase = phaseOf(plan, rows, target, completed);
+  const inFinal = phase === "final";
   return {
     asked: inFinal ? finalRun(rows).length : 0,
     length: plan.length === 0 ? 0 : plan.length + 1,
@@ -147,10 +164,11 @@ export function finalOf(plan: PlanEntry[], rows: TurnRow[], target: number) {
   };
 }
 
-// The tutor owes a turn when the lesson has no question yet, or its last question has a reply.
+// The tutor owes a turn when the lesson has no active turn yet, or its last turn has a reply (or
+// was dismissed).
 export function turnOwed(rows: TurnRow[]): boolean {
   const last = lessonRows(rows).at(-1);
-  return last === undefined || last.reply !== undefined;
+  return last === undefined || last.reply !== undefined || last.status === "dismissed";
 }
 
 function explained(r: TurnRow): boolean {
@@ -161,7 +179,14 @@ export function checksOf(rows: TurnRow[]): Check[] {
   const checks: Check[] = [];
   const promptedSince = new Map<string, boolean>();
   for (const r of rows) {
-    const c = r.question.concept;
+    if (r.status === "dismissed") continue;
+    const c = rowConcept(r);
+    // A pure Teach turn explains concept `c` directly — mechanically marks the next check on `c`
+    // as assisted/prompted so echoing a fresh explanation cannot grant unprompted mastery.
+    if (r.turnKind === "teach" || r.question === undefined) {
+      if (explained(r)) promptedSince.set(c, true);
+      continue;
+    }
     const helped =
       explained(r) || r.reply?.kind === "tellMe" || (r.stepsSeen ?? 0) > 0 || (r.sideHelp ?? 0) > 0;
     if (helped) promptedSince.set(c, true);
@@ -175,7 +200,9 @@ export function checksOf(rows: TurnRow[]): Check[] {
       phase: r.phase,
       prompted: promptedSince.get(c) === true,
       repeat: r.retestOf !== undefined,
-      drop: r.verdict !== "correct" && (r.phase === "final" || r.retestOf !== undefined),
+      drop:
+        r.verdict !== "correct" &&
+        (r.phase === "final" || r.phase === "capstone" || r.retestOf !== undefined),
     });
     promptedSince.set(c, false);
   }
@@ -185,15 +212,14 @@ export function checksOf(rows: TurnRow[]): Check[] {
 // Level 5 needs a correct Check at target 5 of each of these forms.
 const LEVEL_5_FORMS = ["edge", "explain"] as const;
 
-// The level 5 forms that none of these Checks answers correctly at target 5.
 function formsLeft(checks: Check[]): QuestionForm[] {
   return LEVEL_5_FORMS.filter(
     (f) => !checks.some((c) => c.verdict === "correct" && c.targetLevel === 5 && c.form === f),
   );
 }
 
-// The level the ordinary rule gives: level L needs 2+ correct Checks at target ≥ L, 1+ of them
-// unprompted; level 5 also needs the LEVEL_5_FORMS. "Partial" counts as wrong.
+// Ordinary mastery rule: level L needs 2+ correct Checks at target >= L, 1+ of them unprompted;
+// level 5 also needs both LEVEL_5_FORMS. "Partial" counts as wrong.
 function ruleLevel(checks: Check[]): number {
   const correct = checks.filter((c) => c.verdict === "correct");
   for (let level = 5; level >= 1; level--) {
@@ -205,18 +231,21 @@ function ruleLevel(checks: Check[]): number {
   return 0;
 }
 
-// One Concept's level from its Checks (in turn order). Only the Checks since the last drop are
-// evidence: a missed re-test or review lowers the level by 1, a final-test miss puts it one below the
-// target (back to the teach loop). A right re-test or review is not evidence: the card was answered
-// before, so a repeat can only lower a level. A correct placement answer gives a provisional level,
-// capped below the lowest wrong placement answer. It shows until the ordinary rule reaches it (the
-// placement answer and one more correct Check at that target or higher) or a later Check misses.
+// One Concept's computed level (0-5) plus optional provisional level (`3?`):
+// - Only Checks since the last drop are evidence.
+// - A repeat (re-test/review) can only lower a level.
+// - A single unprompted correct check above the current solid level (e.g., calibration or Prove-It
+//   check at target 3) grants provisional `3?` so teaching immediately skips basics, until a second
+//   right check confirms solid `3` or a miss clears it.
 export function levelOf(checks: Check[], target: number): { level: number; provisional?: number } {
   let level = 0;
   let evidence: Check[] = [];
   for (const c of checks) {
     if (c.drop) {
-      level = Math.max(0, c.phase === "final" ? Math.min(level - 1, target - 1) : level - 1);
+      level = Math.max(
+        0,
+        c.phase === "final" || c.phase === "capstone" ? Math.min(level - 1, target - 1) : level - 1,
+      );
       evidence = [];
       continue;
     }
@@ -224,19 +253,22 @@ export function levelOf(checks: Check[], target: number): { level: number; provi
     evidence.push(c);
     level = Math.max(level, ruleLevel(evidence));
   }
-  const placement = checks.filter((c) => c.phase === "placement");
-  const cap = Math.min(
-    6,
-    ...placement.filter((c) => c.verdict !== "correct").map((c) => c.targetLevel),
-  );
-  const placed = Math.max(
-    0,
-    ...placement
-      .filter((c) => c.verdict === "correct" && c.targetLevel < cap)
-      .map((c) => c.targetLevel),
-  );
-  const missedSince = checks.some((c) => c.phase !== "placement" && c.verdict !== "correct");
-  return placed > level && !missedSince ? { level, provisional: placed } : { level };
+  // Provisional level from unprompted correct evidence: a right check at target L gives `L?`
+  // immediately so teaching skips basics; a miss at target M caps provisional below M (clearing
+  // any provisional >= M, while a miss on a harder level M > L keeps L? intact).
+  let provisional = 0;
+  let cap = 6;
+  for (const c of evidence) {
+    if (c.verdict === "correct") {
+      if (!c.prompted && c.targetLevel < cap) {
+        provisional = Math.max(provisional, c.targetLevel);
+      }
+    } else {
+      cap = Math.min(cap, c.targetLevel);
+      if (provisional >= c.targetLevel) provisional = 0;
+    }
+  }
+  return provisional > level ? { level, provisional } : { level };
 }
 
 export function levelsOf(plan: PlanEntry[], rows: TurnRow[], target: number): ConceptLevel[] {
@@ -251,9 +283,6 @@ export function levelsOf(plan: PlanEntry[], rows: TurnRow[], target: number): Co
   }));
 }
 
-// The Concepts as the tutor sees them. At target 5 a Concept at level 4 also gets the forms that
-// level 5 still needs, from its Checks since the last drop, less the repeats (the evidence in
-// levelOf): the tutor sees only the last exchanges, so it cannot count them itself.
 export function trackConceptsOf(
   plan: PlanEntry[],
   rows: TurnRow[],
@@ -268,8 +297,6 @@ export function trackConceptsOf(
   });
 }
 
-// How far the levels are toward the target, 0–1: each Concept counts up to the target. Undefined
-// with no plan yet.
 export function overallOf(levels: ConceptLevel[], target: number): number | undefined {
   if (levels.length === 0) return undefined;
   const sum = levels.reduce((total, c) => total + Math.min(c.level, target), 0);
@@ -280,8 +307,6 @@ export function levelText(c: { level: number; provisional?: number }): string {
   return c.provisional === undefined ? String(c.level) : `${c.provisional}?`;
 }
 
-// What one write changed on the skill map: the levels before and after it, by Concept. A Concept new in
-// `after` is compared with level 0, so a fresh plan changes nothing.
 export function levelChanges(before: ConceptLevel[], after: ConceptLevel[]): LevelChange[] {
   const was = new Map(before.map((c) => [c.id, levelText(c)]));
   return after.flatMap((a) => {
@@ -291,47 +316,34 @@ export function levelChanges(before: ConceptLevel[], after: ConceptLevel[]): Lev
   });
 }
 
-// The Concepts the next turn may teach directly (spec 12 §6.3), teach phase only: the learner said
-// "just tell me" on it, or sent a message to a question that the app grades; or 2 misses on it since
-// its last correct answer; or it is new material (level 0–1, provisional level included, and never
-// explained).
-export function explainAllowed(plan: PlanEntry[], rows: TurnRow[], target: number): string[] {
-  if (phaseOf(plan, rows, target) !== "teach") return [];
-  // A provisional placement level counts here: a learner who showed level 2 in placement is not
-  // meeting the Concept for the first time.
-  const levels = new Map(levelsOf(plan, rows, target).map((l) => [l.id, l.provisional ?? l.level]));
-  const lesson = lessonRows(rows);
-  const last = lesson.at(-1);
-  const message =
-    last?.reply?.kind === "text" && last.question.kind !== "free" && last.verdict === undefined;
-  const asked = message || last?.reply?.kind === "tellMe" ? last?.question.concept : undefined;
-  return plan
-    .map((p) => p.id)
-    .filter((id) => {
-      if (id === asked) return true;
-      const on = lesson.filter((r) => r.question.concept === id);
-      const sinceCorrect = on.slice(on.findLastIndex((r) => r.verdict === "correct") + 1);
-      if (sinceCorrect.filter((r) => r.verdict !== undefined).length >= 2) return true;
-      return (levels.get(id) ?? 0) <= 1 && !on.some(explained);
-    });
+// In the Teach-First open-ended engine, the tutor is free to explain any concept during teach or
+// capstone (because `checksOf` mechanically marks any check right after an explanation as assisted,
+// so mastery stays strictly honest without ever blocking helpful teaching). Only legacy `final`
+// exam rows disallow teaching.
+export function explainAllowed(
+  plan: PlanEntry[],
+  rows: TurnRow[],
+  target: number,
+  completed = false,
+): string[] {
+  const phase = phaseOf(plan, rows, target, completed);
+  if (phase === "final" || phase === "done") return [];
+  return plan.map((p) => p.id);
 }
 
-// How many steps of its solution the learner can open on the open question `open`. They do the last
-// step alone at first. A right answer doubles the part they do on the next solution in steps on that
-// Concept; a miss, or "just tell me", halves it. A step that gives the answer away stays closed, and
-// the steps after it. Only the teach loop opens steps: a re-test opens none.
 export function stepsAllowed(rows: TurnRow[], open: TurnRow): number {
+  if (open.question === undefined) return 0;
   const { concept, steps, modelAnswer } = open.question;
   if (steps === undefined || open.phase !== "teach" || open.retestOf !== undefined) return 0;
   const before = rows.findLast(
     (r) =>
       r.n < open.n &&
-      r.question.concept === concept &&
+      r.question?.concept === concept &&
       r.question.steps !== undefined &&
       r.retestOf === undefined &&
       (r.verdict !== undefined || r.reply?.kind === "tellMe"),
   );
-  const alone = (before?.question.steps?.length ?? 0) - (before?.stepsSeen ?? 0);
+  const alone = (before?.question?.steps?.length ?? 0) - (before?.stepsSeen ?? 0);
   const part =
     before === undefined ? 1 : before.verdict === "correct" ? alone * 2 : Math.floor(alone / 2);
   const shown = Math.max(0, steps.length - Math.max(1, part));
@@ -339,8 +351,6 @@ export function stepsAllowed(rows: TurnRow[], open: TurnRow): number {
   return answer < 0 ? shown : Math.min(shown, answer);
 }
 
-// Whether a sentence of `text` ends with `answer`, with any spaces and any case: "Swap them: [2,3]."
-// gives "[2, 3]" away, but "2 + 5 = 7, so go on" does not give "5" away.
 function givesAway(text: string, answer: string): boolean {
   const chars = [...answer.replace(/\s+/g, "")].map((c) =>
     c.replace(/[\\^$.*+?()[\]{}|/]/, "\\$&"),
@@ -349,17 +359,26 @@ function givesAway(text: string, answer: string): boolean {
   return new RegExp(`${result}(?=[.;!?]?\\s*$|[.;!?]\\s)`, "iu").test(text);
 }
 
-// Whether a graded row makes a new card: an unprompted Check on a question the tutor asked (a row
-// asked again from a card reschedules that card instead).
+// Whether a graded row makes a new card (#12): any unprompted check OR any missed check on a
+// question the tutor asked (re-tests/reviews reschedule their original card instead).
 export function makesCard(rows: TurnRow[], n: number): boolean {
   const row = rows.find((r) => r.n === n);
-  if (row === undefined || row.retestOf !== undefined || row.phase === "review") return false;
-  return checksOf(rows).find((c) => c.n === n)?.prompted === false;
+  if (
+    row === undefined ||
+    row.question === undefined ||
+    row.status === "dismissed" ||
+    row.retestOf !== undefined ||
+    row.phase === "review"
+  ) {
+    return false;
+  }
+  const check = checksOf(rows).find((c) => c.n === n);
+  if (check === undefined) return false;
+  return !check.prompted || check.verdict !== "correct";
 }
 
-// The cards that come back, in a re-test and in `tuitor review`: of each Concept the CARDS_PER_CONCEPT
-// hardest (the newest first when equal), and each one the learner ever missed. An easier question on
-// the same Concept that they answered right adds work and shows little.
+// The cards that come back in a re-test and in `tuitor review` (#12): for each Concept, the
+// CARDS_PER_CONCEPT hardest right cards (newest first on tie), plus every card the learner ever missed.
 export function cardsOf(rows: TurnRow[]): Card[] {
   const missed = new Set(
     rows
@@ -368,59 +387,65 @@ export function cardsOf(rows: TurnRow[]): Card[] {
   );
   const kept = new Map<string, number>();
   return rows
-    .filter((r): r is Card => r.dueMs !== undefined)
+    .filter(
+      (r): r is Card =>
+        r.dueMs !== undefined && r.question !== undefined && (r.status ?? "active") === "active",
+    )
     .sort((a, b) => b.question.targetLevel - a.question.targetLevel || b.n - a.n)
     .filter((card) => {
+      if (missed.has(card.n)) return true;
       const place = (kept.get(card.question.concept) ?? 0) + 1;
       kept.set(card.question.concept, place);
-      return place <= CARDS_PER_CONCEPT || missed.has(card.n);
+      return place <= CARDS_PER_CONCEPT;
     });
 }
 
-// The card the app asks again in the lesson, with no model call (spec 12 §6.5): in the teach loop,
-// right after the app graded an answer (a multiple-choice option or code; a typed answer waits for the
-// tutor's grade, which comes with the tutor's next question), and RETEST_EVERY questions after the
-// last re-test or the placement test. A card on another Concept that the lesson already taught (a miss
-// in the placement test waits for its lesson): one the learner missed the last time first, else a card
-// of the Concept whose latest Check is the oldest: the one asked again the fewest times, then the one
-// with the highest target (an easy question asked again shows little).
 function pickRetestCard(
   plan: PlanEntry[],
   rows: TurnRow[],
   target: number,
   allowFree: boolean,
-): TurnRow | undefined {
-  if (phaseOf(plan, rows, target) !== "teach") return undefined;
+  completed = false,
+): Card | undefined {
+  if (phaseOf(plan, rows, target, completed) !== "teach") return undefined;
   const lesson = lessonRows(rows);
   const last = lesson.at(-1);
   const eligible =
     last !== undefined &&
+    last.question !== undefined &&
+    (last.status ?? "active") === "active" &&
     (allowFree ? last.question.kind === "free" : last.question.kind !== "free") &&
     last.reply !== undefined &&
     last.reply.kind !== "tellMe" &&
     last.verdict !== undefined;
-  if (!eligible) return undefined;
-  const after = Math.max(
-    lesson.findLastIndex((r) => r.retestOf !== undefined),
-    lesson.findLastIndex((r) => r.phase === "placement"),
+  if (!eligible || last.question === undefined) return undefined;
+  const checkRows = lesson.filter(
+    (r) => r.question !== undefined && (r.status ?? "active") === "active",
   );
-  if (lesson.length - 1 - after < RETEST_EVERY) return undefined;
+  const after = Math.max(
+    checkRows.findLastIndex((r) => r.retestOf !== undefined),
+    checkRows.findLastIndex((r) => r.phase === "placement"),
+  );
+  if (checkRows.length - 1 - after < RETEST_EVERY) return undefined;
   const taught = new Set(
     lesson
-      .filter((r) => r.phase === "teach" && r.retestOf === undefined)
-      .map((r) => r.question.concept),
+      .filter(
+        (r) =>
+          r.phase === "teach" && r.retestOf === undefined && (r.status ?? "active") === "active",
+      )
+      .map(rowConcept),
   );
   taught.delete(last.question.concept);
   const cards = cardsOf(rows).filter((c) => taught.has(c.question.concept));
-  const lastVerdict = (card: TurnRow) =>
+  const lastVerdict = (card: Card) =>
     rows.findLast((r) => (r.n === card.n || r.retestOf === card.n) && r.verdict !== undefined)
       ?.verdict;
   const byDue = (a: Card, b: Card) => a.dueMs - b.dueMs;
   const missed = cards.filter((c) => lastVerdict(c) !== "correct").sort(byDue);
   if (missed[0] !== undefined) return missed[0];
   const lastCheck = (concept: string) =>
-    rows.findLast((r) => r.question.concept === concept && r.verdict !== undefined)?.n ?? 0;
-  const repeats = (card: TurnRow) => rows.filter((r) => r.retestOf === card.n).length;
+    rows.findLast((r) => rowConcept(r) === concept && r.verdict !== undefined)?.n ?? 0;
+  const repeats = (card: Card) => rows.filter((r) => r.retestOf === card.n).length;
   return cards.sort(
     (a, b) =>
       lastCheck(a.question.concept) - lastCheck(b.question.concept) ||
@@ -434,40 +459,44 @@ export function retestCard(
   plan: PlanEntry[],
   rows: TurnRow[],
   target: number,
-): TurnRow | undefined {
-  return pickRetestCard(plan, rows, target, false);
+  completed = false,
+): Card | undefined {
+  return pickRetestCard(plan, rows, target, false, completed);
 }
 
-// The card the app asks again right after the tutor grades a free answer in the teach loop.
 export function retestCardAfterGrade(
   plan: PlanEntry[],
   rows: TurnRow[],
   target: number,
-): TurnRow | undefined {
-  return pickRetestCard(plan, rows, target, true);
+  completed = false,
+): Card | undefined {
+  return pickRetestCard(plan, rows, target, true, completed);
 }
 
-// Whether grading the learner's last free answer in teach will immediately trigger a re-test card.
-export function retestAfterGrade(plan: PlanEntry[], rows: TurnRow[], target: number): boolean {
+export function retestAfterGrade(
+  plan: PlanEntry[],
+  rows: TurnRow[],
+  target: number,
+  completed = false,
+): boolean {
   const last = lessonRows(rows).at(-1);
   if (
     last?.reply?.kind !== "text" ||
     last.verdict !== undefined ||
-    last.question.kind !== "free" ||
+    last.question?.kind !== "free" ||
     last.phase !== "teach"
-  )
+  ) {
     return false;
-  if (endsIfCorrect(plan, rows, target)) return false;
-  return retestCardAfterGrade(plan, withGrade(rows, "correct"), target) !== undefined;
+  }
+  if (endsIfCorrect(plan, rows, target, completed)) return false;
+  return retestCardAfterGrade(plan, withGrade(rows, "correct"), target, completed) !== undefined;
 }
 
-// The Concepts the learner missed most (up to 3), with the misconceptions their answers showed: the
-// summary when the course is done.
 export function weakestOf(plan: PlanEntry[], rows: TurnRow[]): WeakArea[] {
   return plan
     .map((p) => {
       const missed = rows.filter(
-        (r) => r.question.concept === p.id && r.verdict !== undefined && r.verdict !== "correct",
+        (r) => rowConcept(r) === p.id && r.verdict !== undefined && r.verdict !== "correct",
       );
       const misconceptions = new Set(missed.flatMap((r) => r.misconception ?? []));
       return {
@@ -482,19 +511,25 @@ export function weakestOf(plan: PlanEntry[], rows: TurnRow[]): WeakArea[] {
     .slice(0, 3);
 }
 
-// Whether grading the learner's last answer correct completes the course: the tutor then sends the
-// grade only. True only for a typed answer to the last question of a final-test run.
-export function endsIfCorrect(plan: PlanEntry[], rows: TurnRow[], target: number): boolean {
+export function endsIfCorrect(
+  plan: PlanEntry[],
+  rows: TurnRow[],
+  target: number,
+  completed = false,
+): boolean {
   const last = lessonRows(rows).at(-1);
-  if (last?.reply?.kind !== "text" || last.verdict !== undefined || last.question.kind !== "free")
+  if (
+    last?.reply?.kind !== "text" ||
+    last.verdict !== undefined ||
+    last.question?.kind !== "free"
+  ) {
     return false;
-  return phaseOf(plan, withGrade(rows, "correct"), target) === "done";
+  }
+  return phaseOf(plan, withGrade(rows, "correct"), target, completed) === "done";
 }
 
-// The daemon's grade of a reply to a multiple-choice question: the option text as typed, else with no
-// ")" or "." at its end, else a letter (A–E), else a number (1–5) — the text first, so "O(n)" picks the
-// option "O(n)", and "5." the option "5" when the options are numbers. Anything else is a message to the
-// tutor, not an answer (undefined).
+// Daemon's mechanical grade of a multiple-choice answer: exact option text, letter A-E, or 1-5.
+// Anything else returns undefined (so natural learner questions on an MCQ are NOT rejected!).
 export function gradeChoice(question: Question, text: string): Verdict | undefined {
   const options = (question.options ?? []).map((o) => o.trim().toLowerCase());
   const typed = text.trim().toLowerCase();
@@ -507,10 +542,6 @@ export function gradeChoice(question: Question, text: string): Verdict | undefin
   return picked === question.answerIndex ? "correct" : "wrong";
 }
 
-// The sandbox source that runs `code` against a code question's tests: the code, then each test in its
-// own try, with the results and any thrown error per test as the program's final value (JSON). The
-// value channel carries the verdict, so console output cannot forge it; the intrinsics the tests need
-// are captured before the code runs, so code that replaces them cannot either.
 export function testSource(code: string, tests: string[]): string {
   const thunks = tests.map((t) => `function(){return (${t}\n)}`).join(",");
   return [
@@ -520,8 +551,6 @@ export function testSource(code: string, tests: string[]): string {
   ].join("\n");
 }
 
-// The test run read off the sandbox's result: one pass/fail per test (and any per-test thrown errors),
-// or the error when the code itself did not run (then every test fails).
 export function testRunOf(
   run: { ok: boolean; value?: string; error?: string; infraError?: boolean },
   count: number,
@@ -552,51 +581,45 @@ export function testRunOf(
   return errors?.some((x) => x !== null) ? { passed: p, errors } : { passed: p };
 }
 
-// Runs `code` against a code question's tests (the daemon backs it with the sandbox).
 export type RunTests = (code: string, task: CodeTask) => TestRun;
 
-// The daemon's grade of code: every test passes → correct, some → partial, none → wrong.
 export function gradeCode(run: TestRun): Verdict {
   const passed = run.passed.filter(Boolean).length;
   if (passed === run.passed.length) return "correct";
   return passed > 0 ? "partial" : "wrong";
 }
 
-// The daemon's verdict on a reply to the open lesson question, or why the reply is not taken: an
-// option of a multiple-choice question and code for a code question are graded here, and "just tell
-// me" on a test question (the final test or a re-test) is a miss. Any other reply is a message for
-// the tutor (no verdict); on a test question that the app grades, the learner must answer it.
+// Classify a learner reply to the currently open turn:
+// - Pure teach turn: always recorded as a learner message (no verdict).
+// - "just tell me": closes the open check (wrong on a test/re-test; ungraded help request otherwise).
+// - Submitted code: graded mechanically via tests.
+// - Open MCQ + exact option pick: graded mechanically in 0ms.
+// - Open MCQ or Code + natural typed text (NOT an option / NOT code): routed as `side: true` so the
+//   tutor answers in place WITHOUT refusing the learner and WITHOUT closing the open check!
 export function gradeReply(
   open: TurnRow,
   reply: Reply,
-): { verdict?: Verdict } | { refuse: string } {
+): { verdict?: Verdict; side?: true } | { refuse: string } {
+  if (open.turnKind === "teach" || open.question === undefined) {
+    return {};
+  }
   const tested = open.phase === "final" || open.retestOf !== undefined;
   if (reply.kind === "tellMe") return tested ? { verdict: "wrong" } : {};
   if (reply.kind === "code") return { verdict: gradeCode(reply.run) };
   if (open.question.kind === "mcq") {
     const verdict = gradeChoice(open.question, reply.text);
     if (verdict !== undefined) return { verdict };
+    return { side: true };
   }
-  if ((tested || open.phase === "placement") && open.question.kind === "mcq")
-    return {
-      refuse:
-        open.phase === "placement"
-          ? 'pick one of the options (a letter, a number or the option text), or say "just tell me"'
-          : "this is a test question: pick one of the options (a letter, a number or the option text)",
-    };
-  if (tested && open.question.kind === "code")
-    return {
-      refuse: 'this is a test question: submit your code from the editor, or say "just tell me"',
-    };
+  if (open.question.kind === "code") {
+    return { side: true };
+  }
   return {};
 }
 
 export const MAX_SOURCE_REF_LINES = 80;
 const MAX_SNIPPET_CHARS = 4000;
 
-// Validate a `sourceRef` against the Track's attached source files and slice the exact lines into
-// a `CodeSnippet`. The daemon runs this so the model never hallucinates code and every review card
-// keeps the exact excerpt verbatim.
 export function materializeSnippet(
   ref: SourceRef,
   sources: readonly TrackSource[],
@@ -654,10 +677,8 @@ export function materializeSnippet(
   };
 }
 
-// Check one model turn against the rules. Returns the refusal reason, or undefined when the turn
-// may be recorded. `plan` is the Track's plan before this turn (empty in the start phase). A code
-// question needs `runTests`: its model answer must pass every test, and its starter must fail one. Each
-// picture must be one that the app can draw.
+// Check one model turn against hard Registrar integrity rules (Spec 20 Part 3 Layer B).
+// Returns the refusal reason, or undefined when valid.
 export function refuseTurn(
   plan: PlanEntry[],
   rows: TurnRow[],
@@ -665,10 +686,11 @@ export function refuseTurn(
   turn: TutorTurn & { turn: number },
   runTests?: RunTests,
   sources: readonly TrackSource[] = [],
+  completed = false,
 ): string | undefined {
-  if (phaseOf(plan, rows, target) === "done")
+  if (phaseOf(plan, rows, target, completed) === "done")
     return "the course is complete: there is no next turn";
-  if (!turnOwed(rows)) return "the learner has not replied to the last question yet";
+  if (!turnOwed(rows)) return "the learner has not replied to the last turn yet";
   if (turn.turn !== rows.length + 1)
     return `this is turn ${rows.length + 1}, not ${turn.turn} (a stale or repeated turn)`;
   if (plan.length === 0 && turn.plan === undefined)
@@ -676,45 +698,144 @@ export function refuseTurn(
   if (plan.length > 0 && turn.plan !== undefined) return "the plan is set on the first turn only";
   const fullPlan = turn.plan ?? plan;
   const ids = fullPlan.map((p) => p.id);
-  if (new Set(ids).size !== ids.length) return "the plan has the same concept id twice";
+  const idSet = new Set(ids);
+  if (idSet.size !== ids.length) return "the plan has the same concept id twice";
+  for (const entry of turn.plan ?? []) {
+    for (const dep of entry.dependsOn ?? []) {
+      if (dep === entry.id) return `concept "${entry.id}" cannot depend on itself`;
+      if (!idSet.has(dep))
+        return `concept "${entry.id}" dependsOn "${dep}", which is not in the plan`;
+    }
+  }
+
   const last = lessonRows(rows).at(-1);
   const typedAnswer =
-    last?.reply?.kind === "text" && last.question.kind === "free" && last.verdict === undefined;
-  if (turn.grade !== undefined) {
+    (last?.status ?? "active") === "active" &&
+    (last?.turnKind ?? "check") === "check" &&
+    last?.reply?.kind === "text" &&
+    last.question?.kind === "free" &&
+    last.verdict === undefined;
+  const action = turn.replyAction ?? (turn.grade !== undefined ? "grade" : undefined);
+
+  // Validate explainPicture even on clarify turns.
+  if (turn.explainPicture !== undefined) {
+    const reason = refusePicture(turn.explainPicture);
+    if (reason !== undefined) return reason;
+  }
+
+  // Handle explicit in-place clarification on an open free question (keeps the question open!).
+  if (action === "clarify") {
+    if (!typedAnswer) {
+      return "replyAction 'clarify' is only valid when answering a learner's question on an open free check";
+    }
+    if (last.phase === "final" || last.retestOf !== undefined) {
+      return "this is a test question: grade the learner's reply instead of clarify";
+    }
+    if (turn.grade !== undefined) {
+      return "replyAction 'clarify' keeps the open check open: leave grade out";
+    }
+    if (turn.question !== undefined) {
+      return "replyAction 'clarify' keeps the open check open: leave question out and answer in explain";
+    }
+    if ((turn.explain ?? "").trim().length === 0) {
+      return "replyAction 'clarify' must answer the learner's question in explain";
+    }
+    return undefined;
+  }
+
+  // Handle explicit non-penalizing pivot away from an unattempted open free check.
+  if (action === "pivot") {
+    if (!typedAnswer) {
+      return "replyAction 'pivot' is only valid when dismissing an ungraded open free check";
+    }
+    if (last.phase === "final" || last.retestOf !== undefined) {
+      return "cannot pivot away from a re-test or final test question: grade the reply";
+    }
+    if (turn.grade !== undefined) {
+      return "replyAction 'pivot' dismisses the open check without penalty: leave grade out";
+    }
+  } else if (turn.grade !== undefined) {
     if (last?.verdict !== undefined)
       return `the app already graded the last reply (${last.verdict}): send no grade`;
     if (!typedAnswer)
-      return last?.question.kind === "mcq"
+      return last?.question?.kind === "mcq"
         ? "do not grade a reply to a multiple-choice question; the app grades it"
-        : last?.question.kind === "code"
+        : last?.question?.kind === "code"
           ? "do not grade a reply to a code question; the app runs its tests"
           : "there is no typed answer to a free question to grade";
-  } else if (typedAnswer && (last.phase === "final" || last.retestOf !== undefined)) {
-    return "grade the learner's reply: a test question is always graded (a reply that does not answer it is wrong)";
-  } else if (typedAnswer && last.phase === "teach" && !turn.explain) {
-    return "the learner's reply has no grade: grade it, or, when it is a question or a request and not an answer, answer it in explain";
+    // Rubric & quoted-evidence integrity check (Spec 20): when the check locked a rubric,
+    // require evidence and verify in code that the quote matches the learner's actual reply.
+    if (last.question?.rubric && last.question.rubric.length > 0) {
+      if (turn.grade.evidence === undefined) {
+        return "this check has a locked rubric: include grade.evidence (matched, missing, and a verbatim quote from the learner's reply)";
+      }
+      if (
+        last.reply?.kind === "text" &&
+        !verifyQuotedEvidence(last.reply.text, turn.grade.evidence.quote)
+      ) {
+        return `grade.evidence.quote (${JSON.stringify(turn.grade.evidence.quote)}) does not match words in the learner's reply: quote what the learner actually wrote`;
+      }
+    }
+  } else if (typedAnswer) {
+    // #13 preserved: a typed reply to an open free check must NEVER be silently ignored.
+    if (last.phase === "final" || last.retestOf !== undefined) {
+      return "grade the learner's reply: a test question is always graded (a reply that does not answer it is wrong)";
+    }
+    return "the learner's reply to the open check has no grade: send grade, set replyAction: 'clarify' to answer a question in place, or set replyAction: 'pivot' to move on";
   }
-  const graded = withGrade(rows, turn.grade?.verdict);
-  const phase = phaseOf(fullPlan, graded, target);
+
+  const rowsAfterReply =
+    action === "pivot" && last
+      ? rows.map((r) => (r === last ? { ...r, status: "dismissed" as const } : r))
+      : withGrade(rows, turn.grade?.verdict);
+  const phase = phaseOf(fullPlan, rowsAfterReply, target, completed);
+
+  // Explicit completion in optional capstone phase.
+  if (turn.completeCourse === true) {
+    if (phase !== "capstone" && phase !== "done") {
+      return "completeCourse is only allowed once all concepts reach target level (capstone phase)";
+    }
+    if (turn.question !== undefined) {
+      return "completeCourse ends the course: leave question out";
+    }
+    return undefined;
+  }
+
   const q = turn.question;
   if (phase === "done") {
-    if (q !== undefined || (turn.explain ?? "").length > 0)
-      return "your grade completes the course: send only the grade, with no question and no explain";
+    if (q !== undefined) return "your grade completes the course: leave question out";
     return undefined;
   }
   if (
     turn.grade !== undefined &&
     phase === "teach" &&
-    retestCardAfterGrade(fullPlan, graded, target) !== undefined
+    retestCardAfterGrade(fullPlan, rowsAfterReply, target, completed) !== undefined
   ) {
     if (q !== undefined || (turn.explain ?? "").length > 0)
       return "a re-test is due after your grade: send only the grade, with no question and no explain";
     return undefined;
   }
-  if (q === undefined)
-    return "send the next question (leave it out only when your grade completes the course)";
-  if (!ids.includes(q.concept))
+
+  // Pure Teach / Calibration turn (no forced quiz question on every turn!).
+  if (q === undefined) {
+    if (phase === "final") {
+      return "final test requires a question";
+    }
+    if ((turn.explain ?? "").trim().length === 0) {
+      return "send either a question or a teaching explanation (explain + explainConcept)";
+    }
+    const concept = turn.explainConcept ?? fullPlan[0]?.id;
+    if (concept === undefined || !idSet.has(concept)) {
+      return `explainConcept "${turn.explainConcept ?? ""}" is not in the plan (${ids.join(", ")})`;
+    }
+    return undefined;
+  }
+
+  if (!idSet.has(q.concept))
     return `the question's concept "${q.concept}" is not in the plan (${ids.join(", ")})`;
+  if (turn.explainConcept !== undefined && !idSet.has(turn.explainConcept))
+    return `explainConcept "${turn.explainConcept}" is not in the plan (${ids.join(", ")})`;
+
   if (q.kind === "mcq") {
     const n = q.options?.length ?? 0;
     if (n < 3 || n > 5) return "a multiple-choice question needs 3 to 5 options";
@@ -723,6 +844,11 @@ export function refuseTurn(
   } else if (q.options !== undefined || q.answerIndex !== undefined) {
     return `a ${q.kind} question has no options; use kind mcq for options`;
   }
+
+  if (q.kind === "free" && (q.rubric === undefined || q.rubric.length < 2)) {
+    return "a free question must lock 2 to 4 grading criteria in question.rubric before the learner answers";
+  }
+
   if (q.kind !== "code" && q.code !== undefined)
     return "only a code question has code; use kind code";
   if (q.kind === "code") {
@@ -769,21 +895,13 @@ export function refuseTurn(
     if (reason !== undefined) return reason;
   }
   if (phase === "final") {
-    const left = finalLeft(fullPlan, graded);
+    if ((turn.explain ?? "").length > 0)
+      return "no teaching during the final test: leave explain out";
+    const left = finalLeft(fullPlan, rowsAfterReply);
     if (left.length > 0 && !left.includes(q.concept))
       return `final test: ask about a concept it has not covered yet (${left.join(", ")})`;
     if (left.length === 0 && q.form !== "connect")
       return "final test: every concept is covered, so this is the integrative question: form connect, joining two or more concepts";
-  }
-  if ((turn.explain ?? "").length > 0) {
-    if (phase === "placement")
-      return "no teaching before the placement test is over: leave explain out";
-    if (phase === "final") return "no teaching during the final test: leave explain out";
-    const allowed = explainAllowed(fullPlan, graded, target);
-    // A typed reply that the tutor does not grade is a question from the learner: it gets an answer.
-    if (typedAnswer && turn.grade === undefined) allowed.push(last.question.concept);
-    if (!allowed.includes(q.concept))
-      return `explain is not allowed for "${q.concept}" now; ask a narrower question instead (allowed: ${allowed.join(", ") || "none"})`;
   }
   return undefined;
 }

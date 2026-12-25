@@ -1,4 +1,4 @@
-import type { Drawing, Formula, Graph, Picture, Plot } from "@tuitor/schemas";
+import type { Blocks, BlockTone, Drawing, Formula, Graph, Picture, Plot } from "@tuitor/schemas";
 import { formulaShapes } from "./formula";
 
 // A picture as an SVG document. A plot and a graph are laid out here; a drawing is the tutor's own
@@ -32,6 +32,8 @@ export function pictureSvg(p: Picture, colors: Colors): Svg {
       return drawingSvg(p, colors);
     case "formula":
       return formulaSvg(p, colors);
+    case "blocks":
+      return blocksSvg(p, colors);
   }
 }
 
@@ -442,4 +444,90 @@ function viewOf(p: Graph, nodes: GraphNode[]): Box {
   const bottom = Math.max(...nodes.map((n) => n.y)) + NODE_HEIGHT / 2 + GAP + loops;
   const width = Math.max(WIDTH, right - left);
   return { x: (left + right - width) / 2, y: top, width, height: bottom - top };
+}
+
+// --- Blocks: labeled horizontal rows of proportioned cells with semantic highlights and optional
+// mapping arrows (e.g. contiguous KV slab vs paged logical-to-physical block table).
+
+function toneStroke(tone: BlockTone | undefined, colors: Colors): string {
+  switch (tone) {
+    case "accent":
+      return colors.accent;
+    case "warn":
+      return colors.warn;
+    case "good":
+      return "#4ade80";
+    case "bad":
+      return "#f87171";
+    default:
+      return colors.border;
+  }
+}
+
+function blocksSvg(p: Blocks, colors: Colors): Svg {
+  const padX = 20;
+  const padY = 18;
+  const labelW = Math.min(200, Math.max(90, ...p.rows.map((r) => textWidth(r.label) + 16)));
+  const cellH = 40;
+  const rowGap = 24;
+  const titleH = p.title ? 28 : 0;
+  const cellsX = padX + labelW + 12;
+  const cellsW = WIDTH - cellsX - padX;
+  const totalH = Math.max(
+    120,
+    padY * 2 + titleH + p.rows.length * cellH + Math.max(0, p.rows.length - 1) * rowGap,
+  );
+  const shapes: string[] = [];
+  if (p.title) {
+    shapes.push(textAt(padX, padY + 10, p.title, colors.text, "start"));
+  }
+  type CellRect = { x: number; y: number; w: number; h: number };
+  const rects: CellRect[][] = [];
+  p.rows.forEach((row, rIdx) => {
+    const y = padY + titleH + rIdx * (cellH + rowGap);
+    shapes.push(textAt(padX + labelW - 6, y + cellH / 2, row.label, colors.muted, "end"));
+    const totalSpan = row.cells.reduce((sum, c) => sum + (c.span ?? 1), 0);
+    const gap = 4;
+    const availW = Math.max(40, cellsW - gap * Math.max(0, row.cells.length - 1));
+    let x = cellsX;
+    const rowRects: CellRect[] = [];
+    for (const cell of row.cells) {
+      const w = round(((cell.span ?? 1) / totalSpan) * availW);
+      const stroke = toneStroke(cell.tone, colors);
+      const strokeW = cell.tone && cell.tone !== "muted" ? 2 : 1;
+      const textFill = cell.tone === "muted" ? colors.muted : colors.text;
+      shapes.push(
+        `<rect x="${round(x)}" y="${y}" width="${w}" height="${cellH}" rx="6" fill="${colors.bg}" stroke="${stroke}" stroke-width="${strokeW}"/>`,
+      );
+      const maxChars = Math.max(3, Math.floor((w - 10) / 9.5));
+      const shown =
+        cell.text.length > maxChars ? `${cell.text.slice(0, maxChars - 1)}…` : cell.text;
+      shapes.push(textAt(round(x + w / 2), y + cellH / 2, shown, textFill));
+      rowRects.push({ x, y, w, h: cellH });
+      x += w + gap;
+    }
+    rects.push(rowRects);
+  });
+  for (const link of p.links ?? []) {
+    const from = rects[link.fromRow]?.[link.fromCell];
+    const to = rects[link.toRow]?.[link.toCell];
+    if (!from || !to) continue;
+    const down = link.toRow >= link.fromRow;
+    const start = { x: round(from.x + from.w / 2), y: down ? from.y + from.h : from.y };
+    const end = { x: round(to.x + to.w / 2), y: down ? to.y : to.y + to.h };
+    shapes.push(segment(start, end, colors.accent, 1.8));
+    shapes.push(arrow(start, end, colors));
+    if (link.label) {
+      shapes.push(
+        textAt(
+          round((start.x + end.x) / 2 + 8),
+          round((start.y + end.y) / 2),
+          link.label,
+          colors.accent,
+          "start",
+        ),
+      );
+    }
+  }
+  return canvas({ x: 0, y: 0, width: WIDTH, height: totalH }, colors, shapes.join(""));
 }

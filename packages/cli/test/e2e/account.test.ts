@@ -24,7 +24,7 @@ test("a new learner tries the commands, and each one says what to do first", asy
   const help = await learner.output(["--help"]);
   expect(help.code).toBe(0);
   expect([...help.text.matchAll(/^ {2}tuitor (\S+)/gm)].map(([, name]) => name).join(" ")).toBe(
-    "learn ask resume review model export forget login logout whoami doctor mcp ping stop --version --help",
+    "learn ask resume review model profile knowledge export forget login logout whoami doctor mcp ping stop --version --help",
   );
   expect(await learner.output(["--version"])).toEqual({ code: 0, text: `tuitor v${version}` });
   expect(await learner.output(["frobnicate"])).toEqual({

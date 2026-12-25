@@ -67,10 +67,7 @@ test("a learner whose setup does not work reads what to do, does it, and the les
   learner.signIn("new");
   learner.replies.push(firstQuestion);
   lesson.say("done");
-  await lesson.shows(
-    '"done" was not taken as an answer: no question is open.',
-    "Which key is at the root?",
-  );
+  await lesson.shows("Queued for the tutor's next turn.", "Which key is at the root?");
   expect(learner.requests.slice(1).map((r) => r.authorization)).toEqual([`Bearer ${token("new")}`]);
   expect(learner.processes("agent")).toEqual(tutor);
 
@@ -165,6 +162,9 @@ test("the tutor repairs a bad turn alone, and after two bad turns the learner go
     modelAnswer: "function double(x) { return 2; }",
   });
   learner.replies.push({ text: "Let me think." }, { turn: { question: badCode } });
+  // Turn 5 was the 5th teach check, so answering it fires an automatic re-test (zero model call).
+  lesson.say("A");
+  await lesson.shows("A question from earlier (re-test)");
   lesson.say("A");
   await lesson.shows(
     "The tutor could not make its next question",

@@ -53,7 +53,14 @@
         "tuitord": "./src/main.ts",
       },
       "dependencies": {
+        "@tuitor/orchestrator": "workspace:*",
         "@tuitor/picture": "workspace:*",
+        "@tuitor/schemas": "workspace:*",
+      },
+    },
+    "packages/orchestrator": {
+      "name": "@tuitor/orchestrator",
+      "dependencies": {
         "@tuitor/schemas": "workspace:*",
       },
     },
@@ -226,6 +233,8 @@
     "@tuitor/cli": ["@tuitor/cli@workspace:packages/cli"],
 
     "@tuitor/daemon": ["@tuitor/daemon@workspace:packages/daemon"],
+
+    "@tuitor/orchestrator": ["@tuitor/orchestrator@workspace:packages/orchestrator"],
 
     "@tuitor/picture": ["@tuitor/picture@workspace:packages/picture"],
 

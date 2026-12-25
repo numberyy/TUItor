@@ -1,10 +1,12 @@
 # TUItor
 
-**A Socratic tutor in your terminal.** Name a topic and the tutor teaches it one question at a
-time: a short placement test finds what you already know, then it asks, grades and explains on a
-skill map of levels 0 to 5 until a final test. The hardest questions of each concept, and the ones you
-missed, become cards that come back for review right before you'd forget them (a miss comes back soon;
-FSRS scheduling on local SQLite). Everything stays on your machine except the model call itself.
+**A Socratic tutor in your terminal.** Name a topic and the tutor teaches it directly at your level
+(no forced cold placement quiz): pure teaching turns with visuals and worked examples, constructive
+checks with locked grading rubrics on a 0–5 skill map, ask-anything-anytime clarifications, spaced
+re-tests, and an optional synthesis capstone. The two hardest questions of each concept answered
+without help, plus every question you miss, become cards that come back for review right before
+you'd forget them (FSRS scheduling on local SQLite). Everything stays on your machine except the
+model call itself.
 
 > **Status: v0.5.3, pre-release.** The Socratic loop works end to end, runs on ChatGPT/Codex or an
 > Anthropic key, and review runs **offline with zero tokens**. v0.5.0 replaced the earlier
@@ -60,6 +62,8 @@ tuitor                     # home: your courses (level bar + due cards); pick on
 tuitor resume              # continue your most recent course
 tuitor review              # your due cards, offline, with zero tokens
 tuitor model "<topic>"     # a course's skill map: focus or drop concepts, view levels, due cards, misconceptions
+tuitor profile             # inspect/edit durable learning preferences & background anchors (`pref add`, `anchor add`)
+tuitor knowledge           # cross-course knowledge overview: mastered, fading, in progress, misconceptions
 tuitor export [topic] --out notes.md  # export a course's skill map and Q&A cards to Markdown (offline, zero tokens)
 tuitor forget "<topic>" --yes  # delete a course and everything under it (a dry run without --yes)
 tuitor mcp                 # the read-only learner-model MCP server (stdio)
@@ -103,8 +107,9 @@ A Bun + TypeScript monorepo:
 
 | Package | What |
 |---|---|
-| `packages/schemas`  | Zod schemas for the Dispatch protocol, the tutor turn, the course state and the live pushes |
-| `packages/daemon`   | `tuitord` — the Registrar (learner memory + teaching rules), Dispatch, FSRS, the sandbox |
+| `packages/schemas`      | Zod schemas for the Dispatch protocol, the tutor turn, learner profile, course state and live pushes |
+| `packages/orchestrator` | Pure pedagogical policy (`planTurnGuidance`, Expertise-Reversal L0–L5, prerequisite repair, evidence quote verification) |
+| `packages/daemon`       | `tuitord` — the Registrar (learner memory + teaching rules), Dispatch, FSRS, the sandbox |
 | `packages/picture`  | draws the picture of a question (its data, its TeX or the tutor's SVG) |
 | `packages/agent`    | the `tuitor-agent` process: one model call per learner action (Codex/Anthropic), the scripted adapter |
 | `packages/renderer` | opentui screens — the lesson, the code editor, review, home and the skill map |

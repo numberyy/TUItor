@@ -1,0 +1,11 @@
+{
+  "name": "@tuitor/orchestrator",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tuitor/schemas": "workspace:*"
+  }
+}

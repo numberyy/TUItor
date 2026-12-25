@@ -40,16 +40,24 @@ const PLAN: PlanEntry[] = [
 ];
 
 function q(concept: string, targetLevel = 1, extra: Partial<Question> = {}): Question {
+  const kind = extra.kind ?? "free";
   return {
     concept,
     targetLevel,
     form: "recall",
-    kind: "free",
+    kind,
     text: `question on ${concept}`,
+    ...(kind === "free" ? { rubric: ["states the key idea", "explains why it works"] } : {}),
     modelAnswer: "x",
     ...extra,
   };
 }
+
+const ev = (quote: string, ok = true) => ({
+  matched: ok ? ["states the key idea"] : [],
+  missing: ok ? [] : ["explains why it works"],
+  quote,
+});
 
 const said = (text: string): Reply => ({ kind: "text", text });
 const codeReply = (passed: boolean[]): Reply => ({ kind: "code", code: "x", run: { passed } });
@@ -83,15 +91,10 @@ describe("phase and turn ownership", () => {
     expect(placementLength(9)).toBe(5);
   });
 
-  test("start → placement → teach is derived from the plan and the placement rows", () => {
+  test("start → teach → capstone (no forced 3-5 MCQ placement test)", () => {
     expect(phaseOf([], [], T)).toBe("start");
-    expect(phaseOf(PLAN, placementDone.slice(0, 3), T)).toBe("placement");
-    // The Nth placement question is still placement until the learner replies to it.
-    const openLast = [
-      ...placementDone.slice(0, 3),
-      { n: 4, phase: "placement" as const, question: q("complexity") },
-    ];
-    expect(phaseOf(PLAN, openLast, T)).toBe("placement");
+    expect(phaseOf(PLAN, [], T)).toBe("teach");
+    expect(phaseOf(PLAN, placementDone.slice(0, 3), T)).toBe("teach");
     expect(phaseOf(PLAN, placementDone, T)).toBe("teach");
   });
 
@@ -103,9 +106,9 @@ describe("phase and turn ownership", () => {
 });
 
 describe("levels from checks (spec 12 §6.4)", () => {
-  test("one correct check is not a level; two correct, one unprompted, is", () => {
+  test("one unprompted check gives provisional L?; two correct (one unprompted) confirms solid L", () => {
     const one = checksOf(rows(["teach", q("halving", 2), said("a"), "correct"]));
-    expect(levelOf(one, T)).toEqual({ level: 0 });
+    expect(levelOf(one, T)).toEqual({ level: 0, provisional: 2 });
     const two = checksOf(
       rows(
         ["teach", q("halving", 2), said("a"), "correct"],
@@ -296,89 +299,49 @@ describe("levels from checks (spec 12 §6.4)", () => {
   });
 });
 
-describe("explain allowance (spec 12 §6.3)", () => {
-  test("never during placement", () => {
-    expect(explainAllowed(PLAN, placementDone.slice(0, 2), T)).toEqual([]);
-  });
-
-  test("new material: level 0–1 and never explained", () => {
+describe("explain allowance (Teach-First open-ended engine)", () => {
+  test("teaching is always allowed during teach and capstone; mechanical assisted tracking keeps mastery honest", () => {
+    expect(explainAllowed(PLAN, [], T)).toEqual(["halving", "invariant", "bounds", "complexity"]);
     expect(explainAllowed(PLAN, placementDone, T)).toEqual([
       "halving",
       "invariant",
       "bounds",
       "complexity",
     ]);
-    const explainedOnce = [
-      ...placementDone,
-      {
-        n: 5,
-        phase: "teach" as const,
-        question: q("halving"),
-        explain: "here is how",
-        reply: said("ok"),
-      },
-    ];
-    expect(explainAllowed(PLAN, explainedOnce, T)).not.toContain("halving");
-    const placedAt2 = rows(
-      ["placement", q("halving", 2), said("a"), "correct"],
-      ...placementDone
-        .slice(1)
-        .map(
-          (r) =>
-            [r.phase, r.question, r.reply, r.verdict] as [
-              TurnRow["phase"],
-              Question,
-              Reply?,
-              Verdict?,
-            ],
-        ),
-    );
-    expect(explainAllowed(PLAN, placedAt2, T)).not.toContain("halving");
+    expect(explainAllowed(PLAN, placementDone, T, true)).toEqual([]);
   });
 
-  test("two misses since the last correct answer, or just-tell-me", () => {
-    const leveled = rows(
-      ["placement", q("halving", 2), said("a"), "correct"],
-      ["placement", q("invariant", 2), said("a"), "correct"],
-      ["placement", q("bounds", 2), said("a"), "correct"],
-      ["placement", q("complexity", 2), said("a"), "correct"],
-      ["teach", q("bounds", 2), said("a"), "correct"],
-      ["teach", q("halving", 2), said("a"), "correct"],
-      ["teach", q("invariant", 2), said("a"), "correct"],
-      ["teach", q("complexity", 2), said("a"), "correct"],
-    );
-    expect(explainAllowed(PLAN, leveled, T)).toEqual([]);
-    const twoMisses = rows(
-      ...leveled.map(
-        (r) =>
-          [r.phase, r.question, r.reply, r.verdict] as [
-            TurnRow["phase"],
-            Question,
-            Reply?,
-            Verdict?,
-          ],
-      ),
-      ["teach", q("bounds", 3), said("x"), "wrong"],
-      ["teach", q("bounds", 3), said("y"), "partial"],
-    );
-    expect(explainAllowed(PLAN, twoMisses, T)).toEqual(["bounds"]);
-    const told = rows(
-      ...leveled.map(
-        (r) =>
-          [r.phase, r.question, r.reply, r.verdict] as [
-            TurnRow["phase"],
-            Question,
-            Reply?,
-            Verdict?,
-          ],
-      ),
-      ["teach", q("invariant", 3), tellMe],
-    );
-    expect(explainAllowed(PLAN, told, T)).toEqual(["invariant"]);
-    // A message to a question that the app grades is a question from the learner.
-    const mcq = q("bounds", 3, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 });
-    const asks = append(leveled, { phase: "teach", question: mcq, reply: said("what is mid?") });
-    expect(explainAllowed(PLAN, asks, T)).toEqual(["bounds"]);
+  test("pure teach turn mechanically marks the following check on that concept as prompted", () => {
+    const withTeach: TurnRow[] = [
+      {
+        n: 1,
+        phase: "teach",
+        turnKind: "teach",
+        concept: "halving",
+        explain: "Halving discards half each step.",
+      },
+      {
+        n: 2,
+        phase: "teach",
+        turnKind: "check",
+        concept: "halving",
+        question: q("halving", 2),
+        reply: said("a"),
+        verdict: "correct",
+      },
+      {
+        n: 3,
+        phase: "teach",
+        turnKind: "check",
+        concept: "halving",
+        question: q("halving", 2),
+        reply: said("b"),
+        verdict: "correct",
+      },
+    ];
+    const checks = checksOf(withTeach);
+    expect(checks.map((c) => c.prompted)).toEqual([true, false]);
+    expect(levelOf(checks, T)).toEqual({ level: 2 });
   });
 });
 
@@ -485,9 +448,15 @@ describe("a question with its solution in steps (spec 13 R2–R8)", () => {
     const ask = (rs: TurnRow[], question: Question) =>
       refuseTurn(PLAN, rs, T, { turn: rs.length + 1, question });
     expect(ask(placementDone, problem("bounds"))).toBeUndefined();
-    expect(ask(placementDone.slice(0, 3), problem("complexity"))).toContain(
-      "only in the teach phase",
-    );
+    const inFinal = append(atTarget, {
+      phase: "final",
+      question: finalQ("halving"),
+      reply: said("x"),
+      verdict: "correct",
+    });
+    expect(
+      refuseTurn(PLAN, inFinal, T2, { turn: inFinal.length + 1, question: problem("bounds") }),
+    ).toContain("only in the teach phase");
     const options = { kind: "mcq" as const, options: ["a", "b", "c"], answerIndex: 0 };
     expect(ask(placementDone, { ...problem("bounds"), ...options })).toContain("has no steps");
     const drawn = (count: number, to = 1) => {
@@ -570,30 +539,24 @@ describe("gradeReply — the daemon's verdict on a reply to the open question", 
     ...extra,
   });
 
-  test("an option or code is graded; a message on a teach question is for the tutor", () => {
+  test("an option or code is graded; any natural typed question on MCQ or code routes as side clarification without refusing", () => {
     expect(gradeReply(row(mcq), said("A"))).toEqual({ verdict: "correct" });
-    expect(gradeReply(row(mcq), said("why?"))).toEqual({});
+    expect(gradeReply(row(mcq), said("why?"))).toEqual({ side: true });
     expect(gradeReply(row(code), codeReply([true, false]))).toEqual({ verdict: "partial" });
-    expect(gradeReply(row(code), said("I am stuck"))).toEqual({});
+    expect(gradeReply(row(code), said("I am stuck"))).toEqual({ side: true });
     expect(gradeReply(row(q("halving")), said("an answer"))).toEqual({});
   });
 
-  test("a test question the app grades needs an answer; just tell me misses it", () => {
+  test("just tell me misses a re-test/final question; natural questions still route cleanly as side clarifications", () => {
     const final = { phase: "final" as const };
     const retest = { retestOf: 3 };
-    expect(gradeReply(row(mcq, final), said("why?"))).toEqual({
-      refuse: expect.stringContaining("pick one of the options"),
-    });
-    expect(gradeReply(row(code, retest), said("I am stuck"))).toEqual({
-      refuse: expect.stringContaining("submit your code"),
-    });
+    expect(gradeReply(row(mcq, final), said("why?"))).toEqual({ side: true });
+    expect(gradeReply(row(code, retest), said("I am stuck"))).toEqual({ side: true });
     expect(gradeReply(row(code, retest), tellMe)).toEqual({ verdict: "wrong" });
-    // Placement MCQ refuses unmatchable prose so a learner answer never vanishes ungraded.
     expect(gradeReply(row(mcq, { phase: "placement" }), said("I multiply Q and K"))).toEqual({
-      refuse: expect.stringContaining("pick one of the options"),
+      side: true,
     });
     expect(gradeReply(row(mcq, { phase: "placement" }), tellMe)).toEqual({});
-    // The tutor grades a typed answer to a free test question.
     expect(gradeReply(row(q("halving"), final), said("an answer"))).toEqual({});
   });
 });
@@ -767,72 +730,85 @@ describe("refuseTurn — the rules a model turn must pass", () => {
     ).toContain("code question; the app runs its tests");
   });
 
-  test("no grade on a multiple-choice reply or one the app graded; no explain during placement", () => {
+  test("no grade on an app-graded reply; rubric + verified evidence, pure teach, clarify, and pivot rules", () => {
     const mcq = q("halving", 1, { kind: "mcq", options: ["a", "b", "c"], answerIndex: 0 });
     const grade = { turn: 2, grade: { verdict: "correct" as const }, question: q("invariant") };
-    expect(refuseTurn(PLAN, rows(["placement", mcq, said("A"), "correct"]), T, grade)).toContain(
+    expect(refuseTurn(PLAN, rows(["teach", mcq, said("A"), "correct"]), T, grade)).toContain(
       "the app already graded the last reply (correct)",
     );
-    expect(refuseTurn(PLAN, rows(["placement", mcq, said("why?")]), T, grade)).toContain(
+    expect(refuseTurn(PLAN, rows(["teach", mcq, said("why?")]), T, grade)).toContain(
       "multiple-choice",
     );
-    // "just tell me" on a final-test question is a miss the app already recorded (found live).
-    const finalTellMe: TurnRow[] = [
-      ...placementDone,
-      { n: 5, phase: "final", question: q("halving"), reply: { kind: "tellMe" }, verdict: "wrong" },
-    ];
+    // Free questions MUST lock a rubric before the learner answers.
+    const noRubric = { ...q("halving"), rubric: undefined };
+    expect(refuseTurn([], [], T, { turn: 1, plan: PLAN, question: noRubric })).toContain(
+      "question.rubric",
+    );
+    // Pure teach turn on turn 1 (with explain + explainConcept, no forced question!) succeeds!
     expect(
-      refuseTurn(PLAN, finalTellMe, T, { ...grade, turn: 6, grade: { verdict: "wrong" } }),
-    ).toContain("the app already graded the last reply (wrong)");
-    const freeRow = rows(["placement", q("halving"), said("idk")]);
+      refuseTurn([], [], T, {
+        turn: 1,
+        plan: PLAN,
+        explain: "Binary search halves the sorted search interval at each comparison.",
+        explainConcept: "halving",
+      }),
+    ).toBeUndefined();
+    // Grading a rubric question requires verified quoted evidence from the learner's reply.
+    const freeRow = rows(["teach", q("halving"), said("it discards half the sorted array")]);
     expect(
       refuseTurn(PLAN, freeRow, T, {
         turn: 2,
-        explain: "halving means…",
+        grade: { verdict: "correct" },
         question: q("invariant"),
       }),
-    ).toContain("placement");
+    ).toContain("grade.evidence");
     expect(
-      refuseTurn(PLAN, freeRow, T, { turn: 2, explain: "", question: q("invariant") }),
+      refuseTurn(PLAN, freeRow, T, {
+        turn: 2,
+        grade: { verdict: "correct", evidence: ev("completely fabricated unrelated quote") },
+        question: q("invariant"),
+      }),
+    ).toContain("does not match words in the learner's reply");
+    expect(
+      refuseTurn(PLAN, freeRow, T, {
+        turn: 2,
+        grade: { verdict: "correct", evidence: ev("discards half the sorted array") },
+        question: q("invariant"),
+      }),
     ).toBeUndefined();
-  });
-
-  test("explain in teach: after a second miss with the turn's own grade, or to answer the learner's question", () => {
-    const leveled = rows(
-      ["placement", q("halving", 2), said("a"), "correct"],
-      ["placement", q("invariant", 2), said("a"), "correct"],
-      ["placement", q("bounds", 2), said("a"), "correct"],
-      ["placement", q("complexity", 2), said("a"), "correct"],
-      ["teach", q("bounds", 2), said("a"), "correct"],
-      ["teach", q("bounds", 3), said("x"), "wrong"],
-      ["teach", q("bounds", 3), said("y")],
+    // #13 preserved: omitting grade without clarify/pivot is refused.
+    expect(refuseTurn(PLAN, freeRow, T, { turn: 2, question: q("invariant") })).toContain(
+      "reply to the open check has no grade",
     );
-    const explainBounds = {
-      turn: 8,
-      explain: "lo moves past mid because…",
-      question: q("bounds", 3),
-    };
+    // replyAction 'clarify' answers in place and keeps the open check open.
     expect(
-      refuseTurn(PLAN, leveled, T, { ...explainBounds, grade: { verdict: "correct" } }),
-    ).toContain("not allowed");
-    expect(
-      refuseTurn(PLAN, leveled, T, { ...explainBounds, grade: { verdict: "wrong" } }),
+      refuseTurn(PLAN, freeRow, T, {
+        turn: 2,
+        replyAction: "clarify",
+        explain: "Sorted order lets you rule out one half safely.",
+      }),
     ).toBeUndefined();
-    // No grade: the typed reply was a question. It gets an answer on its own concept only.
-    expect(refuseTurn(PLAN, leveled, T, explainBounds)).toBeUndefined();
-    expect(refuseTurn(PLAN, leveled, T, { ...explainBounds, question: q("halving", 3) })).toContain(
-      "not allowed",
-    );
-    // Neither a grade nor an answer: the tutor forgot the grade.
-    const forgot = { turn: explainBounds.turn, question: explainBounds.question };
-    expect(refuseTurn(PLAN, leveled, T, forgot)).toContain("the learner's reply has no grade");
     expect(
-      refuseTurn(PLAN, leveled, T, { ...forgot, grade: { verdict: "correct" } }),
+      refuseTurn(PLAN, freeRow, T, {
+        turn: 2,
+        replyAction: "clarify",
+        explain: "Answer.",
+        question: q("invariant"),
+      }),
+    ).toContain("leave question out");
+    // replyAction 'pivot' dismisses an unattempted open check without penalty.
+    expect(
+      refuseTurn(PLAN, freeRow, T, {
+        turn: 2,
+        replyAction: "pivot",
+        explain: "Sure, let's jump to bounds.",
+        explainConcept: "bounds",
+      }),
     ).toBeUndefined();
   });
 });
 
-// A course where every concept is at level 2 (placement right at 2, then one more right answer at 2).
+// A course where every concept is at level 2 (two right checks each).
 const T2 = 2;
 const atTarget = rows(
   ...PLAN.map((p) => ["placement", q(p.id, 2), said("a"), "correct"] as const),
@@ -845,94 +821,63 @@ function append(base: TurnRow[], ...more: Omit<TurnRow, "n">[]): TurnRow[] {
   return [...base, ...more.map((r, i) => ({ ...r, n: base.length + i + 1 }))];
 }
 
-describe("the final test and the end of the course", () => {
-  test("every concept at the target starts the final test; one question per concept, then connect", () => {
+describe("optional capstone synthesis and course completion", () => {
+  test("reaching target enters optional capstone; synthesis check or completeCourse finishes the course", () => {
     expect(levelsOf(PLAN, atTarget, T2).map((c) => c.level)).toEqual([2, 2, 2, 2]);
-    expect(phaseOf(PLAN, atTarget, T2)).toBe("final");
-    expect(finalOf(PLAN, atTarget, T2)).toEqual({
-      asked: 0,
-      length: 5,
-      left: ["halving", "invariant", "bounds", "complexity"],
+    expect(phaseOf(PLAN, atTarget, T2)).toBe("capstone");
+    expect(
+      refuseTurn(PLAN, atTarget, T2, {
+        turn: atTarget.length + 1,
+        completeCourse: true,
+        explain: "All concepts mastered — nice work!",
+        explainConcept: "halving",
+      }),
+    ).toBeUndefined();
+    const capPending = append(atTarget, {
+      phase: "capstone",
+      question: connect,
+      reply: said("both concepts join here"),
     });
+    expect(endsIfCorrect(PLAN, capPending, T2)).toBe(true);
+    expect(
+      refuseTurn(PLAN, capPending, T2, {
+        turn: capPending.length + 1,
+        grade: { verdict: "correct", evidence: ev("both concepts join here") },
+      }),
+    ).toBeUndefined();
+    const capDone = capPending.map((r) =>
+      r.n === capPending.length ? { ...r, verdict: "correct" as const } : r,
+    );
+    expect(phaseOf(PLAN, capDone, T2)).toBe("done");
+    expect(refuseTurn(PLAN, capDone, T2, { turn: capDone.length + 1 })).toContain("complete");
+  });
+
+  test("a capstone miss drops that concept below target back into teach", () => {
+    const missed = append(atTarget, {
+      phase: "capstone",
+      question: finalQ("bounds"),
+      reply: said("y"),
+      verdict: "wrong",
+    });
+    expect(levelsOf(PLAN, missed, T2).find((c) => c.id === "bounds")?.level).toBe(1);
+    expect(phaseOf(PLAN, missed, T2)).toBe("teach");
+    const reLearned = append(
+      missed,
+      { phase: "teach", question: q("bounds", 2), reply: said("a"), verdict: "correct" },
+      { phase: "teach", question: q("bounds", 2), reply: said("b"), verdict: "correct" },
+    );
+    expect(phaseOf(PLAN, reLearned, T2)).toBe("capstone");
+  });
+
+  test("legacy final runs still validate and a review miss reopens a completed course", () => {
     const oneAsked = append(atTarget, {
       phase: "final",
       question: finalQ("halving"),
       reply: said("x"),
       verdict: "correct",
     });
-    const next = { turn: oneAsked.length + 1, question: finalQ("halving") };
-    expect(refuseTurn(PLAN, oneAsked, T2, next)).toContain("not covered yet");
-    expect(refuseTurn(PLAN, oneAsked, T2, { ...next, question: finalQ("bounds") })).toBeUndefined();
-    expect(
-      refuseTurn(PLAN, oneAsked, T2, {
-        ...next,
-        explain: "a reminder",
-        question: finalQ("bounds"),
-      }),
-    ).toContain("final test");
-    const allAsked = append(
-      atTarget,
-      ...PLAN.map((p) => ({
-        phase: "final" as const,
-        question: finalQ(p.id),
-        reply: said("x"),
-        verdict: "correct" as const,
-      })),
-    );
-    const last = { turn: allAsked.length + 1, question: finalQ("bounds") };
-    expect(refuseTurn(PLAN, allAsked, T2, last)).toContain("form connect");
-    expect(refuseTurn(PLAN, allAsked, T2, { ...last, question: connect })).toBeUndefined();
-  });
-
-  test("the run passes when the integrative answer is right too; the course is then done", () => {
-    const run = append(
-      atTarget,
-      ...PLAN.map((p) => ({
-        phase: "final" as const,
-        question: finalQ(p.id),
-        reply: said("x"),
-        verdict: "correct" as const,
-      })),
-      { phase: "final", question: connect, reply: said("both") },
-    );
-    expect(endsIfCorrect(PLAN, run, T2)).toBe(true);
-    const turn = { turn: run.length + 1 };
-    expect(refuseTurn(PLAN, run, T2, turn)).toContain("grade the learner's reply");
-    expect(refuseTurn(PLAN, run, T2, { ...turn, grade: { verdict: "correct" } })).toBeUndefined();
-    expect(
-      refuseTurn(PLAN, run, T2, {
-        ...turn,
-        grade: { verdict: "correct" },
-        question: finalQ("bounds"),
-      }),
-    ).toContain("completes the course");
-    expect(refuseTurn(PLAN, run, T2, { ...turn, grade: { verdict: "wrong" } })).toContain(
-      "send the next question",
-    );
-    const passed = run.map((r) => (r.n === run.length ? { ...r, verdict: "correct" as const } : r));
-    expect(phaseOf(PLAN, passed, T2)).toBe("done");
-    expect(refuseTurn(PLAN, passed, T2, { turn: passed.length + 1 })).toContain("complete");
-  });
-
-  test("a final miss sends the course back to the teach loop, and the next run starts over", () => {
-    const missed = append(
-      atTarget,
-      { phase: "final", question: finalQ("halving"), reply: said("x"), verdict: "correct" },
-      { phase: "final", question: finalQ("bounds"), reply: said("y"), verdict: "wrong" },
-    );
-    expect(levelsOf(PLAN, missed, T2).find((c) => c.id === "bounds")?.level).toBe(1);
-    expect(phaseOf(PLAN, missed, T2)).toBe("teach");
-    expect(finalOf(PLAN, missed, T2).asked).toBe(0);
-    const reLearned = append(
-      missed,
-      { phase: "teach", question: q("bounds", 2), reply: said("a"), verdict: "correct" },
-      { phase: "teach", question: q("bounds", 2), reply: said("b"), verdict: "correct" },
-    );
-    expect(phaseOf(PLAN, reLearned, T2)).toBe("final");
-    expect(finalOf(PLAN, reLearned, T2).left).toHaveLength(4);
-  });
-
-  test("a review miss after the course is done reopens it", () => {
+    expect(phaseOf(PLAN, oneAsked, T2)).toBe("final");
+    expect(finalOf(PLAN, oneAsked, T2).left).toEqual(["invariant", "bounds", "complexity"]);
     const done = append(
       atTarget,
       ...[...PLAN.map((p) => finalQ(p.id)), connect].map((question) => ({
@@ -1056,12 +1001,15 @@ describe("cards and re-tests (spec 12 §6.5)", () => {
     );
     expect(retestCardAfterGrade(PLAN, graded, T)?.n).toBe(3);
     expect(
-      refuseTurn(PLAN, typed, T, { turn: typed.length + 1, grade: { verdict: "correct" } }),
+      refuseTurn(PLAN, typed, T, {
+        turn: typed.length + 1,
+        grade: { verdict: "correct", evidence: ev("x") },
+      }),
     ).toBeUndefined();
     expect(
       refuseTurn(PLAN, typed, T, {
         turn: typed.length + 1,
-        grade: { verdict: "correct" },
+        grade: { verdict: "correct", evidence: ev("x") },
         question: q("bounds"),
       }),
     ).toContain("re-test is due");

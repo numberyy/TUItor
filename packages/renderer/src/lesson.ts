@@ -4,6 +4,7 @@ import type {
   Exchange,
   LevelChange,
   LoopPhase,
+  Picture,
   Question,
   Reply,
   TestRun,
@@ -44,6 +45,8 @@ export class Lesson {
   // The highest turn whose question, reply and verdict are on screen. Each push carries the whole
   // state, so a line is printed only for a turn past its mark.
   private readonly shown = { question: 0, reply: 0, verdict: 0 };
+  // How many in-place clarifications have been printed for each turn number.
+  private readonly clarShown = new Map<number, number>();
   // The phase whose opening line is on screen (a new course, the final test, the end of the course).
   private phaseShown?: LoopPhase;
   // The last question block on screen, with the steps of its solution that it shows: its bar is bright
@@ -68,15 +71,17 @@ export class Lesson {
     this.state = state;
     for (const e of state.exchanges) {
       if (e.turn > this.shown.question) continue;
+      this.printClarifications(e);
       this.printSteps(e);
       this.printAnswer(e);
     }
     for (const c of changes) printChange(this.shell, c);
     for (const e of state.exchanges) {
       if (e.turn <= this.shown.question) continue;
-      if (e.phase !== "final") this.phaseShown = undefined;
-      else if (this.phaseShown !== "final") this.printPhase(state, "final");
-      this.printQuestion(e, state);
+      if (e.phase !== "final" && e.phase !== "capstone") this.phaseShown = undefined;
+      else if (this.phaseShown !== e.phase) this.printPhase(state, e.phase);
+      this.printExchange(e, state);
+      this.printClarifications(e);
       this.printAnswer(e);
     }
     const teach = state.posture === "teach";
@@ -113,7 +118,7 @@ export class Lesson {
     this.openTurn = open?.turn;
     if (this.code !== undefined) this.shell.unmount(this.code.id);
     this.code = undefined;
-    const task = open?.question.code;
+    const task = open?.question?.code;
     if (open === undefined || task === undefined) {
       this.shell.focusInput();
       return;
@@ -190,6 +195,13 @@ export class Lesson {
         return;
       }
     }
+    if (this.teaching && (lowerText.startsWith("/pref ") || lowerText.startsWith("/pref\t"))) {
+      const rule = text.slice("/pref".length).trim();
+      if (rule.length > 0) {
+        await this.savePref(rule);
+        return;
+      }
+    }
     if (this.teaching && (text.startsWith("? ") || text.startsWith("?\t"))) {
       const sideQ = text.slice(1).trim();
       if (sideQ.length > 0) {
@@ -216,6 +228,18 @@ export class Lesson {
         : `Focused on ${label ?? concept} (${concept}) until it reaches target level.`,
       "info",
     );
+  }
+
+  private async savePref(rule: string): Promise<void> {
+    const res = (
+      await this.client.call({ method: "savePreference", params: { scope: "global", rule } })
+    ).result;
+    if (res.outcome !== "ok") {
+      const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
+      this.shell.showNotice(`Preference not saved: ${why}`, "error");
+      return;
+    }
+    this.shell.showNotice(`Saved preference: ${rule}`, "info");
   }
 
   private async askSide(question: string): Promise<void> {
@@ -278,7 +302,7 @@ export class Lesson {
     }
     const turn = this.openTurn;
     const code = this.code?.draft;
-    const language = this.state ? openOf(this.state)?.question.code?.language : undefined;
+    const language = this.state ? openOf(this.state)?.question?.code?.language : undefined;
     const draft = answer.kind === "code" ? undefined : code;
     const params = { ...answer, turn, draft };
     this.answeredTurn = turn;
@@ -290,12 +314,23 @@ export class Lesson {
       if (this.openTurn !== turn && code !== undefined) this.printUnsent(code, language);
       return;
     }
-    if (!ask && (res.value as { recorded: boolean }).recorded === false) {
-      this.shell.showNotice(
-        `"${typed}" was not taken as an answer: no question is open. The tutor is asked to go on.`,
-        "info",
-      );
-      this.shell.setThinking(true);
+    const val = res.value as { recorded: boolean; side?: boolean; queued?: boolean };
+    if (!ask && val.recorded === false) {
+      this.answeredTurn = undefined;
+      if (val.side) {
+        this.shell.echoLearnerMessage(typed);
+        this.shell.setThinking(true);
+      } else if (val.queued) {
+        this.shell.echoLearnerMessage(typed);
+        this.shell.showNotice("Queued for the tutor's next turn.", "info");
+        this.shell.setThinking(true);
+      } else {
+        this.shell.showNotice(
+          `"${typed}" was not taken as an answer: no question is open. The tutor is asked to go on.`,
+          "info",
+        );
+        this.shell.setThinking(true);
+      }
     }
   }
 
@@ -305,19 +340,28 @@ export class Lesson {
     this.shell.printLine({ code, language });
   }
 
-  private printPhase(state: TrackState, phase: "start" | "final" | "done"): void {
+  private printPhase(state: TrackState, phase: "start" | "capstone" | "final" | "done"): void {
     this.phaseShown = phase;
     if (phase === "start") {
       this.shell.printBlock([
         prose(
-          "The tutor makes the plan of your course. Then a short placement test finds your level.",
+          "Planning your course — teaching starts directly at your level, with no forced placement quiz.",
           true,
         ),
         muted(""),
         prose(
-          "Answer in your own words, or type `just tell me` if you do not know. The test only decides where the teaching starts.",
+          "Ask any question, steer the style (e.g. `teach me visually`), or type `just tell me` at any time.",
         ),
       ]);
+      return;
+    }
+    if (phase === "capstone") {
+      this.shell.printLine(
+        muted(
+          "All concepts reached target level — optional synthesis check, or say you're done anytime.",
+        ),
+        { gap: true },
+      );
       return;
     }
     if (phase === "final") {
@@ -342,17 +386,57 @@ export class Lesson {
     ]);
   }
 
-  private printQuestion(e: Exchange, state: TrackState): void {
-    const block = printQuestion(this.shell, e.question, questionLabel(e, state), e.explain);
+  private printExchange(e: Exchange, state: TrackState): void {
+    if (e.turnKind === "teach" || e.question === undefined) {
+      const conceptId = e.concept ?? "";
+      const label = state.concepts.find((c) => c.id === conceptId)?.label ?? conceptId;
+      const parts: Content[] = [muted(`${label || state.topic} · teach`)];
+      if (e.explain) parts.push(...proseParts(e.explain));
+      if (e.explainPicture) parts.push(muted(""), { picture: e.explainPicture });
+      const block = this.shell.printBlock(parts, true);
+      this.block = { ...block, turn: e.turn, steps: 0 };
+      this.shown.question = e.turn;
+      return;
+    }
+    const block = printQuestion(
+      this.shell,
+      e.question,
+      questionLabel(e, state),
+      e.explain,
+      e.explainPicture,
+    );
     this.block = { ...block, turn: e.turn, steps: 0 };
     this.shown.question = e.turn;
     this.printSteps(e);
   }
 
+  private printClarifications(e: Exchange): void {
+    const list = e.clarifications ?? [];
+    const seen = this.clarShown.get(e.turn) ?? 0;
+    if (list.length <= seen) return;
+    const fresh = list.slice(seen);
+    for (let i = 0; i < fresh.length; i++) {
+      const c = fresh[i];
+      if (!c) continue;
+      // Live clarify clears `turns.reply` after we already echoed it once; skip duplicating the
+      // learner prompt and reset `shown.reply` so their actual answer later echoes cleanly.
+      if (i === 0 && this.shown.reply === e.turn) {
+        this.shown.reply = e.turn - 1;
+        if (this.answeredTurn === e.turn) this.answeredTurn = undefined;
+      } else {
+        this.shell.echoLearnerMessage(c.question);
+      }
+      const parts: Content[] = [muted("Clarification · check stays open"), ...proseParts(c.answer)];
+      if (c.picture) parts.push(muted(""), { picture: c.picture });
+      this.shell.printBlock(parts);
+    }
+    this.clarShown.set(e.turn, list.length);
+  }
+
   // The steps of the solution that the learner opened, below their question.
   private printSteps(e: Exchange): void {
     const seen = e.stepsSeen ?? 0;
-    if (this.block?.turn !== e.turn || seen <= this.block.steps) return;
+    if (!e.question || this.block?.turn !== e.turn || seen <= this.block.steps) return;
     const gap = this.block.steps === 0 ? [muted("")] : [];
     this.block.add([...gap, ...stepParts(e.question, this.block.steps, seen)]);
     this.block.steps = seen;
@@ -361,12 +445,13 @@ export class Lesson {
   // The steps that the learner did alone: after a right answer, or when they gave up. After a miss the
   // next question leads them on, so the steps stay closed.
   private printOtherSteps(e: Exchange): void {
+    if (!e.question) return;
     const other = stepParts(e.question, e.stepsSeen ?? 0);
     if (other.length > 0) this.shell.printBlock(other);
   }
 
   private printAnswer(e: Exchange): void {
-    const language = e.question.code?.language;
+    const language = e.question?.code?.language;
     if (e.reply && e.turn > this.shown.reply) {
       this.block?.settle();
       this.shell.echoLearnerMessage(said(e.reply, language));
@@ -378,7 +463,7 @@ export class Lesson {
     }
     if (e.verdict && e.turn > this.shown.verdict) {
       printVerdict(this.shell, e.verdict, e.misconception);
-      if (e.reply?.kind === "code") printTestRun(this.shell, e.question, e.reply.run);
+      if (e.reply?.kind === "code" && e.question) printTestRun(this.shell, e.question, e.reply.run);
       if (e.verdict === "correct") this.printOtherSteps(e);
       this.shown.verdict = e.turn;
     }
@@ -387,21 +472,29 @@ export class Lesson {
 
 // What a question is for: its place in the course, its Concept, and the Level it tests.
 function questionLabel(e: Exchange, state: TrackState): string {
-  const { concept } = e.question;
+  const concept = e.question?.concept ?? e.concept ?? "";
   const label = state.concepts.find((c) => c.id === concept)?.label ?? concept;
   if (e.retestOf !== undefined) return `A question from earlier (re-test) · ${label}`;
   if (e.phase === "placement") return `Placement test · ${label}`;
+  if (e.phase === "capstone") return `Capstone · ${label}`;
   if (e.phase === "final") return `Final test · ${label}`;
-  const level = e.question.targetLevel;
+  const level = e.question?.targetLevel ?? 1;
   return `${label} · level ${level}: ${LEVEL_SKILL[level]}`;
 }
 
-// An open question as a transcript block: its label, the explanation that leads to it, its picture,
-// its read-only code snippet, its text, then its options lettered A–E, or the tests a code answer
-// must pass.
-export function printQuestion(shell: Shell, q: Question, label: string, explain?: string): Block {
+// An open question as a transcript block: its label, the explanation and optional visual that lead
+// to it, its picture, its read-only code snippet, its text, then its options lettered A–E, or the
+// tests a code answer must pass.
+export function printQuestion(
+  shell: Shell,
+  q: Question,
+  label: string,
+  explain?: string,
+  explainPicture?: Picture,
+): Block {
   const parts: Content[] = [muted(label)];
   if (explain) parts.push(...proseParts(explain), muted(""));
+  if (explainPicture) parts.push({ picture: explainPicture }, muted(""));
   if (q.picture) parts.push({ picture: q.picture }, muted(""));
   if (q.snippet) parts.push({ snippet: q.snippet }, muted(""));
   parts.push(...proseParts(q.text, true));
@@ -475,42 +568,44 @@ function said(reply: Reply, language?: string): string | { code: string; languag
   return reply.kind === "code" ? { code: reply.code, language } : reply.text;
 }
 
-// How far the loop has moved: turns, then whether the last turn has its reply and its verdict.
+// How far the loop has moved: turns, clarifications, then whether the last turn has reply & verdict.
 function progressOf(state: TrackState): number {
   const last = state.exchanges.at(-1);
-  return state.turns * 4 + (last?.reply ? 2 : 0) + (last?.verdict ? 1 : 0);
+  const clars = last?.clarifications?.length ?? 0;
+  return state.turns * 16 + clars * 4 + (last?.reply ? 2 : 0) + (last?.verdict ? 1 : 0);
 }
 
-// The lesson question waiting for the learner's reply, if one is.
+// The lesson turn waiting for the learner's reply, if one is.
 function openOf(state: TrackState): Exchange | undefined {
   if (state.posture === "answer" || state.owed || state.phase === "done") return undefined;
   return state.exchanges.at(-1);
 }
 
-// The concept of the open question, if one is open.
+// The concept of the open turn, if one is open.
 function currentOf(state: TrackState): string | undefined {
-  return openOf(state)?.question.concept;
+  const open = openOf(state);
+  return open?.question?.concept ?? open?.concept;
 }
 
 function placeholderOf(state: TrackState): string {
   if (state.posture === "answer") return "Ask a question";
   if (state.phase === "done") return "The course is complete. Press tab, then q to quit";
   const open = openOf(state);
-  if (!open) return "Wait for the next question";
+  if (!open) return "Thinking… type anytime to queue a follow-up or steer";
+  if (open.turnKind === "teach" || open.question === undefined) {
+    return "Ask a question, steer the lesson, or say 'next'";
+  }
   if (open.question.kind === "code")
-    return 'Write your code above, or type "? question" / "just tell me"';
+    return 'Write code above (ctrl-s), or ask any question here / "just tell me"';
   if (open.question.kind === "mcq") {
     const last = OPTION_LETTERS[(open.question.options?.length ?? 1) - 1];
-    const strict = open.phase !== "teach" || open.retestOf !== undefined;
-    return strict
-      ? `Type A–${last}, or "just tell me"`
-      : `Type A–${last}, or say what you think, or "just tell me"`;
+    return `Type A–${last}, or ask any question anytime, or "just tell me"`;
   }
   const step = stepToOpen(open);
   if (step !== undefined)
-    return `Type your answer, or press enter for step ${step} of ${open.question.steps?.length}`;
+    return `Type your answer (or ask a question), or press enter for step ${step} of ${open.question.steps?.length}`;
   if ((open.stepsSeen ?? 0) > 0) return 'You do the rest. Type your answer, or "just tell me"';
-  return 'Type your answer, or "just tell me"';
+  return 'Type your answer, ask a question, or say "just tell me"';
 }
 
 function verdictMark(verdict: Verdict): TextChunk {

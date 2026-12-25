@@ -138,6 +138,59 @@ const MIGRATIONS: { id: number; up: string }[] = [
       );
     `,
   },
+  {
+    id: 6,
+    up: `
+      -- Additive Learner Profile, preferences, background anchors, prerequisite edges,
+      -- in-place clarifications, pure Teach turns, rubrics/evidence, and queued steering notes
+      -- (Spec 20 PR 1). Zero breaking changes to existing tracks, turns, or review cards.
+      CREATE TABLE IF NOT EXISTS preferences (
+        id            TEXT PRIMARY KEY,
+        scope         TEXT NOT NULL,
+        rule          TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS profile_anchors (
+        id            TEXT PRIMARY KEY,
+        domain        TEXT NOT NULL,
+        summary       TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS concept_edges (
+        track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        from_key TEXT NOT NULL,
+        to_key   TEXT NOT NULL,
+        kind     TEXT NOT NULL,
+        PRIMARY KEY (track_id, from_key, to_key, kind)
+      );
+
+      CREATE TABLE IF NOT EXISTS turn_clarifications (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        track_id   TEXT NOT NULL,
+        turn_n     INTEGER NOT NULL,
+        question   TEXT NOT NULL,
+        answer     TEXT NOT NULL,
+        picture    TEXT,
+        created_ms INTEGER NOT NULL,
+        FOREIGN KEY (track_id, turn_n) REFERENCES turns(track_id, n) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS session_notes (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        text       TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+      );
+
+      ALTER TABLE tracks ADD COLUMN completed_ms INTEGER;
+      ALTER TABLE turns ADD COLUMN explain_picture TEXT;
+      ALTER TABLE turns ADD COLUMN turn_kind TEXT NOT NULL DEFAULT 'check';
+      ALTER TABLE turns ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE turns ADD COLUMN grade_evidence TEXT;
+    `,
+  },
 ];
 
 // If `path` holds an older-generation database, fold its WAL into the file and rename it to

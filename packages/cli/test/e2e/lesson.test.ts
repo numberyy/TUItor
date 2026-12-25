@@ -15,6 +15,7 @@ function open(concept: string, text: string): object {
     form: "explain",
     kind: "free",
     text,
+    rubric: ["explains the core mechanism clearly", "names the key structural step"],
     modelAnswer: "the right words",
   };
 }
@@ -40,7 +41,14 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
     { turn: { question: open("insert", "How does a new key find its place?") } },
     {
       turn: {
-        grade: { verdict: "correct" },
+        grade: {
+          verdict: "correct",
+          evidence: {
+            matched: ["explains the core mechanism clearly"],
+            missing: [],
+            quote: "swaps with its parent",
+          },
+        },
         question: choice("remove", "Which key moves to the root?"),
       },
     },
@@ -49,7 +57,7 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
   const lesson = learner.run(["learn", "Binary heaps"], { rows: 50 });
   const start = await lesson.shows(
     "Binary heaps The tutor plans your course",
-    "The tutor makes the plan of your course",
+    "Planning your course — teaching starts directly at your level",
     "The tutor is thinking",
     "enter send tab shortcuts ctrl-c quit",
   );
@@ -61,8 +69,8 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
     },
   });
   await lesson.shows(
-    "Binary heaps Placement test 1/4",
-    "Placement test · shape of the tree",
+    "Binary heaps Teaching",
+    "shape of the tree · level 2: explain it in your own words",
     "Which key is at the root?",
     "A the right one",
     "1.1k tokens",
@@ -72,12 +80,12 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
   expect(JSON.stringify(learner.requests[0]?.body)).toContain('"name":"tutor_turn"');
   lesson.say("A");
   await lesson.shows(
-    "❯ A ✓ Right ▲ shape of the tree: level 0 → 2? Placement test · insert a key How does a new key find its place?",
+    "❯ A ✓ Right ▲ shape of the tree: level 0 → 2? insert a key · level 1: recall it How does a new key find its place?",
     "2.2k tokens",
   );
   lesson.say("  it swaps with its parent  ");
   await lesson.shows(
-    "❯ it swaps with its parent ✓ Right ▲ insert a key: level 0 → 1? Placement test · remove the root Which key moves to the root?",
+    "❯ it swaps with its parent ✓ Right ▲ insert a key: level 0 → 1? remove the root · level 1: recall it Which key moves to the root?",
     "3.3k tokens",
   );
   expect(lastRequest()).toContain('learner: "it swaps with its parent"\n');
@@ -116,16 +124,47 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
   const toRight = Promise.withResolvers<Reply>();
   const toLeft = Promise.withResolvers<Reply>();
   learner.replies.push(toRight.promise, toLeft.promise);
+  // Turn 5 is the 5th check, so answering it triggers an automatic re-test of turn 2 (zero LLM call).
   right.say("A");
+  await right.shows(
+    "A question from earlier (re-test) · insert a key",
+    "How does a new key find its place?",
+  );
+  await left.shows("A question from earlier (re-test) · insert a key");
+  right.say("it swaps with its parent");
   await until("the tutor of the right screen asks", () => learner.requests.length === 7);
   expect(lastRequest()).not.toContain("-> wrong");
   left.say("go on");
-  await left.shows('"go on" was not taken as an answer', "The tutor is thinking");
+  await left.shows("Queued for the tutor's next turn.", "The tutor is thinking");
   await until("the tutor of the left screen asks", () => learner.requests.length === 8);
-  toRight.resolve({ turn: { question: choice("shape", "Is the last row full?") } });
+  toRight.resolve({
+    turn: {
+      grade: {
+        verdict: "correct",
+        evidence: {
+          matched: ["explains the core mechanism clearly"],
+          missing: [],
+          quote: "swaps with its parent",
+        },
+      },
+      question: choice("shape", "Is the last row full?"),
+    },
+  });
   await right.shows("Is the last row full?");
   await left.shows("Is the last row full?");
-  toLeft.resolve({ turn: { question: choice("shape", "Is this too late?") } });
+  toLeft.resolve({
+    turn: {
+      grade: {
+        verdict: "correct",
+        evidence: {
+          matched: ["explains the core mechanism clearly"],
+          missing: [],
+          quote: "swaps with its parent",
+        },
+      },
+      question: choice("shape", "Is this too late?"),
+    },
+  });
   learner.replies.push({ turn: { question: choice("insert", "How far can a new key move?") } });
   left.say("A");
   expect(await left.shows("How far can a new key move?")).not.toContain("could not make");
@@ -133,7 +172,7 @@ test("a learner starts a course, quits while the tutor thinks, and continues on 
   expect(learner.requests).toHaveLength(9);
 }, 60_000);
 
-test("a learner gets an earlier question again, gives up, and clicks and pastes while they type", async () => {
+test("a learner gets an earlier question again, asks mid-MCQ, gives up, and clicks and pastes while they type", async () => {
   learner.signIn();
   const ask = (concept: string, n: number, extra: object = {}) =>
     choice(concept, `Question ${n}?`, { targetLevel: 2, ...extra });
@@ -143,17 +182,28 @@ test("a learner gets an earlier question again, gives up, and clicks and pastes 
     { turn: { question: ask("remove", 3) } },
     { turn: { question: ask("build", 4) } },
     { turn: { question: ask("shape", 5) } },
+    // Natural question "why?" on the re-test MCQ routes as a non-destructive side clarification!
+    { text: "Think about which option preserves heap order." },
     {
       turn: {
+        explain: "Each row is full.",
         question: ask("insert", 6, { options: ["O(n)", "O(log n)", "O(1)"], answerIndex: 1 }),
       },
     },
-    { turn: { question: ask("remove", 7) } },
-    { turn: { question: ask("build", 8) } },
-    { turn: { question: ask("insert", 9) } },
-    { turn: { explain: "Each row is full.", question: ask("shape", 10) } },
-    { turn: { explain: "Not the last row.", question: open("shape", "Question 11?") } },
-    { turn: { grade: { verdict: "partial" }, question: ask("shape", 12) } },
+    { turn: { explain: "Not the last row.", question: open("shape", "Question 7?") } },
+    {
+      turn: {
+        grade: {
+          verdict: "partial",
+          evidence: {
+            matched: ["explains the core mechanism clearly"],
+            missing: ["names the key structural step"],
+            quote: "each row is full",
+          },
+        },
+        question: ask("shape", 8),
+      },
+    },
   );
   const lesson = learner.run(["learn", "Binary heaps"], { cols: 130, rows: 50 });
   // The map stands beside the lesson, so a map in the lesson is the second one.
@@ -163,38 +213,35 @@ test("a learner gets an earlier question again, gives up, and clicks and pastes 
   lesson.say("A");
   await lesson.shows("Question 2?");
   lesson.say("Show progress");
-  await mapInLesson("Placement test 2/4 · target level 4");
+  await mapInLesson("Teaching · target level 4");
   for (const n of [2, 3, 4]) {
     lesson.say("A");
     await lesson.shows(`Question ${n + 1}?`);
   }
   await lesson.shows("shape of the tree · level 2: explain it in your own words");
   lesson.say("A");
-  await lesson.shows("shape of the tree: level 2? → 2", "Question 6?");
-  lesson.say("O(log n)");
-  await lesson.shows("insert a key: level 2? → 2", "Question 7?");
-  for (const n of [7, 8]) {
-    lesson.say("A");
-    await lesson.shows(`Question ${n + 1}?`);
-  }
-  lesson.say("A");
-  await lesson.shows("A question from earlier (re-test) · shape of the tree");
+  // Turn 5 is the 5th check: confirms shape 2? → 2 and triggers an automatic re-test of Turn 2 (insert).
+  await lesson.shows(
+    "shape of the tree: level 2? → 2",
+    "A question from earlier (re-test) · insert a key",
+    "Question 2?",
+  );
   lesson.say("why?");
-  await lesson.shows("Not sent: this is a test question: pick one of the options");
+  await lesson.shows("❯ why?", "Think about which option preserves heap order.");
   lesson.say("Just tell me.");
   await lesson.shows(
     "✗ Not right",
-    "shape of the tree: level 2 → 1",
+    "insert a key: level 2? → 0",
     "Each row is full.",
-    "Question 10?",
+    "Question 6?",
   );
-  expect(learner.requests).toHaveLength(10);
+  expect(learner.requests).toHaveLength(7);
   expect(lastRequest()).toContain('(the learner asked: "just tell me")  -> wrong');
 
   lesson.type("\tp");
   await mapInLesson("Teaching · target level 4");
   lesson.type("r");
-  const told = await lesson.shows("Not the last row.", "Question 11?");
+  const told = await lesson.shows("Not the last row.", "Question 7?");
   expect(times(told, "❯ just tell me")).toBe(2);
   expect(times(told, "✗ Not right")).toBe(1);
   expect(lastRequest()).toContain('(the learner asked: "just tell me")\n');
@@ -206,12 +253,12 @@ test("a learner gets an earlier question again, gives up, and clicks and pastes 
   lesson.click("target level 4");
   lesson.type("regular: ");
   await lesson.shows("❯ quite regular:");
-  lesson.click("Question 11?");
+  lesson.click("Question 7?");
   lesson.type(paste(pasted));
   await lesson.shows("Full: 10,000 characters, the rest is cut");
   lesson.type("\r");
-  await lesson.shows("~ Partly right", "Question 12?");
+  await lesson.shows("~ Partly right", "Question 8?");
   const answer = `${typed}${pasted}`.replace(/[\r\n]/g, " ").slice(0, 10_000);
   expect(lastRequest()).toContain(`learner: "${answer.trim()}"\n`);
-  expect(learner.requests).toHaveLength(12);
+  expect(learner.requests).toHaveLength(9);
 }, 60_000);

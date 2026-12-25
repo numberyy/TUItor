@@ -10,6 +10,7 @@
     "./paths": "./src/paths.ts"
   },
   "dependencies": {
+    "@tuitor/orchestrator": "workspace:*",
     "@tuitor/picture": "workspace:*",
     "@tuitor/schemas": "workspace:*"
   }

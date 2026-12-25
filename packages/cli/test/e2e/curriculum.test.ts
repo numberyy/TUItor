@@ -41,14 +41,8 @@ test("learner focuses a concept via model and --focus label, asks a ? side clari
     modelAnswer: "function dbl(x) { return x * 2; }",
   };
   learner.replies.push(
-    // 4-question placement
-    ...PLAN.map(({ id }, i) => ({
-      turn: {
-        ...(i === 0 ? { plan: PLAN } : {}),
-        question: choice(id, `Placement on ${id}?`, { targetLevel: 2 }),
-      },
-    })),
-    // First teach question is a code question
+    { turn: { plan: PLAN, question: choice("shape", "Warmup on shape?", { targetLevel: 2 }) } },
+    // Teach question is a code question
     { turn: { question: codeQ } },
     // Side clarification plain-text reply (does NOT close CodeBox!)
     { text: "In JS, `*` multiplies numbers, e.g. `x * 2`." },
@@ -57,10 +51,8 @@ test("learner focuses a concept via model and --focus label, asks a ? side clari
   );
 
   const lesson = learner.run(["learn", "Heaps"], WIDE);
-  for (const { id } of PLAN) {
-    await lesson.shows(`Placement on ${id}?`);
-    lesson.say("A");
-  }
+  await lesson.shows("Warmup on shape?");
+  lesson.say("A");
   await lesson.shows("Write dbl(x): return 2 * x.", "─ JavaScript ─", "ctrl-s submit");
 
   // Type partial edit inside CodeBox, then leave to composer and ask a `?` side question.
@@ -113,6 +105,6 @@ test("learner focuses a concept via model and --focus label, asks a ? side clari
   expect(md).toContain("```js\nfunction dbl(x) { return x * 2; }\n```");
 
   // Verify the side question request saw the open code question + unsaved draft.
-  expect(told(6)).toContain("Learner's current editor draft:");
-  expect(told(6)).toContain("// wip");
+  expect(told(3)).toContain("Learner's current editor draft:");
+  expect(told(3)).toContain("// wip");
 }, 60_000);
