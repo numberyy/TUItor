@@ -453,7 +453,14 @@ export class Registrar {
   // --- The Socratic / Teach-First Turn Loop -------------------------------------------
 
   setTargetLevel(track: string, level: number): void {
-    this.db.query("UPDATE tracks SET target_level = ? WHERE id = ?").run(level, track);
+    const prev = this.targetLevel(track);
+    if (level > prev) {
+      this.db
+        .query("UPDATE tracks SET target_level = ?, completed_ms = NULL WHERE id = ?")
+        .run(level, track);
+    } else {
+      this.db.query("UPDATE tracks SET target_level = ? WHERE id = ?").run(level, track);
+    }
   }
 
   setTrackSources(track: string, sources: TrackSource[]): void {
@@ -597,7 +604,7 @@ export class Registrar {
     const plan = this.turnPlan(track);
     const target = this.targetLevel(track);
     const phase = phaseOf(plan, rows, target, this.trackCompleted(track));
-    if (phase === "final" || phase === "done") {
+    if (phase === "final" || phase === "capstone" || phase === "done") {
       return refuse(
         "sideQuestion",
         `side questions are disabled during ${phase} — answer the question or type "just tell me"`,
@@ -606,6 +613,12 @@ export class Registrar {
     const open = lessonRows(rows).at(-1);
     if (open === undefined || open.reply !== undefined || open.status === "dismissed") {
       return refuse("sideQuestion", "wait for the next turn before asking a side question");
+    }
+    if (open.retestOf !== undefined) {
+      return refuse(
+        "sideQuestion",
+        'side questions are disabled during a re-test — answer the question or type "just tell me"',
+      );
     }
     this.db
       .query(
@@ -693,6 +706,7 @@ export class Registrar {
           concept_id: string;
           question: string;
           explain: string | null;
+          explain_concept: string | null;
           explain_picture: string | null;
           draft: string | null;
           steps_seen: number;
@@ -707,7 +721,7 @@ export class Registrar {
         [string]
       >(
         `SELECT t.n, t.phase, t.turn_kind, t.status, t.concept_id, t.question, t.explain,
-                t.explain_picture, t.draft, t.steps_seen, COALESCE(h.count, 0) AS side_help,
+                t.explain_concept, t.explain_picture, t.draft, t.steps_seen, COALESCE(h.count, 0) AS side_help,
                 t.reply, t.verdict, t.misconception, t.grade_evidence, t.retest_of, t.due_ms
          FROM turns t
          LEFT JOIN turn_side_help h ON h.track_id = t.track_id AND h.turn_n = t.n
@@ -729,6 +743,7 @@ export class Registrar {
           concept: parsedQ?.concept ?? shortConcept,
           ...(parsedQ ? { question: parsedQ } : {}),
           ...(r.explain ? { explain: r.explain } : {}),
+          ...(r.explain_concept ? { explainConcept: r.explain_concept } : {}),
           ...(r.explain_picture
             ? { explainPicture: PictureSchema.parse(JSON.parse(r.explain_picture)) }
             : {}),
@@ -942,7 +957,8 @@ export class Registrar {
     const target = this.targetLevel(track);
     const completed = this.trackCompleted(track);
     const sources = this.trackSources(track);
-    const reason = refuseTurn(plan, rows, target, turn, runTests, sources, completed);
+    const notes = this.pendingNotes(session);
+    const reason = refuseTurn(plan, rows, target, turn, runTests, sources, completed, notes);
     if (reason !== undefined)
       return refuse("tutorTurn", reason, [
         { method: "tutorTurn", description: "send a corrected turn" },
@@ -1034,14 +1050,19 @@ export class Registrar {
       }
 
       if (turn.completeCourse === true) {
+        if (last && last.phase === "capstone" && last.verdict === undefined && !turn.grade) {
+          this.db
+            .query("UPDATE turns SET status = 'dismissed' WHERE track_id = ? AND n = ?")
+            .run(track, last.n);
+        }
         this.db.query("UPDATE tracks SET completed_ms = ? WHERE id = ?").run(now, track);
-        if (turn.explain) {
+        if (turn.explain || turn.explainPicture) {
           const fullPlan = turn.plan ?? plan;
           const concept = turn.explainConcept ?? fullPlan[0]?.id ?? "overview";
           this.db
             .query(
-              `INSERT INTO turns (track_id, n, session_id, phase, turn_kind, concept_id, plan, question, explain, explain_picture, asked_ms)
-               VALUES (?, ?, ?, 'capstone', 'teach', ?, ?, 'null', ?, ?, ?)`,
+              `INSERT INTO turns (track_id, n, session_id, phase, turn_kind, concept_id, plan, question, explain, explain_concept, explain_picture, asked_ms)
+               VALUES (?, ?, ?, 'capstone', 'closing', ?, ?, 'null', ?, ?, ?, ?)`,
             )
             .run(
               track,
@@ -1049,7 +1070,8 @@ export class Registrar {
               session,
               conceptId(concept),
               turn.plan ? JSON.stringify(turn.plan) : null,
-              turn.explain,
+              turn.explain ?? null,
+              turn.explainConcept ?? null,
               turn.explainPicture ? JSON.stringify(turn.explainPicture) : null,
               now,
             );
@@ -1063,6 +1085,27 @@ export class Registrar {
       if (q === undefined) {
         if (phase === "done") {
           this.db.query("UPDATE tracks SET completed_ms = ? WHERE id = ?").run(now, track);
+          if (turn.explain || turn.explainPicture) {
+            const concept = turn.explainConcept ?? last?.concept ?? fullPlan[0]?.id ?? "overview";
+            const closePhase = last?.phase === "final" ? "final" : "capstone";
+            this.db
+              .query(
+                `INSERT INTO turns (track_id, n, session_id, phase, turn_kind, concept_id, plan, question, explain, explain_concept, explain_picture, asked_ms)
+                 VALUES (?, ?, ?, ?, 'closing', ?, ?, 'null', ?, ?, ?, ?)`,
+              )
+              .run(
+                track,
+                turn.turn,
+                session,
+                closePhase,
+                conceptId(concept),
+                turn.plan ? JSON.stringify(turn.plan) : null,
+                turn.explain ?? null,
+                turn.explainConcept ?? null,
+                turn.explainPicture ? JSON.stringify(turn.explainPicture) : null,
+                now,
+              );
+          }
           return;
         }
         if (phase === "teach" && turn.grade) {
@@ -1075,11 +1118,11 @@ export class Registrar {
         // Pure Teach / Calibration turn (no forced quiz question!).
         if (turn.explain) {
           const concept = turn.explainConcept ?? fullPlan[0]?.id;
-          if (concept !== undefined && (phase === "teach" || phase === "capstone")) {
+          if (concept !== undefined && phase === "teach") {
             this.db
               .query(
-                `INSERT INTO turns (track_id, n, session_id, phase, turn_kind, concept_id, plan, question, explain, explain_picture, asked_ms)
-                 VALUES (?, ?, ?, ?, 'teach', ?, ?, 'null', ?, ?, ?)`,
+                `INSERT INTO turns (track_id, n, session_id, phase, turn_kind, concept_id, plan, question, explain, explain_concept, explain_picture, asked_ms)
+                 VALUES (?, ?, ?, ?, 'teach', ?, ?, 'null', ?, ?, ?, ?)`,
               )
               .run(
                 track,
@@ -1089,6 +1132,7 @@ export class Registrar {
                 conceptId(concept),
                 turn.plan ? JSON.stringify(turn.plan) : null,
                 turn.explain,
+                turn.explainConcept ?? concept,
                 turn.explainPicture ? JSON.stringify(turn.explainPicture) : null,
                 now,
               );
@@ -1104,8 +1148,8 @@ export class Registrar {
       }
       this.db
         .query(
-          `INSERT INTO turns (track_id, n, session_id, phase, turn_kind, concept_id, plan, question, explain, explain_picture, asked_ms)
-           VALUES (?, ?, ?, ?, 'check', ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO turns (track_id, n, session_id, phase, turn_kind, concept_id, plan, question, explain, explain_concept, explain_picture, asked_ms)
+           VALUES (?, ?, ?, ?, 'check', ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           track,
@@ -1116,6 +1160,7 @@ export class Registrar {
           turn.plan ? JSON.stringify(turn.plan) : null,
           JSON.stringify(storedQuestion),
           turn.explain ? turn.explain : null,
+          turn.explain ? (turn.explainConcept ?? null) : null,
           turn.explainPicture ? JSON.stringify(turn.explainPicture) : null,
           now,
         );
@@ -1341,6 +1386,9 @@ export class Registrar {
         )
         .run(JSON.stringify(reply), now, verdict, p.track, n);
       this.settleCard(p.track, this.turnRows(p.track), n, now);
+      if (verdict !== "correct") {
+        this.db.query("UPDATE tracks SET completed_ms = NULL WHERE id = ?").run(p.track);
+      }
     })();
     return ok({
       verdict,

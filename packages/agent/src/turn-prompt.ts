@@ -45,7 +45,7 @@ The turn
   * For code, set code (language, starter, tests) and modelAnswer (whole right program passing all tests; starter must fail >= 1 test).
 - plan: only on turn 1 (start phase). Break the topic into 4-10 concepts ordered from fundamentals to advanced (id: short lowercase dashes; label: concise 2-5 word title, <= 26 chars so the skill map sidebar stays clean; optional dependsOn: prerequisite ids in this plan). Do NOT run a cold 3-5 question placement quiz — start warmly with TEACH_FIRST or 1-turn calibration!
 - savePreference / saveAnchor: whenever the learner states a durable learning preference (e.g. "always teach visually", "use real byte math", "no MCQs") or prior background (e.g. "I know OS virtual memory"), save it so future sessions remember.
-- completeCourse: in capstone phase (once all concepts hit target level), offer an optional 1-2 question synthesis check joining concepts, OR set completeCourse: true when the learner finishes or wants to wrap up.
+- completeCourse: in capstone phase (once all concepts hit target level), ask ONE unassisted synthesis check joining concepts (no teaching/explain). Only set completeCourse: true if the learner explicitly asks to wrap up early.
 
 Visuals (explainPicture and question.picture)
 - Use blocks for memory layouts, contiguous vs paged KV caches, page tables, arrays, tensors, buffers, and pipelines (rows of labeled proportioned cells + optional links).
@@ -104,6 +104,10 @@ function pictureText(p: Picture, last: boolean, label = "picture"): string {
 function exchangeLines(e: Exchange, last: boolean): string[] {
   const lines: string[] = [];
   const q = e.question;
+  if (e.turnKind === "closing") {
+    lines.push(`#${e.turn} [closing]: ${e.explain ?? ""}`);
+    return lines;
+  }
   if (e.turnKind === "teach" || q === undefined) {
     lines.push(`#${e.turn} [teach] on ${e.concept ?? "overview"}: ${e.explain ?? ""}`);
     if (e.explainPicture) lines.push(pictureText(e.explainPicture, last, "explainPicture"));
@@ -172,6 +176,11 @@ function exchangeLines(e: Exchange, last: boolean): string[] {
 }
 
 function olderLine(e: Exchange): string {
+  if (e.turnKind === "closing") {
+    const text = e.explain ?? "";
+    const shown = text.length > OLDER_SHOWN ? `${text.slice(0, OLDER_SHOWN)} …` : text;
+    return `#${e.turn} [closing]: ${shown}`;
+  }
   if (e.turnKind === "teach" || e.question === undefined) {
     const text = e.explain ?? "";
     const shown = text.length > OLDER_SHOWN ? `${text.slice(0, OLDER_SHOWN)} …` : text;
@@ -324,7 +333,7 @@ export function stateBlock(state: TrackState, frozenPrefix?: SessionProfilePrefi
 
 function phaseDetail(state: TrackState): string {
   if (state.phase === "capstone")
-    return " (all concepts reached target level — offer optional synthesis check or completeCourse)";
+    return " (all concepts reached target level — ask one unassisted synthesis question with no teaching; completeCourse only if learner asks to wrap up)";
   if (state.phase === "final") {
     const left =
       state.final.left.length > 0

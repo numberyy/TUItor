@@ -78,8 +78,10 @@ export class Lesson {
     for (const c of changes) printChange(this.shell, c);
     for (const e of state.exchanges) {
       if (e.turn <= this.shown.question) continue;
-      if (e.phase !== "final" && e.phase !== "capstone") this.phaseShown = undefined;
-      else if (this.phaseShown !== e.phase) this.printPhase(state, e.phase);
+      if (e.turnKind !== "closing") {
+        if (e.phase !== "final" && e.phase !== "capstone") this.phaseShown = undefined;
+        else if (this.phaseShown !== e.phase) this.printPhase(state, e.phase);
+      }
       this.printExchange(e, state);
       this.printClarifications(e);
       this.printAnswer(e);
@@ -358,7 +360,7 @@ export class Lesson {
     if (phase === "capstone") {
       this.shell.printLine(
         muted(
-          "All concepts reached target level — optional synthesis check, or say you're done anytime.",
+          'All concepts reached target level — one unassisted synthesis question to finish (or say "I\'m done" to wrap up).',
         ),
         { gap: true },
       );
@@ -387,6 +389,14 @@ export class Lesson {
   }
 
   private printExchange(e: Exchange, state: TrackState): void {
+    if (e.turnKind === "closing") {
+      const parts: Content[] = [muted("Closing note")];
+      if (e.explain) parts.push(...proseParts(e.explain));
+      if (e.explainPicture) parts.push(muted(""), { picture: e.explainPicture });
+      this.shell.printBlock(parts);
+      this.shown.question = e.turn;
+      return;
+    }
     if (e.turnKind === "teach" || e.question === undefined) {
       const conceptId = e.concept ?? "";
       const label = state.concepts.find((c) => c.id === conceptId)?.label ?? conceptId;
@@ -578,7 +588,8 @@ function progressOf(state: TrackState): number {
 // The lesson turn waiting for the learner's reply, if one is.
 function openOf(state: TrackState): Exchange | undefined {
   if (state.posture === "answer" || state.owed || state.phase === "done") return undefined;
-  return state.exchanges.at(-1);
+  const last = state.exchanges.at(-1);
+  return last?.turnKind === "closing" ? undefined : last;
 }
 
 // The concept of the open turn, if one is open.

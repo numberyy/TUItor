@@ -78,12 +78,12 @@ export function planTurnGuidance(input: OrchestratorInput): TurnGuidance {
   if (phase === "capstone" || phase === "final") {
     return {
       posture: "capstone",
-      allowPureTeach: phase === "capstone",
+      allowPureTeach: false,
       suggestVisual: wantsVisual,
       instructions:
         phase === "capstone"
           ? [
-              "All concepts have reached the target level. Offer an optional 1-2 question synthesis capstone joining concepts without hints, OR set completeCourse: true if the learner wants to wrap up.",
+              "All concepts reached target level. Ask ONE unassisted synthesis capstone question joining concepts (no teaching/explain). Only set completeCourse: true if the learner explicitly asks to wrap up early.",
             ]
           : [
               "Final test: check remaining concepts at the target level, then one integrative connect check, with no teaching.",
@@ -208,26 +208,71 @@ function normalizeText(text: string): string {
     .trim();
 }
 
-function contentTokens(text: string): string[] {
-  return normalizeText(text)
-    .split(" ")
-    .filter((w) => w.length >= 2);
+const NEGATION_WORDS = new Set([
+  "not",
+  "no",
+  "never",
+  "none",
+  "cannot",
+  "cant",
+  "dont",
+  "doesnt",
+  "didnt",
+  "wont",
+  "isnt",
+  "arent",
+  "wasnt",
+  "werent",
+  "without",
+]);
+
+function collapseSpaces(text: string): string {
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-// Verify in code that `grade.evidence.quote` actually corresponds to words in the learner's reply
-// (anti-hallucination / anti-sycophancy check). Accepts exact normalized substring OR >= 60% overlap
-// of meaningful tokens (handles ellipsis or minor punctuation differences while rejecting fabricated quotes).
+function hasNegation(text: string): boolean {
+  for (const w of normalizeText(text).split(" ")) {
+    if (NEGATION_WORDS.has(w)) return true;
+  }
+  return false;
+}
+
+// Verify in code that `grade.evidence.quote` actually appears verbatim in the learner's reply
+// (anti-hallucination / anti-sycophancy check):
+// 1. Exact case-insensitive whitespace-collapsed substring (handles symbol-only answers like `<` or `!=`).
+// 2. Exact normalized contiguous substring (tolerates punctuation/casing differences while strictly
+//    rejecting inserted/omitted words such as polarity-flipping "not").
+// 3. Ellipsis (`...` / `…`) segments matched strictly in order, forbidding skipped negation words.
 export function verifyQuotedEvidence(replyText: string, quote: string): boolean {
+  const rawReply = collapseSpaces(replyText);
+  const rawQuote = collapseSpaces(quote);
+  if (rawQuote.length === 0 || rawReply.length === 0) return false;
+  if (rawReply.includes(rawQuote)) return true;
+
   const normReply = normalizeText(replyText);
   const normQuote = normalizeText(quote);
   if (normQuote.length === 0 || normReply.length === 0) return false;
   if (normReply.includes(normQuote)) return true;
-  const replyTokens = new Set(contentTokens(replyText));
-  const quoteTokens = contentTokens(quote);
-  if (quoteTokens.length === 0) return false;
-  let hits = 0;
-  for (const t of quoteTokens) {
-    if (replyTokens.has(t)) hits++;
+
+  if (quote.includes("...") || quote.includes("…")) {
+    const parts = quote
+      .split(/\.{3,}|…/)
+      .map(normalizeText)
+      .filter((p) => p.length > 0);
+    if (parts.length < 2) return false;
+    let cursor = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i] ?? "";
+      const found = normReply.indexOf(part, cursor);
+      if (found < 0) return false;
+      if (i > 0) {
+        const skipped = normReply.slice(cursor, found);
+        if (hasNegation(skipped)) return false;
+      }
+      cursor = found + part.length;
+    }
+    return true;
   }
-  return hits / quoteTokens.length >= 0.6;
+
+  return false;
 }

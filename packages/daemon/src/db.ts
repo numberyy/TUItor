@@ -185,6 +185,7 @@ const MIGRATIONS: { id: number; up: string }[] = [
       );
 
       ALTER TABLE tracks ADD COLUMN completed_ms INTEGER;
+      ALTER TABLE turns ADD COLUMN explain_concept TEXT;
       ALTER TABLE turns ADD COLUMN explain_picture TEXT;
       ALTER TABLE turns ADD COLUMN turn_kind TEXT NOT NULL DEFAULT 'check';
       ALTER TABLE turns ADD COLUMN status TEXT NOT NULL DEFAULT 'active';

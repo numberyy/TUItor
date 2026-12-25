@@ -182,8 +182,6 @@ test("a learner gets an earlier question again, asks mid-MCQ, gives up, and clic
     { turn: { question: ask("remove", 3) } },
     { turn: { question: ask("build", 4) } },
     { turn: { question: ask("shape", 5) } },
-    // Natural question "why?" on the re-test MCQ routes as a non-destructive side clarification!
-    { text: "Think about which option preserves heap order." },
     {
       turn: {
         explain: "Each row is full.",
@@ -227,7 +225,7 @@ test("a learner gets an earlier question again, asks mid-MCQ, gives up, and clic
     "Question 2?",
   );
   lesson.say("why?");
-  await lesson.shows("❯ why?", "Think about which option preserves heap order.");
+  await lesson.shows("Not sent: pick one of the options");
   lesson.say("Just tell me.");
   await lesson.shows(
     "✗ Not right",
@@ -235,7 +233,7 @@ test("a learner gets an earlier question again, asks mid-MCQ, gives up, and clic
     "Each row is full.",
     "Question 6?",
   );
-  expect(learner.requests).toHaveLength(7);
+  expect(learner.requests).toHaveLength(6);
   expect(lastRequest()).toContain('(the learner asked: "just tell me")  -> wrong');
 
   lesson.type("\tp");
@@ -260,5 +258,5 @@ test("a learner gets an earlier question again, asks mid-MCQ, gives up, and clic
   await lesson.shows("~ Partly right", "Question 8?");
   const answer = `${typed}${pasted}`.replace(/[\r\n]/g, " ").slice(0, 10_000);
   expect(lastRequest()).toContain(`learner: "${answer.trim()}"\n`);
-  expect(learner.requests).toHaveLength(9);
+  expect(learner.requests).toHaveLength(8);
 }, 60_000);

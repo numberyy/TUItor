@@ -98,7 +98,7 @@ describe("planTurnGuidance", () => {
     expect(g.instructions.join(" ")).toContain("prefers visuals");
   });
 
-  test("capstone phase offers optional synthesis without trapping the learner", () => {
+  test("capstone phase requires an unassisted synthesis check unless learner wraps up", () => {
     const g = planTurnGuidance({
       phase: "capstone",
       targetLevel: 4,
@@ -112,7 +112,8 @@ describe("planTurnGuidance", () => {
       retestDue: false,
     });
     expect(g.posture).toBe("capstone");
-    expect(g.allowPureTeach).toBe(true);
+    expect(g.allowPureTeach).toBe(false);
+    expect(g.instructions.join(" ")).toContain("unassisted synthesis");
     expect(g.instructions.join(" ")).toContain("completeCourse");
   });
 });
@@ -133,7 +134,7 @@ describe("verifyQuotedEvidence", () => {
     ).toBe(true);
   });
 
-  test("rejects fabricated quotes not grounded in the learner's reply", () => {
+  test("rejects fabricated quotes, polarity flips, and skipped negations; accepts symbol-only answers", () => {
     expect(
       verifyQuotedEvidence(
         "I think it doubles every layer",
@@ -141,5 +142,24 @@ describe("verifyQuotedEvidence", () => {
       ),
     ).toBe(false);
     expect(verifyQuotedEvidence("not sure", "copy-on-write shares physical blocks")).toBe(false);
+    // Polarity flips MUST be rejected in both directions!
+    expect(verifyQuotedEvidence("the page is stored", "the page is not stored")).toBe(false);
+    expect(verifyQuotedEvidence("the page is not stored", "the page is stored")).toBe(false);
+    // Ellipsis must preserve order and never skip a negation word.
+    expect(
+      verifyQuotedEvidence(
+        "the block table maps logical blocks to physical GPU frames",
+        "block table ... physical GPU frames",
+      ),
+    ).toBe(true);
+    expect(
+      verifyQuotedEvidence(
+        "the block table does not map logical blocks to physical frames",
+        "block table ... map logical blocks",
+      ),
+    ).toBe(false);
+    // Symbol-only / operator answers like `<` or `!=` MUST be gradeable!
+    expect(verifyQuotedEvidence("<", "<")).toBe(true);
+    expect(verifyQuotedEvidence("Use != instead of ==", "!=")).toBe(true);
   });
 });

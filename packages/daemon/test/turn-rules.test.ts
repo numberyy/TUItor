@@ -300,7 +300,7 @@ describe("levels from checks (spec 12 §6.4)", () => {
 });
 
 describe("explain allowance (Teach-First open-ended engine)", () => {
-  test("teaching is always allowed during teach and capstone; mechanical assisted tracking keeps mastery honest", () => {
+  test("teaching is always allowed during teach, and disallowed in capstone/done", () => {
     expect(explainAllowed(PLAN, [], T)).toEqual(["halving", "invariant", "bounds", "complexity"]);
     expect(explainAllowed(PLAN, placementDone, T)).toEqual([
       "halving",
@@ -308,7 +308,15 @@ describe("explain allowance (Teach-First open-ended engine)", () => {
       "bounds",
       "complexity",
     ]);
-    expect(explainAllowed(PLAN, placementDone, T, true)).toEqual([]);
+    // Unfinished concepts with stale completed=true reopen into teach, so explain is allowed.
+    expect(explainAllowed(PLAN, placementDone, T, true)).toEqual([
+      "halving",
+      "invariant",
+      "bounds",
+      "complexity",
+    ]);
+    expect(explainAllowed(PLAN, atTarget, T2)).toEqual([]);
+    expect(explainAllowed(PLAN, atTarget, T2, true)).toEqual([]);
   });
 
   test("pure teach turn mechanically marks the following check on that concept as prompted", () => {
@@ -547,12 +555,19 @@ describe("gradeReply — the daemon's verdict on a reply to the open question", 
     expect(gradeReply(row(q("halving")), said("an answer"))).toEqual({});
   });
 
-  test("just tell me misses a re-test/final question; natural questions still route cleanly as side clarifications", () => {
+  test("re-test, capstone, and final refuse non-option side questions; teach routes them to side", () => {
     const final = { phase: "final" as const };
+    const capstone = { phase: "capstone" as const };
     const retest = { retestOf: 3 };
-    expect(gradeReply(row(mcq, final), said("why?"))).toEqual({ side: true });
-    expect(gradeReply(row(code, retest), said("I am stuck"))).toEqual({ side: true });
+    expect(gradeReply(row(mcq, final), said("why?"))).toHaveProperty("refuse");
+    expect(gradeReply(row(mcq, retest), said("why?"))).toHaveProperty("refuse");
+    expect(gradeReply(row(mcq, capstone), said("why?"))).toHaveProperty("refuse");
+    expect(gradeReply(row(code, retest), said("I am stuck"))).toHaveProperty("refuse");
+    expect(gradeReply(row(code, capstone), said("I am stuck"))).toHaveProperty("refuse");
     expect(gradeReply(row(code, retest), tellMe)).toEqual({ verdict: "wrong" });
+    expect(gradeReply(row(mcq, capstone), tellMe)).toEqual({ verdict: "wrong" });
+    // Explicit wrap-up request on capstone records cleanly so the tutor can close the course.
+    expect(gradeReply(row(mcq, capstone), said("I'm done"))).toEqual({});
     expect(gradeReply(row(mcq, { phase: "placement" }), said("I multiply Q and K"))).toEqual({
       side: true,
     });
@@ -822,9 +837,11 @@ function append(base: TurnRow[], ...more: Omit<TurnRow, "n">[]): TurnRow[] {
 }
 
 describe("optional capstone synthesis and course completion", () => {
-  test("reaching target enters optional capstone; synthesis check or completeCourse finishes the course", () => {
+  test("reaching target enters capstone; tutor cannot close unprompted, must ask unassisted synthesis check unless learner wraps up", () => {
     expect(levelsOf(PLAN, atTarget, T2).map((c) => c.level)).toEqual([2, 2, 2, 2]);
     expect(phaseOf(PLAN, atTarget, T2)).toBe("capstone");
+    expect(explainAllowed(PLAN, atTarget, T2)).toEqual([]);
+    // Unprompted completeCourse without learner request is REFUSED!
     expect(
       refuseTurn(PLAN, atTarget, T2, {
         turn: atTarget.length + 1,
@@ -832,7 +849,43 @@ describe("optional capstone synthesis and course completion", () => {
         explain: "All concepts mastered — nice work!",
         explainConcept: "halving",
       }),
+    ).toContain("cannot end the course without a capstone check");
+    // Teaching/explain on a capstone question turn is REFUSED!
+    expect(
+      refuseTurn(PLAN, atTarget, T2, {
+        turn: atTarget.length + 1,
+        explain: "Quick hint before your synthesis check.",
+        question: connect,
+      }),
+    ).toContain("no teaching during the capstone check");
+    // Pure teach without a question in capstone is REFUSED!
+    expect(
+      refuseTurn(PLAN, atTarget, T2, {
+        turn: atTarget.length + 1,
+        explain: "Recap",
+        explainConcept: "halving",
+      }),
+    ).toContain("capstone requires one unassisted synthesis question");
+    // Explicit learner wrap-up request DOES allow completeCourse!
+    expect(
+      refuseTurn(
+        PLAN,
+        atTarget,
+        T2,
+        {
+          turn: atTarget.length + 1,
+          completeCourse: true,
+          explain: "All concepts mastered — nice work!",
+          explainConcept: "halving",
+        },
+        undefined,
+        [],
+        false,
+        ["I'm done, wrap up the course"],
+      ),
     ).toBeUndefined();
+
+    // Unassisted capstone check -> right answer finishes course AND allows closing explain!
     const capPending = append(atTarget, {
       phase: "capstone",
       question: connect,
@@ -843,13 +896,75 @@ describe("optional capstone synthesis and course completion", () => {
       refuseTurn(PLAN, capPending, T2, {
         turn: capPending.length + 1,
         grade: { verdict: "correct", evidence: ev("both concepts join here") },
+        explain: "Great synthesis connecting both ideas!",
       }),
     ).toBeUndefined();
+    // Learner replying "I'm done" to an open capstone check allows early completion cleanly.
+    const capWrap = append(atTarget, {
+      phase: "capstone",
+      question: connect,
+      reply: said("I'm done"),
+    });
+    expect(
+      refuseTurn(PLAN, capWrap, T2, {
+        turn: capWrap.length + 1,
+        completeCourse: true,
+        explain: "Wrapping up — great progress!",
+      }),
+    ).toBeUndefined();
+
     const capDone = capPending.map((r) =>
       r.n === capPending.length ? { ...r, verdict: "correct" as const } : r,
     );
     expect(phaseOf(PLAN, capDone, T2)).toBe("done");
     expect(refuseTurn(PLAN, capDone, T2, { turn: capDone.length + 1 })).toContain("complete");
+
+    // Reopening a completed course: raising target (--mastery) OR a missed review reopens to teach,
+    // even when `completed = true`!
+    expect(phaseOf(PLAN, capDone, T2 + 1, true)).toBe("teach");
+    const reviewMissOnCap = append(capDone, {
+      phase: "review",
+      question: q("invariant", 2),
+      reply: said("?"),
+      verdict: "wrong",
+      retestOf: 6,
+    });
+    expect(phaseOf(PLAN, reviewMissOnCap, T2, true)).toBe("teach");
+    // Closing note at end of completed course still allows `turnOwed` once reopened!
+    const withClosing = append(capDone, {
+      phase: "capstone",
+      turnKind: "closing",
+      concept: "halving",
+      explain: "Great finish!",
+    });
+    expect(phaseOf(PLAN, withClosing, T2, true)).toBe("done");
+    expect(turnOwed(withClosing)).toBe(true);
+  });
+
+  test("explaining concept A while asking about B still marks the next check on A as prompted", () => {
+    const crossExplain: TurnRow[] = [
+      {
+        n: 1,
+        phase: "teach",
+        concept: "bounds",
+        explainConcept: "halving",
+        explain: "Halving discards half the sorted array on every step.",
+        question: q("bounds", 1),
+        reply: said("lo = mid + 1"),
+        verdict: "correct",
+      },
+      {
+        n: 2,
+        phase: "teach",
+        concept: "halving",
+        question: q("halving", 1),
+        reply: said("discards half"),
+        verdict: "correct",
+      },
+    ];
+    const checks = checksOf(crossExplain);
+    expect(checks.find((c) => c.concept === "halving")?.prompted).toBe(true);
+    expect(checks.find((c) => c.concept === "bounds")?.prompted).toBe(true);
   });
 
   test("a capstone miss drops that concept below target back into teach", () => {
