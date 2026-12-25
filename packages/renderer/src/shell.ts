@@ -629,7 +629,13 @@ export class Shell {
 
   // Update the live status text on the thinking spinner (e.g. "Building diagram…", "Grading…").
   setThinkingStatus(label: string): void {
-    const clean = label.replace(/[….]+\s*$/, "");
+    let end = label.length;
+    while (end > 0) {
+      const ch = label[end - 1];
+      if (ch === "…" || ch === "." || ch === " " || ch === "\t") end -= 1;
+      else break;
+    }
+    const clean = label.slice(0, end);
     if (!this.thinking) this.setThinking(true);
     this.thinkingLabel = clean;
     if (this.thinkingClock) {
