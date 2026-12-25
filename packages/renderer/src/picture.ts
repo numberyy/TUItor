@@ -8,7 +8,7 @@ import {
   TextRenderable,
 } from "@opentui/core";
 import { drawSvg, pictureSvg } from "@tuitor/picture";
-import type { Picture } from "@tuitor/schemas";
+import { type Picture, pictureData } from "@tuitor/schemas";
 import { renderPictureTerminal } from "./cell-visuals";
 import { muted, prose, theme } from "./theme";
 
@@ -84,10 +84,15 @@ export function pictureView(renderer: CliRenderer, picture: Picture): BoxRendera
       image.height = 0;
       image.width = 0;
       nativeBox.visible = true;
-      const availCols = Math.max(36, Math.floor(renderer.width * 0.68) - 6);
+      const hasSidebar = renderer.width >= 108;
+      const sidebarCols = hasSidebar
+        ? Math.min(44, Math.max(36, Math.round(renderer.width * 0.3))) + 3
+        : 0;
+      const availCols = Math.max(36, renderer.width - sidebarCols - 8);
       paintNative(availCols);
+      const data = pictureData(picture);
       caption.visible = true;
-      caption.content = muted(picture.caption);
+      caption.content = muted(data === undefined ? picture.caption : `${picture.caption} ${data}`);
     } else {
       nativeBox.visible = false;
       image.visible = true;

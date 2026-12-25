@@ -51,6 +51,27 @@ describe("native tmux Unicode visual renderers (zero blurry half-blocks)", () =>
     }
   });
 
+  test("blocks wraps 8-cell rows into multiple boxed strips in a 100-col window so zero labels truncate to P#…", () => {
+    const blocks: Blocks = {
+      kind: "blocks",
+      caption: "8 physical KV pages",
+      rows: [
+        {
+          label: "Physical Pool",
+          cells: Array.from({ length: 8 }, (_, i) => ({ text: `P#${i} (16/16)`, tone: "accent" })),
+        },
+      ],
+    };
+    const text = plain(renderBlocksTerminal(blocks, 92));
+    for (let i = 0; i < 8; i++) {
+      expect(text).toContain(`P#${i} (16/16)`);
+    }
+    expect(text).not.toContain("P#…");
+    for (const row of text.split("\n")) {
+      expect(row.length).toBeLessThanOrEqual(92);
+    }
+  });
+
   test("graph renders chains horizontally, trees with Unicode connectors, and cycles as clean edges", () => {
     const chain: Graph = {
       kind: "graph",

@@ -228,4 +228,174 @@ describe("Learner Profile, Preferences, Anchors & Cross-Track Knowledge Overview
     });
     d.disposeSandbox();
   });
+
+  test("PR #20 review invariants: closing note persisted, finished course reopens on --mastery & review miss, explainConcept A marks A prompted, no side help in capstone", () => {
+    const { d, call } = setup();
+    const mcq = (concept: string, form: "recall" | "connect" = "recall") => ({
+      concept,
+      targetLevel: 1,
+      form,
+      kind: "mcq" as const,
+      text: `check ${concept}`,
+      options: ["right", "wrong", "nope"],
+      answerIndex: 0,
+      modelAnswer: "right",
+    });
+
+    call(
+      "learnTrack",
+      { track: "track:rev", topic: "Review invariants", session: "s1", targetLevel: 1 },
+      "renderer",
+      "s1",
+    );
+
+    // 1. explainConcept: "halving" while asking about "bounds" persists explain_concept and marks
+    //    the subsequent check on "halving" as prompted (so 2 prompted right answers never raise level!).
+    expect(
+      call(
+        "tutorTurn",
+        {
+          turn: 1,
+          plan: PLAN,
+          explainConcept: "halving",
+          explain: "Halving discards half the sorted array each step.",
+          question: mcq("bounds"),
+        },
+        "agent",
+        "s1",
+      ).result.outcome,
+    ).toBe("ok");
+    call("answer", { kind: "text", text: "A", turn: 1 }, "renderer", "s1");
+    call("tutorTurn", { turn: 2, question: mcq("halving") }, "agent", "s1");
+    call("answer", { kind: "text", text: "A", turn: 2 }, "renderer", "s1");
+    // Second check on halving is ALSO prompted (via explain); level MUST stay 0!
+    call(
+      "tutorTurn",
+      { turn: 3, explain: "Remember halving.", question: mcq("halving") },
+      "agent",
+      "s1",
+    );
+    call("answer", { kind: "text", text: "A", turn: 3 }, "renderer", "s1");
+    const stMid = TrackState.parse(
+      (call("trackState", {}, "agent", "s1").result as { outcome: "ok"; value: unknown }).value,
+    );
+    expect(stMid.concepts.find((c) => c.id === "halving")?.level).toBe(0);
+
+    // Reach targetLevel = 1 on every concept cleanly (unprompted checks).
+    let turn = 4;
+    const answerAnyOpen = () => {
+      const st = TrackState.parse(
+        (call("trackState", {}, "agent", "s1").result as { outcome: "ok"; value: unknown }).value,
+      );
+      const open = st.exchanges.at(-1);
+      if (open && !open.reply && open.turnKind !== "closing") {
+        call("answer", { kind: "text", text: "A", turn: open.turn }, "renderer", "s1");
+        return true;
+      }
+      return false;
+    };
+    for (const c of ["halving", "bounds", "bounds", "invariant", "invariant", "sum", "sum"]) {
+      while (answerAnyOpen()) {}
+      const st = TrackState.parse(
+        (call("trackState", {}, "agent", "s1").result as { outcome: "ok"; value: unknown }).value,
+      );
+      turn = st.turns + 1;
+      expect(call("tutorTurn", { turn, question: mcq(c) }, "agent", "s1").result.outcome).toBe(
+        "ok",
+      );
+      call("answer", { kind: "text", text: "A", turn }, "renderer", "s1");
+    }
+    while (answerAnyOpen()) {}
+
+    // Now in capstone: unprompted completeCourse is REFUSED, and sideQuestion is REFUSED on capstone check!
+    const stCap = TrackState.parse(
+      (call("trackState", {}, "agent", "s1").result as { outcome: "ok"; value: unknown }).value,
+    );
+    expect(stCap.phase).toBe("capstone");
+    expect(
+      call("tutorTurn", { turn: stCap.turns + 1, completeCourse: true }, "agent", "s1").result
+        .outcome,
+    ).toBe("refusal");
+
+    // Pose free capstone check -> sideQuestion MUST be refused!
+    const capTurn = stCap.turns + 1;
+    expect(
+      call("tutorTurn", { turn: capTurn, question: freeQuestion("halving", 1) }, "agent", "s1")
+        .result.outcome,
+    ).toBe("ok");
+    expect(
+      call("sideQuestion", { question: "give me a hint" }, "renderer", "s1").result.outcome,
+    ).toBe("refusal");
+
+    // Answer capstone check with symbol-only answer `<` -> quote check accepts `<` AND closing explain persists!
+    call("answer", { kind: "text", text: "<", turn: capTurn }, "renderer", "s1");
+    expect(
+      call(
+        "tutorTurn",
+        {
+          turn: capTurn + 1,
+          grade: {
+            verdict: "correct",
+            evidence: { matched: ["strict less-than"], missing: [], quote: "<" },
+          },
+          explain: "Excellent synthesis — course wrapped cleanly!",
+        },
+        "agent",
+        "s1",
+      ).result.outcome,
+    ).toBe("ok");
+
+    const stDone = TrackState.parse(
+      (call("trackState", {}, "agent", "s1").result as { outcome: "ok"; value: unknown }).value,
+    );
+    expect(stDone.phase).toBe("done");
+    expect(stDone.exchanges.at(-1)?.turnKind).toBe("closing");
+    expect(stDone.exchanges.at(-1)?.explain).toBe("Excellent synthesis — course wrapped cleanly!");
+
+    // 2. Reopening via missed reviewCard reopens the completed course back to teach (owed: true)!
+    const cards = call("dueCards", {}, "renderer", "s1");
+    expect(cards.result.outcome).toBe("ok");
+    // Find a card on `halving` (from an unprompted check) and review it wrong!
+    const cardRow = d.handle(
+      req("exportTrack", { track: "track:rev" }, 999999999, "exp", "s1", "renderer"),
+    ).result;
+    expect(cardRow.outcome).toBe("ok");
+    // Advance clock past FSRS interval so card is due, or directly call reviewCard on the card turn.
+    const stBeforeRev = TrackState.parse(
+      (call("trackState", {}, "agent", "s1").result as { outcome: "ok"; value: unknown }).value,
+    );
+    const unpromptedCard = stBeforeRev.exchanges.find(
+      (e) => e.question?.concept === "invariant" && e.verdict === "correct" && !e.explain,
+    );
+    expect(unpromptedCard).toBeDefined();
+    if (unpromptedCard) {
+      const rev = call(
+        "reviewCard",
+        { track: "track:rev", card: unpromptedCard.turn, reply: { kind: "text", text: "B" } },
+        "renderer",
+        "s1",
+      );
+      expect(rev.result.outcome).toBe("ok");
+    }
+    const stAfterReviewMiss = TrackState.parse(
+      (call("trackState", {}, "agent", "s1").result as { outcome: "ok"; value: unknown }).value,
+    );
+    expect(stAfterReviewMiss.phase).toBe("teach");
+    expect(stAfterReviewMiss.owed).toBe(true);
+
+    // 3. Raising target via learnTrack(..., targetLevel: 5) (`--mastery`) also clears completion and keeps teach!
+    call(
+      "learnTrack",
+      { track: "track:rev", topic: "Review invariants", session: "s2", targetLevel: 5 },
+      "renderer",
+      "s2",
+    );
+    const stMastery = TrackState.parse(
+      (call("trackState", {}, "agent", "s2").result as { outcome: "ok"; value: unknown }).value,
+    );
+    expect(stMastery.targetLevel).toBe(5);
+    expect(stMastery.phase).toBe("teach");
+    expect(stMastery.owed).toBe(true);
+    d.disposeSandbox();
+  });
 });

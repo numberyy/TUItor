@@ -39,6 +39,7 @@ export type TurnRow = {
   concept?: string;
   question?: Question;
   explain?: string;
+  explainConcept?: string;
   explainPicture?: Picture;
   clarifications?: Clarification[];
   // On an open code question: the learner's code, kept when they quit.
@@ -117,11 +118,11 @@ export function withGrade(rows: TurnRow[], verdict: Verdict | undefined): TurnRo
 
 // Legacy final-test run (for tracks that already have legacy `final` rows).
 function finalRun(rows: TurnRow[]): TurnRow[] {
-  const lesson = lessonRows(rows);
+  const lesson = lessonRows(rows).filter((r) => r.turnKind !== "closing");
   let start = lesson.length;
   for (; start > 0; start--) {
     const r = lesson[start - 1];
-    if (r === undefined || r.phase !== "final") break;
+    if (r === undefined || r.phase !== "final" || r.question === undefined) break;
     if (r.verdict !== undefined && r.verdict !== "correct") break;
   }
   return lesson.slice(start);
@@ -132,9 +133,34 @@ export function finalLeft(plan: PlanEntry[], rows: TurnRow[]): string[] {
   return plan.map((p) => p.id).filter((id) => !asked.has(id));
 }
 
-// start (no plan) -> teach (no forced 3-5 MCQ placement test!) -> capstone (optional synthesis
-// once every concept hits target level) -> done (capstone check passed, legacy final passed, or
-// learner chose completeCourse).
+// Explicit learner wrap-up request allowing early course exit during capstone without a test.
+const FINISH_REQUEST =
+  /\b(i'?m done|we'?re done|done with (this|the) course|finish( the course)?|wrap up|end (the )?course|skip( the)? capstone|stop here)\b|^\/?(done|finish|skip)\s*[.!]?$/i;
+
+export function isFinishRequest(text: string): boolean {
+  return FINISH_REQUEST.test(text.trim());
+}
+
+export function learnerRequestedFinish(
+  rows: TurnRow[],
+  pendingNotes: readonly string[] = [],
+): boolean {
+  if (pendingNotes.some(isFinishRequest)) return true;
+  const last = lessonRows(rows).at(-1);
+  if (
+    last?.phase === "capstone" &&
+    last.reply?.kind === "text" &&
+    isFinishRequest(last.reply.text)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+// start (no plan) -> teach (no forced 3-5 MCQ placement test!) -> capstone (one unassisted
+// synthesis check once every concept hits target level) -> done (capstone check passed, legacy
+// final passed, or learner explicitly requested wrap-up).
+// Always checks live levels FIRST so `--mastery` or a missed review card reopens a finished course!
 export function phaseOf(
   plan: PlanEntry[],
   rows: TurnRow[],
@@ -142,12 +168,19 @@ export function phaseOf(
   completed = false,
 ): LoopPhase {
   if (plan.length === 0) return "start";
-  if (completed) return "done";
   if (levelsOf(plan, rows, target).some((c) => c.level < target)) return "teach";
+  if (completed) return "done";
   const run = finalRun(rows);
   if (run.length === plan.length + 1 && run.every((r) => r.verdict === "correct")) return "done";
+  const lastDropN = checksOf(rows).findLast((c) => c.drop)?.n ?? 0;
   const capstonePassed = lessonRows(rows).some(
-    (r) => r.phase === "capstone" && (r.status ?? "active") === "active" && r.verdict === "correct",
+    (r) =>
+      r.n > lastDropN &&
+      r.phase === "capstone" &&
+      r.turnKind !== "closing" &&
+      r.question !== undefined &&
+      (r.status ?? "active") === "active" &&
+      r.verdict === "correct",
   );
   if (capstonePassed) return "done";
   if (run.length > 0) return "final";
@@ -164,11 +197,16 @@ export function finalOf(plan: PlanEntry[], rows: TurnRow[], target: number, comp
   };
 }
 
-// The tutor owes a turn when the lesson has no active turn yet, or its last turn has a reply (or
-// was dismissed).
+// The tutor owes a turn when the lesson has no active turn yet, its last turn is a closing note
+// (e.g. reopened via `--mastery` or a review miss), or its last turn has a reply (or was dismissed).
 export function turnOwed(rows: TurnRow[]): boolean {
   const last = lessonRows(rows).at(-1);
-  return last === undefined || last.reply !== undefined || last.status === "dismissed";
+  return (
+    last === undefined ||
+    last.turnKind === "closing" ||
+    last.reply !== undefined ||
+    last.status === "dismissed"
+  );
 }
 
 function explained(r: TurnRow): boolean {
@@ -178,18 +216,40 @@ function explained(r: TurnRow): boolean {
 export function checksOf(rows: TurnRow[]): Check[] {
   const checks: Check[] = [];
   const promptedSince = new Map<string, boolean>();
+  let prevLessonRow: TurnRow | undefined;
   for (const r of rows) {
-    if (r.status === "dismissed") continue;
+    if (r.status === "dismissed" || r.turnKind === "closing") continue;
     const c = rowConcept(r);
     // A pure Teach turn explains concept `c` directly — mechanically marks the next check on `c`
     // as assisted/prompted so echoing a fresh explanation cannot grant unprompted mastery.
     if (r.turnKind === "teach" || r.question === undefined) {
-      if (explained(r)) promptedSince.set(c, true);
+      if (explained(r)) {
+        if (c) promptedSince.set(c, true);
+        if (r.explainConcept) promptedSince.set(r.explainConcept, true);
+      }
+      if (r.phase !== "review") prevLessonRow = r;
       continue;
+    }
+    if (explained(r)) {
+      if (c) promptedSince.set(c, true);
+      if (r.explainConcept) promptedSince.set(r.explainConcept, true);
+      // If `explain` accompanied feedback right after a missed/tellMe turn on another concept A
+      // while pivoting to a check on B, count A as helped too.
+      if (
+        prevLessonRow !== undefined &&
+        rowConcept(prevLessonRow) !== c &&
+        (prevLessonRow.verdict === "wrong" ||
+          prevLessonRow.verdict === "partial" ||
+          prevLessonRow.reply?.kind === "tellMe")
+      ) {
+        const prevC = rowConcept(prevLessonRow);
+        if (prevC) promptedSince.set(prevC, true);
+      }
     }
     const helped =
       explained(r) || r.reply?.kind === "tellMe" || (r.stepsSeen ?? 0) > 0 || (r.sideHelp ?? 0) > 0;
-    if (helped) promptedSince.set(c, true);
+    if (helped && c) promptedSince.set(c, true);
+    if (r.phase !== "review") prevLessonRow = r;
     if (r.verdict === undefined) continue;
     checks.push({
       n: r.n,
@@ -316,10 +376,10 @@ export function levelChanges(before: ConceptLevel[], after: ConceptLevel[]): Lev
   });
 }
 
-// In the Teach-First open-ended engine, the tutor is free to explain any concept during teach or
-// capstone (because `checksOf` mechanically marks any check right after an explanation as assisted,
-// so mastery stays strictly honest without ever blocking helpful teaching). Only legacy `final`
-// exam rows disallow teaching.
+// In the Teach-First open-ended engine, the tutor is free to explain any concept during teach
+// (because `checksOf` mechanically marks any check right after an explanation as assisted,
+// so mastery stays strictly honest without ever blocking helpful teaching). Capstone, legacy final,
+// and done phases disallow teaching help.
 export function explainAllowed(
   plan: PlanEntry[],
   rows: TurnRow[],
@@ -327,7 +387,7 @@ export function explainAllowed(
   completed = false,
 ): string[] {
   const phase = phaseOf(plan, rows, target, completed);
-  if (phase === "final" || phase === "done") return [];
+  if (phase === "capstone" || phase === "final" || phase === "done") return [];
   return plan.map((p) => p.id);
 }
 
@@ -600,18 +660,31 @@ export function gradeReply(
   open: TurnRow,
   reply: Reply,
 ): { verdict?: Verdict; side?: true } | { refuse: string } {
-  if (open.turnKind === "teach" || open.question === undefined) {
+  if (open.turnKind === "teach" || open.turnKind === "closing" || open.question === undefined) {
     return {};
   }
-  const tested = open.phase === "final" || open.retestOf !== undefined;
+  const tested = open.phase === "final" || open.phase === "capstone" || open.retestOf !== undefined;
   if (reply.kind === "tellMe") return tested ? { verdict: "wrong" } : {};
   if (reply.kind === "code") return { verdict: gradeCode(reply.run) };
+  // In capstone, an explicit wrap-up request records cleanly so the tutor can close the course.
+  if (open.phase === "capstone" && reply.kind === "text" && isFinishRequest(reply.text)) {
+    return {};
+  }
   if (open.question.kind === "mcq") {
     const verdict = gradeChoice(open.question, reply.text);
     if (verdict !== undefined) return { verdict };
+    if (tested) {
+      return {
+        refuse:
+          'pick one of the options (a letter, a number or the option text), or say "just tell me"',
+      };
+    }
     return { side: true };
   }
   if (open.question.kind === "code") {
+    if (tested) {
+      return { refuse: 'submit your code from the editor, or say "just tell me"' };
+    }
     return { side: true };
   }
   return {};
@@ -687,6 +760,7 @@ export function refuseTurn(
   runTests?: RunTests,
   sources: readonly TrackSource[] = [],
   completed = false,
+  pendingNotes: readonly string[] = [],
 ): string | undefined {
   if (phaseOf(plan, rows, target, completed) === "done")
     return "the course is complete: there is no next turn";
@@ -716,6 +790,12 @@ export function refuseTurn(
     last.question?.kind === "free" &&
     last.verdict === undefined;
   const action = turn.replyAction ?? (turn.grade !== undefined ? "grade" : undefined);
+  const finishRequested = learnerRequestedFinish(rows, pendingNotes);
+  const closingCapstoneByRequest =
+    turn.completeCourse === true &&
+    last?.phase === "capstone" &&
+    last.verdict === undefined &&
+    finishRequested;
 
   // Validate explainPicture even on clarify turns.
   if (turn.explainPicture !== undefined) {
@@ -728,7 +808,7 @@ export function refuseTurn(
     if (!typedAnswer) {
       return "replyAction 'clarify' is only valid when answering a learner's question on an open free check";
     }
-    if (last.phase === "final" || last.retestOf !== undefined) {
+    if (last.phase === "final" || last.phase === "capstone" || last.retestOf !== undefined) {
       return "this is a test question: grade the learner's reply instead of clarify";
     }
     if (turn.grade !== undefined) {
@@ -748,8 +828,8 @@ export function refuseTurn(
     if (!typedAnswer) {
       return "replyAction 'pivot' is only valid when dismissing an ungraded open free check";
     }
-    if (last.phase === "final" || last.retestOf !== undefined) {
-      return "cannot pivot away from a re-test or final test question: grade the reply";
+    if (last.phase === "final" || last.phase === "capstone" || last.retestOf !== undefined) {
+      return "cannot pivot away from a re-test, capstone, or final test question: grade the reply";
     }
     if (turn.grade !== undefined) {
       return "replyAction 'pivot' dismisses the open check without penalty: leave grade out";
@@ -776,24 +856,28 @@ export function refuseTurn(
         return `grade.evidence.quote (${JSON.stringify(turn.grade.evidence.quote)}) does not match words in the learner's reply: quote what the learner actually wrote`;
       }
     }
-  } else if (typedAnswer) {
+  } else if (typedAnswer && !closingCapstoneByRequest) {
     // #13 preserved: a typed reply to an open free check must NEVER be silently ignored.
-    if (last.phase === "final" || last.retestOf !== undefined) {
+    if (last.phase === "final" || last.phase === "capstone" || last.retestOf !== undefined) {
       return "grade the learner's reply: a test question is always graded (a reply that does not answer it is wrong)";
     }
     return "the learner's reply to the open check has no grade: send grade, set replyAction: 'clarify' to answer a question in place, or set replyAction: 'pivot' to move on";
   }
 
   const rowsAfterReply =
-    action === "pivot" && last
+    (action === "pivot" || closingCapstoneByRequest) && last
       ? rows.map((r) => (r === last ? { ...r, status: "dismissed" as const } : r))
       : withGrade(rows, turn.grade?.verdict);
   const phase = phaseOf(fullPlan, rowsAfterReply, target, completed);
 
-  // Explicit completion in optional capstone phase.
+  // Explicit early completion in capstone is ONLY permitted when the learner asked to wrap up
+  // (otherwise the course requires one unassisted synthesis capstone check).
   if (turn.completeCourse === true) {
     if (phase !== "capstone" && phase !== "done") {
       return "completeCourse is only allowed once all concepts reach target level (capstone phase)";
+    }
+    if (phase === "capstone" && !finishRequested) {
+      return "cannot end the course without a capstone check unless the learner asks to wrap up: pose one unassisted synthesis question";
     }
     if (turn.question !== undefined) {
       return "completeCourse ends the course: leave question out";
@@ -820,6 +904,9 @@ export function refuseTurn(
   if (q === undefined) {
     if (phase === "final") {
       return "final test requires a question";
+    }
+    if (phase === "capstone") {
+      return "capstone requires one unassisted synthesis question (no teaching)";
     }
     if ((turn.explain ?? "").trim().length === 0) {
       return "send either a question or a teaching explanation (explain + explainConcept)";
@@ -893,6 +980,10 @@ export function refuseTurn(
   for (const picture of [q.picture, ...(q.steps ?? []).map((s) => s.picture)]) {
     const reason = picture && refusePicture(picture);
     if (reason !== undefined) return reason;
+  }
+  if (phase === "capstone") {
+    if ((turn.explain ?? "").length > 0)
+      return "no teaching during the capstone check: leave explain out";
   }
   if (phase === "final") {
     if ((turn.explain ?? "").length > 0)
