@@ -66,6 +66,7 @@
           "form": "recall",
           "kind": "free",
           "text": "q on halving",
+          "rubric": ["states the core rule", "explains why it works"],
           "modelAnswer": "a"
         }
       },
@@ -129,7 +130,12 @@
       "params": {
         "turn": 2,
         "grade": {
-          "verdict": "correct"
+          "verdict": "correct",
+          "evidence": {
+            "matched": ["states the core rule"],
+            "missing": [],
+            "quote": "the left half"
+          }
         },
         "question": {
           "concept": "invariant",
@@ -137,6 +143,7 @@
           "form": "recall",
           "kind": "mcq",
           "text": "q on invariant",
+          "rubric": ["states the core rule", "explains why it works"],
           "modelAnswer": "a",
           "options": ["a", "b", "c"],
           "answerIndex": 0
@@ -222,6 +229,7 @@
           "form": "recall",
           "kind": "free",
           "text": "q on bounds",
+          "rubric": ["states the core rule", "explains why it works"],
           "modelAnswer": "a"
         }
       },

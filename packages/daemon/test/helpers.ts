@@ -39,6 +39,7 @@ export function freeQuestion(concept: string, targetLevel = 1) {
     form: "recall" as const,
     kind: "free" as const,
     text: `q on ${concept}`,
+    rubric: ["states the core rule", "explains why it works"],
     modelAnswer: "a",
   };
 }
@@ -86,7 +87,14 @@ export function recordLessonSession(d: Dispatch, session = "lesson-fix"): void {
   call("answer", { kind: "text", text: "the left half", turn: 1 }, "renderer");
   call("tutorTurn", {
     turn: 2,
-    grade: { verdict: "correct" },
+    grade: {
+      verdict: "correct",
+      evidence: {
+        matched: ["states the core rule"],
+        missing: [],
+        quote: "the left half",
+      },
+    },
     question: {
       ...freeQuestion("invariant"),
       kind: "mcq",

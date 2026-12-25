@@ -8,6 +8,20 @@ first version to expose a public protocol surface worth tracking.
 
 ### Added
 
+- **Pure Pedagogical Orchestrator (`@tuitor/orchestrator`).** Pure, zero-I/O policy engine computing
+  per-turn `TurnGuidance` (1-turn calibration, Expertise-Reversal L0→L5 progression, `dependsOn`
+  prerequisite repair routing, visual-preference detection, and optional synthesis capstone) plus
+  code-verified `verifyQuotedEvidence()` for grading accountability.
+- **Persistent Learner Profile & Cross-Track Knowledge Overview (`tuitor profile`, `tuitor knowledge`, `/pref`).**
+  Additive SQLite Migration 6 storing global/course learning preferences, background expertise
+  anchors, concept prerequisite edges, in-place clarifications, and queued mid-flight notes.
+- **Teach-first lessons, pure teaching turns, `blocks` diagrams, and ask-anything-anytime.**
+  Removes the forced 3–5 MCQ placement quiz; allows pure teaching/calibration turns with
+  `explainPicture` (including the new 5th `blocks` diagram kind for memory layouts, KV caches, page
+  tables, and tensors); answers natural questions on open MCQs, code editors, and free checks
+  (`replyAction: "clarify"` / `"pivot"`) without refusing or closing the check; queues mid-flight
+  steering notes safely via `ackNotes`; locks 2–4 `question.rubric` criteria before the learner
+  answers and verifies `grade.evidence.quote` in code.
 - **Multi-language code snippets & local-first syntax highlighting.** Questions can carry a
   read-only `snippet` (Python/PyTorch/Triton, C/C++/CUDA, Rust, Go, SQL, Bash, JSON, JS/TS) rendered
   with aligned line numbers, `▸` highlight markers, and zero network fetches, preserved verbatim on

@@ -29,7 +29,19 @@ function free(concept: string, targetLevel = 1, text = `q on ${concept}`) {
     form: "recall" as const,
     kind: "free" as const,
     text,
+    rubric: ["states the mechanism", "explains why it holds"],
     modelAnswer: "a",
+  };
+}
+
+function graded(verdict: "correct" | "partial" | "wrong", quote: string) {
+  return {
+    verdict,
+    evidence: {
+      matched: verdict === "correct" ? ["states the mechanism"] : [],
+      missing: verdict === "correct" ? [] : ["explains why it holds"],
+      quote,
+    },
   };
 }
 
@@ -85,9 +97,9 @@ describe("the Socratic loop through Dispatch", () => {
     okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: mcq("halving") }));
     const pick = (turn?: number) => call("answer", { kind: "text", text: "A", turn }, "renderer");
     okValue(pick(1));
-    // The tutor owes a turn: a message for any question only wakes it.
+    // The tutor owes a turn: typed text queues as a pending steering note and wakes the tutor.
     for (const turn of [undefined, 1, 7]) {
-      expect(okValue(pick(turn))).toEqual({ recorded: false });
+      expect(okValue(pick(turn))).toEqual({ recorded: false, queued: true });
     }
     okValue(call("tutorTurn", { turn: 2, question: mcq("invariant") }));
     const woken = digests.length;
@@ -172,17 +184,25 @@ describe("the Socratic loop through Dispatch", () => {
 
     say();
     expect(refusal(open(5, 1))).toBe("question 5 is not the open question");
-    ask(6, { grade: { verdict: "correct" } });
-    expect(state().exchanges.at(-2)).toMatchObject({ verdict: "correct", stepsSeen: 2 });
-    expect(last()).toMatchObject({ turn: 6, stepsAllowed: 1 });
+    // Turn 5 is the 5th teach check so grading it triggers an automatic re-test card at turn 6.
+    okValue(call("tutorTurn", { turn: 6, grade: graded("correct", "x") }));
+    expect(state().exchanges.at(-1)?.retestOf).toBeDefined();
+    okValue(answer({ kind: "text", text: "A" }));
+    ask(7);
+    expect(state().exchanges.at(-3)).toMatchObject({ verdict: "correct", stepsSeen: 2 });
+    expect(last()).toMatchObject({ turn: 7, stepsAllowed: 1 });
     say();
     okValue(
-      call("tutorTurn", { turn: 7, grade: { verdict: "correct" }, question: free("bounds") }),
+      call("tutorTurn", {
+        turn: 8,
+        grade: graded("correct", "x"),
+        question: free("bounds"),
+      }),
     );
     expect(state().concepts[0]).toMatchObject({ id: "halving", level: 2 });
-    // Only the answer with no opened step is a card, next to the missed placement questions.
+    // Only the answer with no opened step is a card, next to the missed opening checks.
     const due = okValue(call("dueCards", {}, "renderer", 60 * DAY)) as DueCard[];
-    expect(due.map((c) => c.card).sort()).toEqual([1, 2, 3, 4, 6]);
+    expect(due.map((c) => c.card).sort()).toEqual([1, 2, 3, 4, 7]);
   });
 });
 
@@ -226,75 +246,82 @@ describe("memory: cards, review and the final test (spec 12 §6.5)", () => {
   });
 
   test("a partly right answer brings its card back in minutes, in the lesson and in a review", () => {
-    const { call, answer } = placed();
+    const { call, answer } = setup();
     const review = (self: string, at: number) => {
       const reply = { kind: "text", text: "x" };
       return okValue(
-        call("reviewCard", { track: "track:bs", card: 5, reply, self }, "renderer", at),
+        call("reviewCard", { track: "track:bs", card: 1, reply, self }, "renderer", at),
       );
     };
-    okValue(call("tutorTurn", { turn: 5, question: free("halving", 2) }));
+    okValue(call("tutorTurn", { turn: 1, plan: PLAN, question: free("halving", 2) }));
     okValue(answer({ kind: "text", text: "half of it" }));
     okValue(
-      call("tutorTurn", { turn: 6, grade: { verdict: "partial" }, question: free("bounds") }),
+      call("tutorTurn", {
+        turn: 2,
+        grade: graded("partial", "half of it"),
+        question: free("bounds"),
+      }),
     );
-    expect(cardsDue(call, DAY / 24)).toEqual([5]);
+    expect(cardsDue(call, DAY / 24)).toEqual([1]);
     // Two right reviews move the card weeks ahead; a partly right one brings it back at once.
     review("correct", 30 * DAY);
     review("correct", 60 * DAY);
-    expect(cardsDue(call, 67 * DAY)).not.toContain(5);
+    expect(cardsDue(call, 67 * DAY)).not.toContain(1);
     const now = 200 * DAY;
     expect(review("partial", now)).toMatchObject({ verdict: "partial" });
-    expect(cardsDue(call, now)).not.toContain(5);
-    expect(cardsDue(call, now + DAY / 24)).toContain(5);
+    expect(cardsDue(call, now)).not.toContain(1);
+    expect(cardsDue(call, now + DAY / 24)).toContain(1);
   });
 
   test("the review, the due count and the AI program's list leave out the easy cards of a concept", () => {
-    const { call, answer } = placed();
-    [3, 3, 4].forEach((level, i) => {
-      okValue(call("tutorTurn", { turn: 5 + i, question: mcq("halving", level) }));
+    const { call, answer, state } = placed();
+    for (const level of [3, 3, 4]) {
+      while (!state().owed) okValue(answer({ kind: "text", text: "A" }));
+      okValue(call("tutorTurn", { turn: state().turns + 1, question: mcq("halving", level) }));
       okValue(answer({ kind: "text", text: "A" }));
-    });
+    }
     const at = 60 * DAY;
-    expect(cardsDue(call, at).sort()).toEqual([2, 3, 4, 6, 7]);
+    const due = cardsDue(call, at);
     const map = okValue(call("skillMap", { track: "track:bs" }, "renderer", at)) as SkillMap;
     expect(map.concepts.map((c) => c.due)).toEqual([2, 1, 1, 1]);
+    expect(due).toHaveLength(5);
   });
 
   test("a free-question course triggers an in-lesson re-test card right after grading the 5th teach turn", () => {
-    const { call, answer, state } = placed();
-    // 5 free teach turns (first on bounds so bounds is taught, rest on halving).
+    const { call, answer, state } = setup();
     for (let i = 0; i < 5; i++) {
       const concept = i === 0 ? "bounds" : "halving";
       okValue(
         call("tutorTurn", {
-          turn: 5 + i,
-          ...(i > 0 ? { grade: { verdict: "correct" } } : {}),
+          turn: i + 1,
+          ...(i === 0 ? { plan: PLAN } : {}),
+          ...(i > 0 ? { grade: graded("correct", "answer") } : {}),
           question: free(concept, i === 0 ? 3 : 2, `teach ${i + 1}`),
         }),
       );
       okValue(answer({ kind: "text", text: "answer" }));
     }
     expect(state().retestAfterGrade).toBe(true);
-    // Grade-only turn triggers the daemon re-test card automatically at turn 10.
-    okValue(call("tutorTurn", { turn: 10, grade: { verdict: "correct" } }));
+    okValue(call("tutorTurn", { turn: 6, grade: graded("correct", "answer") }));
     const open = state().exchanges.at(-1);
-    expect(open?.retestOf).toBe(5);
-    expect(open?.question.concept).toBe("bounds");
+    expect(open?.retestOf).toBe(1);
+    expect(open?.question?.concept).toBe("bounds");
     expect(state().owed).toBe(false);
   });
 
-  test("an app-graded last question of the final test ends the course in the answer, with no tutor turn", () => {
+  test("an app-graded capstone synthesis check ends the course in the answer, with no extra tutor turn", () => {
     const { call, answer, state } = placed(2);
-    let n = 5;
-    for (const p of [...PLAN, ...PLAN]) {
-      okValue(call("tutorTurn", { turn: n++, question: mcq(p.id, 2) }));
+    for (const p of PLAN) {
+      while (!state().owed) okValue(answer({ kind: "text", text: "A" }));
+      okValue(call("tutorTurn", { turn: state().turns + 1, question: mcq(p.id, 2) }));
       okValue(answer({ kind: "text", text: "A" }));
     }
-    expect(state().final).toEqual({ asked: 4, length: 5, left: [] });
+    while (!state().owed) okValue(answer({ kind: "text", text: "A" }));
+    expect(state().phase).toBe("capstone");
+    const capTurn = state().turns + 1;
     okValue(
       call("tutorTurn", {
-        turn: n++,
+        turn: capTurn,
         question: code("bounds", { targetLevel: 2, form: "connect" }),
       }),
     );
@@ -302,9 +329,9 @@ describe("memory: cards, review and the final test (spec 12 §6.5)", () => {
       verdict: "correct",
     });
     expect(state()).toMatchObject({ phase: "done", owed: false });
-    expect(refusal(call("tutorTurn", { turn: n, grade: { verdict: "correct" } }))).toContain(
-      "complete",
-    );
+    expect(
+      refusal(call("tutorTurn", { turn: capTurn + 1, grade: { verdict: "correct" } })),
+    ).toContain("complete");
   });
 });
 

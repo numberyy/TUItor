@@ -36,6 +36,28 @@ const graph = (nodes: string[], edges: [number, number, string?][], directed = t
 });
 const drawing = (svg: string): Picture => ({ kind: "drawing", caption, svg });
 const formula = (tex: string): Picture => ({ kind: "formula", caption, tex });
+const blocks = (): Picture => ({
+  kind: "blocks",
+  caption,
+  title: "KV Cache",
+  rows: [
+    {
+      label: "Contiguous",
+      cells: [
+        { text: "used", span: 2, tone: "accent" },
+        { text: "wasted", span: 2, tone: "bad" },
+      ],
+    },
+    {
+      label: "Paged",
+      cells: [
+        { text: "P#4", tone: "good" },
+        { text: "P#7", tone: "good" },
+      ],
+    },
+  ],
+  links: [{ fromRow: 0, fromCell: 0, toRow: 1, toCell: 0, label: "map" }],
+});
 
 // Where each text stands in the SVG.
 function places(p: Picture): Record<string, { x: number; y: number }> {
@@ -50,6 +72,7 @@ describe("drawSvg", () => {
     for (const p of [
       plot(),
       graph(["a", "b"], [[0, 1]]),
+      blocks(),
       drawing('<circle cx="99" cy="99" r="9"/>'),
     ]) {
       const svg = pictureSvg(p, COLORS);

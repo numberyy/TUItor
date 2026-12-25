@@ -37,7 +37,14 @@ test("a database from before migrations 2 and 3 keeps its open question, and the
     before.close();
 
     const old = new Database(path);
-    old.exec(`ALTER TABLE turns DROP COLUMN draft; ALTER TABLE turns DROP COLUMN steps_seen;
+    old.exec(`ALTER TABLE turns DROP COLUMN draft;
+      ALTER TABLE turns DROP COLUMN steps_seen;
+      ALTER TABLE turns DROP COLUMN explain_concept;
+      ALTER TABLE turns DROP COLUMN explain_picture;
+      ALTER TABLE turns DROP COLUMN turn_kind;
+      ALTER TABLE turns DROP COLUMN status;
+      ALTER TABLE turns DROP COLUMN grade_evidence;
+      ALTER TABLE tracks DROP COLUMN completed_ms;
       DELETE FROM schema_migrations WHERE id > 1;`);
     old.close();
 
@@ -47,6 +54,13 @@ test("a database from before migrations 2 and 3 keeps its open question, and the
     expect(state().exchanges).toMatchObject([{ turn: 1, question: { text: "Set x to 1." } }]);
     send(d2, "saveDraft", { turn: 1, code: "let x = 2;" }, "renderer");
     expect(state().exchanges[0]?.draft).toBe("let x = 2;");
+    // Also verify v0.5.3 (migrations 1..5) upgrades cleanly through migration 6 with zero lost data.
+    const tables = after
+      .query<{ name: string }, []>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('preferences', 'profile_anchors', 'turn_clarifications', 'session_notes')",
+      )
+      .all();
+    expect(tables).toHaveLength(4);
     after.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

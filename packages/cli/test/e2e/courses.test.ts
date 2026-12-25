@@ -28,7 +28,7 @@ test("at mastery, the tutor learns which question forms level 5 still needs", as
   lesson.say("A");
   await until("the tutor asks the model again", () => learner.requests.length === 3);
   expect(JSON.stringify(learner.requests[2]?.body.input)).toContain(
-    "- shape (shape of the tree): level 4, placement says 5?; for level 5 it still needs a right answer at target 5 to a question of form explain (the learner teaches it back)",
+    "- shape (shape of the tree): level 4, provisional 5?; for level 5 still needs target 5 right check of form explain (the learner teaches it back)",
   );
   await lesson.quit();
 });
@@ -51,13 +51,22 @@ test("a learner keeps one course for each topic, goes on from the home screen, r
           form: "explain",
           kind: "free",
           text: "Where is the key when it is not the middle one?",
+          rubric: ["states the key is in one half", "rules out the other half"],
           modelAnswer: "in one half",
         },
       },
     },
     {
       turn: {
-        grade: { verdict: "wrong", misconception: "keeps both halves" },
+        grade: {
+          verdict: "wrong",
+          misconception: "keeps both halves",
+          evidence: {
+            matched: [],
+            missing: ["states the key is in one half"],
+            quote: "still in the whole list",
+          },
+        },
         question: choice("remove", "When does the search end?"),
       },
     },
@@ -84,7 +93,7 @@ test("a learner keeps one course for each topic, goes on from the home screen, r
   expect(learner.requests).toHaveLength(4);
 
   const second = learner.run(["learn", "rust"]);
-  await second.shows("The tutor makes the plan of your course");
+  await second.shows("Planning your course");
   await until("the tutor of the second course", () => learner.requests.length === 5);
   await second.quit();
 

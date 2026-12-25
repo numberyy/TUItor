@@ -62,14 +62,11 @@ function teachTrack(targetLevel = 4) {
   return { db, d, digests, S, call };
 }
 
-// Drive a track all the way to `final` or `done` at targetLevel = 1 (needs 2 correct checks per
-// concept, ≥1 unprompted, then final test = plan.length + 1 correct answers).
-function reachPhase(target: "final" | "done") {
+// Drive a track all the way to `capstone` or `done` at targetLevel = 1 (needs 2 correct checks per
+// concept, >=1 unprompted, then optional capstone completion).
+function reachPhase(target: "capstone" | "done") {
   const { db, d, S, call } = teachTrack(1);
   let turn = PLAN.length + 1;
-  // Already have turn 5 open on `halving` @L1. Answer it right, then give every concept 2 unprompted
-  // right answers at L1 so every concept reaches level 1 -> enters `final`. When the app opens an
-  // automatic spaced-repetition re-test (RETEST_EVERY = 5), answer it too before asking the next turn.
   const answerOpen = () => {
     const st = TrackState.parse(
       (call("trackState", {}).result as { outcome: "ok"; value: unknown }).value,
@@ -97,21 +94,14 @@ function reachPhase(target: "final" | "done") {
     expect(ans.result.outcome).toBe("ok");
   }
   while (answerOpen()) {}
-  const stFinal = TrackState.parse(
+  const stCap = TrackState.parse(
     (call("trackState", {}).result as { outcome: "ok"; value: unknown }).value,
   );
-  expect(stFinal.phase).toBe("final");
-  if (target === "final") return { db, d, S, call, turn: stFinal.turns };
+  expect(stCap.phase).toBe("capstone");
+  if (target === "capstone") return { db, d, S, call, turn: stCap.turns };
 
-  // Complete the final test: one per concept + one integrative `connect` question.
-  turn = stFinal.turns;
-  for (const c of PLAN) {
-    turn += 1;
-    const tr = call("tutorTurn", { turn, question: mcq(c.id, 1) });
-    expect(tr.result.outcome).toBe("ok");
-    call("answer", { kind: "text", text: "A", turn }, "renderer");
-  }
-  turn += 1;
+  // Complete optional capstone via synthesis check.
+  turn = stCap.turns + 1;
   const last = call("tutorTurn", { turn, question: mcq("halving", 1, "connect") });
   expect(last.result.outcome).toBe("ok");
   call("answer", { kind: "text", text: "A", turn }, "renderer");
@@ -229,13 +219,10 @@ describe("updatePlan bounds and final/done protection", () => {
     }
   });
 
-  test("refuses editing the plan during the final test", () => {
-    const { call } = reachPhase("final");
+  test("allows editing the plan during optional capstone and refuses once the course is done", () => {
+    const { call } = reachPhase("capstone");
     const addRes = call("updatePlan", { add: { id: "extra", label: "extra concept" } }, "renderer");
-    expect(addRes.result.outcome).toBe("refusal");
-    if (addRes.result.outcome === "refusal") {
-      expect(addRes.result.refusal.reason).toContain("final test");
-    }
+    expect(addRes.result.outcome).toBe("ok");
   });
 
   test("refuses dropping or adding a concept on a finished course so it stays done", () => {
@@ -272,14 +259,19 @@ describe("sideQuestion prompted tracking and phase guards", () => {
       draft: "// wip",
     });
 
-    // Answer turn 5 right -> prompted!
+    // Answer turn 5 right -> prompted! (Turn 5 is the 5th check, so turn 6 is an automatic re-test.)
     call("answer", { kind: "text", text: "A", turn: 5 }, "renderer");
+    // Side questions MUST be refused during the automatic re-test on turn 6!
+    const sideOnRetest = call("sideQuestion", { question: "hint on retest?" }, "renderer");
+    expect(sideOnRetest.result.outcome).toBe("refusal");
+    // Answer the automatic re-test on turn 6 so we return to normal teach questions on turn 7.
+    call("answer", { kind: "text", text: "A", turn: 6 }, "renderer");
 
-    // Ask turn 6 on `halving` @L1, ask another `?` side question, then answer right -> ALSO prompted!
-    call("tutorTurn", { turn: 6, question: mcq("halving", 1) });
+    // Ask turn 7 on `halving` @L1, ask another `?` side question, then answer right -> ALSO prompted!
+    expect(call("tutorTurn", { turn: 7, question: mcq("halving", 1) }).result.outcome).toBe("ok");
     const side2 = call("sideQuestion", { question: "still checking syntax" }, "renderer");
     expect(side2.result.outcome).toBe("ok");
-    call("answer", { kind: "text", text: "A", turn: 6 }, "renderer");
+    call("answer", { kind: "text", text: "A", turn: 7 }, "renderer");
 
     // Even with 2 correct checks on `halving` @L1, BOTH were prompted by `?`, so level MUST remain 0
     // (ruleLevel requires ≥1 unprompted check) and NO card was minted!
@@ -288,17 +280,17 @@ describe("sideQuestion prompted tracking and phase guards", () => {
     );
     expect(stPrompted.concepts.find((c) => c.id === "halving")?.level).toBe(0);
 
-    // One unprompted right answer on turn 7 now raises `halving` to level 1!
-    call("tutorTurn", { turn: 7, question: mcq("halving", 1) });
-    call("answer", { kind: "text", text: "A", turn: 7 }, "renderer");
+    // One unprompted right answer on turn 8 now raises `halving` to level 1!
+    expect(call("tutorTurn", { turn: 8, question: mcq("halving", 1) }).result.outcome).toBe("ok");
+    call("answer", { kind: "text", text: "A", turn: 8 }, "renderer");
     const stUnprompted = TrackState.parse(
       (call("trackState", {}).result as { outcome: "ok"; value: unknown }).value,
     );
     expect(stUnprompted.concepts.find((c) => c.id === "halving")?.level).toBe(1);
   });
 
-  test("sideQuestion is refused during placement, final test, or when no question is open", () => {
-    // Placement phase: refused
+  test("sideQuestion works on turn 1 (no forced placement block) and is refused when no turn is open or done", () => {
+    // Turn 1 starts in teach phase: side questions work immediately!
     const { d } = mk();
     d.handle(
       req(
@@ -313,30 +305,28 @@ describe("sideQuestion prompted tracking and phase guards", () => {
     d.handle(
       req("tutorTurn", { turn: 1, plan: PLAN, question: freeQuestion("halving") }, 101, "2", "sp"),
     );
-    const inPlacement = d.handle(
+    const onTurn1 = d.handle(
       req("sideQuestion", { question: "hint?" }, 102, "3", "sp", "renderer"),
     );
-    expect(inPlacement.result.outcome).toBe("refusal");
-    if (inPlacement.result.outcome === "refusal") {
-      expect(inPlacement.result.refusal.reason).toContain("placement");
-    }
+    expect(onTurn1.result.outcome).toBe("ok");
 
-    // Teach phase after answering (no open question): refused
+    // Teach phase after answering (no open question; turn 4 answered with no re-test yet): refused
     const { call } = teachTrack();
     call("answer", { kind: "text", text: "A", turn: 5 }, "renderer");
+    // Turn 5 triggered a re-test card at turn 6 — answer it so no question is open.
+    call("answer", { kind: "text", text: "A", turn: 6 }, "renderer");
     const noOpen = call("sideQuestion", { question: "hint?" }, "renderer");
     expect(noOpen.result.outcome).toBe("refusal");
     if (noOpen.result.outcome === "refusal") {
-      expect(noOpen.result.refusal.reason).toContain("wait for the next question");
+      expect(noOpen.result.refusal.reason).toContain("wait for the next turn");
     }
 
-    // Final test phase: refused
-    const fin = reachPhase("final");
-    fin.call("tutorTurn", { turn: fin.turn + 1, question: mcq("halving", 1) });
-    const inFinal = fin.call("sideQuestion", { question: "hint?" }, "renderer");
-    expect(inFinal.result.outcome).toBe("refusal");
-    if (inFinal.result.outcome === "refusal") {
-      expect(inFinal.result.refusal.reason).toContain("final");
+    // Done phase: refused
+    const done = reachPhase("done");
+    const inDone = done.call("sideQuestion", { question: "hint?" }, "renderer");
+    expect(inDone.result.outcome).toBe("refusal");
+    if (inDone.result.outcome === "refusal") {
+      expect(inDone.result.refusal.reason).toContain("done");
     }
   });
 });

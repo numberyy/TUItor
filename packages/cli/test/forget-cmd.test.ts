@@ -52,6 +52,7 @@ async function seed(conn: Conn): Promise<void> {
       form: "recall",
       kind: "free",
       text: "What is a move?",
+      rubric: ["states ownership transfer", "explains original binding is invalidated"],
       modelAnswer: "ownership transfers",
     },
   });

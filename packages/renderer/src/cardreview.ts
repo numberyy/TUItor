@@ -72,9 +72,14 @@ export class CardReview {
     if (card.question.kind === "free" && this.typed === undefined) {
       this.echo(text);
       this.typed = text;
+      const rubricLines =
+        card.question.rubric && card.question.rubric.length > 0
+          ? [muted(""), muted("Criteria"), ...card.question.rubric.map((r) => prose(`• ${r}`))]
+          : [];
       this.shell.printBlock([
         muted("Model answer"),
         ...proseParts(card.question.modelAnswer),
+        ...rubricLines,
         muted(""),
         new StyledText([
           fg(theme.text)("Were you right?   "),

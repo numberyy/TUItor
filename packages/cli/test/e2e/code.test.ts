@@ -48,6 +48,8 @@ test("a learner writes and runs code, finds it again after they leave, asks for 
         question: twice("Write twice(s): s joined to itself.", "js", "// your code"),
       },
     },
+    // Natural "help me" in composer clarifies in place without closing the CodeBox!
+    { text: "Return `s + s` from `twice(s)`." },
     {
       turn: {
         question: twice("Finish twice(s).", "ts", "function twice(s: string) {\n  return\n}"),
@@ -62,7 +64,7 @@ test("a learner writes and runs code, finds it again after they leave, asks for 
     'twice("ab") === "abab"',
     "─ JavaScript ─",
     "// your code",
-    "Write your code above, or type",
+    "Write code above (ctrl-s), or ask any question here",
     "ctrl-s submit ctrl-r run tab indent esc leave",
   );
   // Tab inside the code editor inserts two spaces instead of blurring the editor.
@@ -96,24 +98,34 @@ test("a learner writes and runs code, finds it again after they leave, asks for 
   third.type("\t");
   await third.shows("enter send");
   third.say("help me");
+  const hinted = await third.shows("❯ help me", "Return `s + s` from `twice(s)`.");
+  // CodeBox stays open with the learner's unsaved code intact!
+  expect(hinted).toContain("─ JavaScript ─");
+  expect(told(2)).toContain("Learner's current editor draft:");
+  expect(told(2)).toContain("function twice(s) {");
+
+  // Explicitly typing "just tell me" closes the CodeBox with unfinished code attached.
+  third.say("just tell me");
   const helped = await third.shows(
-    `❯ help me Your code (not submitted, so not graded): ${firstLine} // your code function twice(s) {`,
+    `❯ just tell me Your code (not submitted, so not graded): ${firstLine} // your code function twice(s) {`,
     "Finish twice(s).",
     "─ TypeScript ─",
   );
   expect(helped).not.toContain("─ JavaScript ─");
   const unfinished = JSON.stringify(`${firstLine}\n// your code\nfunction twice(s) {`);
-  expect(told(2)).toContain(`"help me", with their unfinished code ${unfinished} (not graded)\n`);
+  expect(told(3)).toContain(
+    `(the learner asked: "just tell me"), with their unfinished code ${unfinished} (not graded)\n`,
+  );
 
   third.type(`${DOWN}${END}${END} s${SUBMIT}`);
   await third.shows('~ Partly right 1 of 2 tests pass ✗ twice("ab") === "abab"', "Repair it.");
-  expect(told(3)).toContain(
+  expect(told(4)).toContain(
     `code ${JSON.stringify("function twice(s: string) {\n  return s\n}")} (1 of 2 tests pass; fails: twice("ab") === "abab")  -> partial`,
   );
   third.type(`${DOWN}${HOME}${HOME}s += s;${SUBMIT}`);
   const passed = await third.shows("✓ Right 2 of 2 tests pass", "Which key goes first?");
   expect(passed).not.toContain("─ TypeScript ─");
-  expect(learner.requests).toHaveLength(4);
+  expect(learner.requests).toHaveLength(5);
 }, 60_000);
 
 test("a failing code test shows its thrown runtime error to both learner and tutor, and --effort overrides take effect without restarting tuitord", async () => {
@@ -178,6 +190,7 @@ function insertKey(key: number, picture?: object): object {
       { text: `Swap ${key} and 8.`, picture },
       { text: `Swap ${key} and 7: [${key}, 7, 9, 8].` },
     ],
+    rubric: ["places key at root after sifting up", "preserves remaining heap order"],
     modelAnswer: `[${key}, 7, 9, 8]`,
   };
 }
@@ -185,22 +198,39 @@ function insertKey(key: number, picture?: object): object {
 test("a learner opens the first steps of a solution and does the rest, which is more after a right answer", async () => {
   learner.signIn();
   learner.replies.push(
-    ...PLAN.map(({ id }, i) => ({
-      turn: {
-        ...(i === 0 ? { plan: PLAN } : {}),
-        question: choice(id, `What is true of ${id}?`),
-      },
-    })),
+    { turn: { plan: PLAN, question: choice("shape", "What is true of shape?") } },
     { turn: { question: insertKey(1, SWAPPED) } },
-    { turn: { grade: { verdict: "correct" }, question: insertKey(2) } },
-    { turn: { grade: { verdict: "wrong" }, question: insertKey(3) } },
+    {
+      turn: {
+        grade: {
+          verdict: "correct",
+          evidence: {
+            matched: ["places key at root after sifting up"],
+            missing: [],
+            quote: "[1, 7, 9, 8]",
+          },
+        },
+        question: insertKey(2),
+      },
+    },
+    {
+      turn: {
+        grade: {
+          verdict: "wrong",
+          evidence: {
+            matched: [],
+            missing: ["places key at root after sifting up"],
+            quote: "no idea",
+          },
+        },
+        question: insertKey(3),
+      },
+    },
     { turn: { question: choice("remove", "Which key goes first?") } },
   );
   const lesson = learner.run(["learn", "Binary heaps"], TALL);
-  for (const { id } of PLAN) {
-    await lesson.shows(`What is true of ${id}?`);
-    lesson.say("A");
-  }
+  await lesson.shows("What is true of shape?");
+  lesson.say("A");
   await lesson.shows("Insert 1 into the heap", "press enter for step 1 of 3");
   lesson.type(ENTER);
   await lesson.shows("Step 1 of 3 Put 1 at the end.", "press enter for step 2 of 3");
@@ -217,7 +247,7 @@ test("a learner opens the first steps of a solution and does the rest, which is 
   const again = learner.run(["resume"], TALL);
   const open = await again.shows("Put 1 at the end.", "Swap 1 and 8.", "You do the rest.");
   expect(open).not.toContain("Step 3 of 3");
-  expect(learner.requests).toHaveLength(5);
+  expect(learner.requests).toHaveLength(2);
   again.say("[1, 7, 9, 8]");
   await again.shows(
     "✓ Right",
@@ -225,7 +255,7 @@ test("a learner opens the first steps of a solution and does the rest, which is 
     "Insert 2 into the heap",
     "press enter for step 1 of 3",
   );
-  expect(told(6)).toContain("the learner opened 2 of 3 steps: Put 1 at the end. | Swap 1 and 8.");
+  expect(told(3)).toContain("the learner opened 2 of 3 steps: Put 1 at the end. | Swap 1 and 8.");
 
   again.type(`   ${ENTER}`);
   await again.shows("Step 1 of 3 Put 2 at the end.");
@@ -237,7 +267,7 @@ test("a learner opens the first steps of a solution and does the rest, which is 
     "press enter for step 1 of 3",
   );
   expect(missed).not.toContain("Swap 2 and");
-  expect(told(7)).toContain("the learner opened 1 of 3 steps: Put 2 at the end.\n");
+  expect(told(4)).toContain("the learner opened 1 of 3 steps: Put 2 at the end.\n");
 
   again.type(ENTER);
   await again.shows("Step 1 of 3 Put 3 at the end.", "press enter for step 2 of 3");
@@ -249,7 +279,7 @@ test("a learner opens the first steps of a solution and does the rest, which is 
     "Which key goes first?",
   );
   expect(told3).not.toContain("No step opened");
-  expect(learner.requests).toHaveLength(8);
+  expect(learner.requests).toHaveLength(5);
 }, 60_000);
 
 test("a Python code snippet renders with line numbers and highlight markers and survives into offline review", async () => {
@@ -267,13 +297,21 @@ test("a Python code snippet renders with line numbers and highlight markers and 
       code: "scores = q @ k.transpose(-2, -1)\nprobs = torch.softmax(scores, dim=-1)",
     },
     text: "What fails on line 21 when d_k is large?",
+    rubric: ["names missing sqrt(d_k) scaling", "explains softmax saturation"],
     modelAnswer: "Missing division by sqrt(d_k) causes softmax saturation.",
   };
   learner.replies.push(
     { turn: { plan: PLAN, question: snippetQuestion } },
     {
       turn: {
-        grade: { verdict: "correct" },
+        grade: {
+          verdict: "correct",
+          evidence: {
+            matched: ["names missing sqrt(d_k) scaling", "explains softmax saturation"],
+            missing: [],
+            quote: "Missing sqrt(d_k) scaling saturates softmax",
+          },
+        },
         question: choice("remove", "Which key goes first?"),
       },
     },
@@ -329,13 +367,21 @@ test("tuitor learn --file grounds the tutor in real source code, auto-slices sou
             kind: "free",
             sourceRef: { path: "sdpa.py", startLine: 2, endLine: 5, highlightLines: [3, 4] },
             text: "What numerical bug hides on lines 3–4 when head dim grows?",
+            rubric: ["identifies missing sqrt(d_k) scaling", "connects to softmax saturation"],
             modelAnswer: "Missing division by math.sqrt(d_k) before softmax causes saturation.",
           },
         },
       },
       {
         turn: {
-          grade: { verdict: "correct" },
+          grade: {
+            verdict: "correct",
+            evidence: {
+              matched: ["identifies missing sqrt(d_k) scaling"],
+              missing: [],
+              quote: "divide scores by sqrt(d_k) before softmax",
+            },
+          },
           question: choice("remove", "Which key goes first?"),
         },
       },

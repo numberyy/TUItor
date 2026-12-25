@@ -2,6 +2,8 @@
 import { writeFileSync } from "node:fs";
 import {
   type DispatchResponse,
+  KnowledgeOverview,
+  LearnerProfile,
   PROTOCOL_VERSION,
   SkillMap,
   TrackExport,
@@ -20,6 +22,7 @@ import {
   slugTrack,
   titleTrack,
 } from "./flow";
+import { formatKnowledgeOverview, formatProfile } from "./profile";
 import { loadSources, looksLikeGitRev, type SourceOptions } from "./sources";
 import { runStop } from "./stop";
 
@@ -592,6 +595,117 @@ async function runReview(
 // a near match is never taken here, and two courses with one title are told apart by their ids.
 type TrackCounts = { concepts: number; turns: number; sessions: number };
 
+export async function runProfile(
+  args: string[],
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  try {
+    const [sub, action, ...tail] = args;
+    if (sub === "pref" && action === "add") {
+      const rule = tail.join(" ").trim();
+      if (!rule) throw new Error('usage: tuitor profile pref add "<rule>"');
+      const res = await call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: "pref-add",
+        caller: "renderer",
+        method: "savePreference",
+        params: { scope: "global", rule },
+        context: { nowMs: Date.now() },
+      });
+      if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
+      const saved = res.result.value as { id: string; rule: string };
+      process.stdout.write(`saved preference (${saved.id}): ${saved.rule}\n`);
+      return;
+    }
+    if (sub === "pref" && (action === "rm" || action === "remove")) {
+      const id = tail[0]?.trim();
+      if (!id) throw new Error("usage: tuitor profile pref rm <id>");
+      const res = await call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: "pref-rm",
+        caller: "renderer",
+        method: "removePreference",
+        params: { id },
+        context: { nowMs: Date.now() },
+      });
+      if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
+      process.stdout.write(`removed preference ${id}\n`);
+      return;
+    }
+    if (sub === "anchor" && action === "add") {
+      const [domain, ...summaryWords] = tail;
+      const summary = summaryWords.join(" ").trim();
+      if (!domain || !summary)
+        throw new Error('usage: tuitor profile anchor add "<domain>" "<summary>"');
+      const res = await call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: "anchor-add",
+        caller: "renderer",
+        method: "saveAnchor",
+        params: { domain, summary },
+        context: { nowMs: Date.now() },
+      });
+      if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
+      const saved = res.result.value as { id: string; domain: string; summary: string };
+      process.stdout.write(`saved anchor (${saved.id}): ${saved.domain} — ${saved.summary}\n`);
+      return;
+    }
+    if (sub === "anchor" && (action === "rm" || action === "remove")) {
+      const id = tail[0]?.trim();
+      if (!id) throw new Error("usage: tuitor profile anchor rm <id>");
+      const res = await call(conn, {
+        protocolVersion: PROTOCOL_VERSION,
+        callId: "anchor-rm",
+        caller: "renderer",
+        method: "removeAnchor",
+        params: { id },
+        context: { nowMs: Date.now() },
+      });
+      if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
+      process.stdout.write(`removed anchor ${id}\n`);
+      return;
+    }
+    if (sub !== undefined) {
+      throw new Error(
+        'usage: tuitor profile [pref add "<rule>" | pref rm <id> | anchor add "<domain>" "<summary>" | anchor rm <id>]',
+      );
+    }
+    const res = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "profile",
+      caller: "renderer",
+      method: "learnerProfile",
+      params: {},
+      context: { nowMs: Date.now() },
+    });
+    if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
+    process.stdout.write(formatProfile(LearnerProfile.parse(res.result.value)));
+  } finally {
+    disconnect(conn);
+  }
+}
+
+export async function runKnowledge(
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const conn = await connectOrSpawn(env);
+  try {
+    const res = await call(conn, {
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "knowledge",
+      caller: "renderer",
+      method: "knowledgeOverview",
+      params: {},
+      context: { nowMs: Date.now() },
+    });
+    if (res.result.outcome !== "ok") throw new Error(reasonOf(res.result));
+    process.stdout.write(formatKnowledgeOverview(KnowledgeOverview.parse(res.result.value)));
+  } finally {
+    disconnect(conn);
+  }
+}
+
 export async function runForget(
   name: string,
   yes: boolean,
@@ -638,6 +752,8 @@ usage:
   tuitor resume [--allow-exec] [--model <id>] [--effort <level>]        continue your most recent course
   tuitor review [--allow-exec]                                          review your due cards offline, with zero tokens (no tutor needed)
   tuitor model [topic] [--allow-exec]                                   skill map: focus or drop concepts, view levels, due cards, misconceptions
+  tuitor profile [pref|anchor add|rm ...]                               inspect or edit your learning preferences, background anchors, and stats
+  tuitor knowledge                                                      cross-course knowledge overview: mastered, fading, in progress, misconceptions
   tuitor export [topic] [--out <file>]                                  export a course's skill map and Q&A cards to Markdown (offline, zero tokens)
   tuitor forget "<topic>" [--yes]  delete a course and everything under it (dry run without --yes)
   tuitor login             sign in to Codex (ChatGPT) for the tutor (browser approval)
@@ -650,9 +766,9 @@ usage:
   tuitor --version         print the version
   tuitor --help            show this message
 
-A course: a placement test, then one question at a time on a 0–5 skill map, re-tests of
-earlier questions, and a final test. The two hardest questions of each concept that you
-answer with no help, and each one you miss, become cards for \`tuitor review\`.
+A course: teach-first at your level on a 0–5 skill map (ask any question or steer anytime),
+with spaced re-tests and an optional synthesis capstone. The two hardest questions of each
+concept answered without help, plus every question you miss, become cards for \`tuitor review\`.
 `;
 
 if (import.meta.main) {
@@ -747,6 +863,10 @@ if (import.meta.main) {
     } else if (cmd === "export") {
       const parsed = parseSessionArgs(rest, { out: true });
       await runExport(parsed.words.join(" ").trim() || undefined, parsed.out);
+    } else if (cmd === "profile") {
+      await runProfile(rest);
+    } else if (cmd === "knowledge") {
+      await runKnowledge();
     } else if (cmd === "forget") {
       if (!course) {
         process.stderr.write('usage: tuitor forget "<topic>" [--yes]\n');

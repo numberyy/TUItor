@@ -12,11 +12,15 @@ import {
   type LiveOp,
   PROTOCOL_VERSION,
   type Refusal,
+  RemoveAnchorParams,
+  RemovePreferenceParams,
   ReviewCardParams,
   type RunLanguage,
   RunRequest,
   type RunResult,
+  SaveAnchorParams,
   SaveDraftParams,
+  SavePreferenceParams,
   SessionPosture,
   type SessionUsage,
   SetFocusParams,
@@ -270,7 +274,11 @@ const ROUTES = {
           ? ok({ recorded: false as const })
           : reg.recordReply(session, p, daemon.runTests);
       if (!recorded.ok) return recorded;
-      daemon.wake(session, text);
+      if (!recorded.value.recorded && "side" in recorded.value && recorded.value.side) {
+        daemon.wakeSide(session, text, p.kind === "text" ? p.draft : undefined);
+      } else {
+        daemon.wake(session, text);
+      }
       if (recorded.value.recorded) daemon.pushState(session, recorded.value.changes);
       return recorded;
     },
@@ -403,6 +411,53 @@ const ROUTES = {
     read: true,
     params: z.object({ track: z.string() }),
     handle: ({ reg }, p) => ok(reg.skillMap(p.track)),
+  }),
+  // Learner Profile (`tuitor profile`) & Cross-Track Knowledge Overview (`tuitor knowledge`).
+  learnerProfile: route({
+    read: true,
+    params: z.object({}),
+    handle: ({ reg }) => ok(reg.learnerProfile()),
+  }),
+  knowledgeOverview: route({
+    read: true,
+    params: z.object({}),
+    handle: ({ reg }) => ok(reg.knowledgeOverview()),
+  }),
+  savePreference: route({
+    params: SavePreferenceParams,
+    callers: ["renderer", "agent"],
+    handle: ({ reg, daemon }, p, session) => {
+      const res = reg.savePreference(p.scope, p.rule);
+      if (res.ok && session) daemon.pushState(session, []);
+      return res;
+    },
+  }),
+  removePreference: route({
+    params: RemovePreferenceParams,
+    callers: ["renderer"],
+    handle: ({ reg, daemon }, p, session) => {
+      const res = reg.removePreference(p.id);
+      if (res.ok && session) daemon.pushState(session, []);
+      return res;
+    },
+  }),
+  saveAnchor: route({
+    params: SaveAnchorParams,
+    callers: ["renderer", "agent"],
+    handle: ({ reg, daemon }, p, session) => {
+      const res = reg.saveAnchor(p.domain, p.summary);
+      if (res.ok && session) daemon.pushState(session, []);
+      return res;
+    },
+  }),
+  removeAnchor: route({
+    params: RemoveAnchorParams,
+    callers: ["renderer"],
+    handle: ({ reg, daemon }, p, session) => {
+      const res = reg.removeAnchor(p.id);
+      if (res.ok && session) daemon.pushState(session, []);
+      return res;
+    },
   }),
   // Forget a Track and everything under it (local-first: the learner owns deletion). A non-existent
   // Track refuses, never throws. The CLI gates this behind an explicit --yes; without it the CLI runs

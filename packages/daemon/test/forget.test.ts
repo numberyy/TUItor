@@ -105,7 +105,14 @@ describe("forgetTrack", () => {
       const next = { ...freeQuestion("bounds"), text: `${mark} q2` };
       call(
         "tutorTurn",
-        { turn: 2, grade: { verdict: "correct" }, question: next },
+        {
+          turn: 2,
+          grade: {
+            verdict: "correct",
+            evidence: { matched: ["states the core rule"], missing: [], quote: `${mark} reply` },
+          },
+          question: next,
+        },
         session,
         "agent",
       );

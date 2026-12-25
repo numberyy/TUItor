@@ -56,13 +56,13 @@ test("a concept at level 4 of a target 5 course shows the forms that level 5 sti
     ],
   });
   expect(block).toContain(
-    "- halving (rule out half): level 4; for level 5 it still needs a right answer at target 5 to a question of form explain (the learner teaches it back)\n",
+    "- halving (rule out half): level 4; for level 5 still needs target 5 right check of form explain (the learner teaches it back)\n",
   );
   expect(block).toContain(
-    "- bounds (lo and hi): level 4; for level 5 it still needs a right answer at target 5 to a question of form edge (an edge case) and to one of form explain (the learner teaches it back)\n",
+    "- bounds (lo and hi): level 4; for level 5 still needs target 5 right check of form edge (an edge case) and explain (the learner teaches it back)\n",
   );
   expect(block).toContain(
-    "- invariant (target stays in range): level 0, placement says 3?; go on at target 3\n",
+    "- invariant (target stays in range): level 0, provisional 3?; continue at target 3\n",
   );
 });
 
@@ -72,8 +72,8 @@ test("a placement level says where to go on: not above the course's target, and 
       ...FINAL,
       concepts: [{ id: "bounds", label: "lo and hi", level, provisional: 5 }],
     });
-  expect(placed(0)).toContain("level 0, placement says 5?; go on at target 4\n");
-  expect(placed(4)).toContain("level 4, placement says 5?\n");
+  expect(placed(0)).toContain("level 0, provisional 5?; continue at target 4\n");
+  expect(placed(4)).toContain("level 4, provisional 5?\n");
 });
 
 test("a question from before the last 12 is one line with its result, so the tutor does not ask it again", () => {
@@ -95,13 +95,13 @@ test("a question from before the last 12 is one line with its result, so the tut
     ],
   });
   expect(block).toContain(
-    `Earlier questions (oldest first):\n#1 halving, target 4, wrong (keeps both halves): Which half goes?\n#3 halving, target 4, correct: ${"w".repeat(120)} …\n\nRecent exchanges (oldest first):\n#4 [teach]`,
+    `Earlier turns (oldest first):\n#1 halving, target 4, wrong (keeps both halves): Which half goes?\n#3 halving, target 4, correct: ${"w".repeat(120)} …\n\nRecent exchanges (oldest first):\n#4 [teach]`,
   );
 });
 
 test("the last answer of the final test: a correct grade alone completes the course", () => {
   expect(stateBlock({ ...FINAL, endsIfCorrect: true })).toContain(
-    "If you grade it correct, the course is complete: send only the grade, with no question.",
+    "If you grade the last reply correct, the course is complete: send the grade (no new question).",
   );
   expect(stateBlock({ ...FINAL, phase: "teach", retestAfterGrade: true })).toContain(
     "A re-test card is due after your grade.",

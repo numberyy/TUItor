@@ -55,7 +55,8 @@
       "result": {
         "outcome": "ok",
         "value": {
-          "recorded": false
+          "recorded": false,
+          "queued": true
         }
       }
     }
@@ -94,6 +95,7 @@
           "form": "recall",
           "kind": "free",
           "text": "What do you know about halving?",
+          "rubric": ["identifies the mechanism", "explains the invariant"],
           "modelAnswer": "a"
         }
       },
@@ -161,6 +163,7 @@
           "form": "recall",
           "kind": "free",
           "text": "What do you know about invariant?",
+          "rubric": ["identifies the mechanism", "explains the invariant"],
           "modelAnswer": "a"
         }
       },
@@ -204,6 +207,7 @@
           "form": "recall",
           "kind": "mcq",
           "text": "What do you know about invariant?",
+          "rubric": ["identifies the mechanism", "explains the invariant"],
           "modelAnswer": "a",
           "options": ["a", "b", "c"],
           "answerIndex": 0
@@ -282,6 +286,7 @@
           "form": "recall",
           "kind": "free",
           "text": "What do you know about bounds?",
+          "rubric": ["identifies the mechanism", "explains the invariant"],
           "modelAnswer": "a"
         }
       },

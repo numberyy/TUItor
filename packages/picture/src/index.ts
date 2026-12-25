@@ -70,6 +70,15 @@ export function refusePicture(p: Picture): string | undefined {
     if (missing !== undefined)
       return `the picture's edge ${missing.from} -> ${missing.to} names a node that is not there (the first node is 0, the last is ${p.nodes.length - 1})`;
   }
+  if (p.kind === "blocks") {
+    for (const l of p.links ?? []) {
+      const fromRow = p.rows[l.fromRow];
+      const toRow = p.rows[l.toRow];
+      if (!fromRow?.cells[l.fromCell] || !toRow?.cells[l.toCell]) {
+        return `the blocks link (${l.fromRow}:${l.fromCell} -> ${l.toRow}:${l.toCell}) points outside the declared rows/cells`;
+      }
+    }
+  }
   if (p.kind === "drawing") {
     const other = [...p.svg.matchAll(/<\/?([^\s/>]*)/g)].find((m) => !SHAPES.has(m[1] ?? ""));
     if (other !== undefined)

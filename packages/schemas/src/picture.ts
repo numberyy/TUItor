@@ -1,8 +1,8 @@
 import { z } from "zod";
 
-// The picture of a question. For a plot, a graph and a formula the tutor sends only the data, and the app
-// draws it; a drawing is the tutor's own SVG. The picture is part of the question, so a re-test and a review show
-// it again. The limits are small because the learner waits while the tutor writes the picture.
+// A visual of a lesson explanation or question. For plot, graph, blocks, and formula the tutor sends
+// structured data and the app draws it; a drawing is the tutor's own SVG. Kept on the question/turn
+// so re-tests and offline `tuitor review` render every picture verbatim.
 
 const caption = z
   .string()
@@ -78,11 +78,47 @@ const Formula = z.object({
 });
 export type Formula = z.infer<typeof Formula>;
 
-export const Picture = z.discriminatedUnion("kind", [Plot, Graph, Drawing, Formula]);
+export const BlockTone = z.enum(["accent", "good", "warn", "bad", "muted"]);
+export type BlockTone = z.infer<typeof BlockTone>;
+
+const BlockCell = z.object({
+  text: z.string().min(1).max(32).describe("cell label, e.g. 'P#4 (16/16)' or 'wasted'"),
+  span: z.number().int().min(1).max(12).optional().describe("relative width weight (default 1)"),
+  tone: BlockTone.optional().describe("semantic highlight: accent, good, warn, bad, muted"),
+});
+export type BlockCell = z.infer<typeof BlockCell>;
+
+const BlockRow = z.object({
+  label: z.string().min(1).max(28).describe("row label, e.g. 'Contiguous' or 'Block Table'"),
+  cells: z.array(BlockCell).min(1).max(12),
+});
+export type BlockRow = z.infer<typeof BlockRow>;
+
+const BlockLink = z.object({
+  fromRow: z.number().int().min(0),
+  fromCell: z.number().int().min(0),
+  toRow: z.number().int().min(0),
+  toCell: z.number().int().min(0),
+  label: z.string().min(1).max(20).optional(),
+});
+export type BlockLink = z.infer<typeof BlockLink>;
+
+// Structured block/slab/table layout for memory maps, KV caches, page tables, tensors, arrays,
+// buffers, and pipeline stages. Renders cleanly both as SVG/PNG and as crisp terminal cell boxes.
+const Blocks = z.object({
+  kind: z.literal("blocks"),
+  caption,
+  title: z.string().min(1).max(80).optional(),
+  rows: z.array(BlockRow).min(1).max(6),
+  links: z.array(BlockLink).max(10).optional(),
+});
+export type Blocks = z.infer<typeof Blocks>;
+
+export const Picture = z.discriminatedUnion("kind", [Plot, Graph, Drawing, Formula, Blocks]);
 export type Picture = z.infer<typeof Picture>;
 
-// What a plot or a graph shows, in words: the tutor reads it in the state of the course, and the learner
-// when the terminal cannot show a real picture. A drawing and a formula have only their caption.
+// What a structured picture shows, in words: the tutor reads it in the state of the course, and
+// terminals without graphics read it alongside the visual. A drawing and a formula have only their caption.
 export function pictureData(p: Picture): string | undefined {
   if (p.kind === "drawing" || p.kind === "formula") return undefined;
   if (p.kind === "graph") {
@@ -93,6 +129,15 @@ export function pictureData(p: Picture): string | undefined {
         return `${p.nodes[e.from]} ${arrow} ${p.nodes[e.to]}${label}`;
       })
       .join(", ");
+  }
+  if (p.kind === "blocks") {
+    const rows = p.rows.map((r) => `${r.label}: [${r.cells.map((c) => c.text).join(" | ")}]`);
+    const links = (p.links ?? []).map((l) => {
+      const from = p.rows[l.fromRow]?.cells[l.fromCell]?.text ?? `${l.fromRow}:${l.fromCell}`;
+      const to = p.rows[l.toRow]?.cells[l.toCell]?.text ?? `${l.toRow}:${l.toCell}`;
+      return `${from} → ${to}${l.label ? ` (${l.label})` : ""}`;
+    });
+    return [...rows, ...links].join("; ");
   }
   const at = ([x, y]: [number, number]) => `(${x}, ${y})`;
   return [

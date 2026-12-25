@@ -23,6 +23,7 @@ const question = (concept: string) => ({
   form: "recall",
   kind: "free",
   text: `What do you know about ${concept}?`,
+  rubric: ["names key idea", "explains why it works"],
   modelAnswer: "a",
 });
 const SCRIPT = [
@@ -94,7 +95,7 @@ test("the scripted tutor process answers the learner's first message with its sc
     if (res.result.outcome !== "ok") throw new Error(JSON.stringify(res.result));
     const state = TrackState.parse(res.result.value);
     if (state.turns === 1) {
-      expect(state.exchanges.at(-1)?.question.text).toBe("What do you know about halving?");
+      expect(state.exchanges.at(-1)?.question?.text).toBe("What do you know about halving?");
       break;
     }
     await Bun.sleep(20);

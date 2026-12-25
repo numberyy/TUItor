@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Picture } from "./picture";
+import { ConceptKey, Preference, ProfileAnchor, TurnGuidance } from "./profile";
 import { RunLanguage } from "./runcode";
 
 // The Socratic turn loop's wire shapes (spec 12 §6). One model call per learner action: the agent
@@ -21,11 +22,7 @@ export type QuestionForm = z.infer<typeof QuestionForm>;
 export const QuestionKind = z.enum(["free", "mcq", "code"]);
 export type QuestionKind = z.infer<typeof QuestionKind>;
 
-// A short Concept id inside one Track's plan ("halving"); the daemon keeps Concept ids unique across
-// Tracks by prefixing the Track id, and the model only ever sees the short form.
-export const ConceptKey = z
-  .string()
-  .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "lowercase letters, digits and dashes, at most 40");
+export { ConceptKey };
 
 // The program of a code question: the code the learner starts from, and the tests the app runs on
 // their answer, in a sandbox and with no model. A test is one expression that is true for a right
@@ -136,6 +133,14 @@ export const Question = z.object({
     .describe(
       "free only: the whole solution of this question, one step each, the result only in the last one",
     ),
+  rubric: z
+    .array(z.string().min(1).max(200))
+    .min(2)
+    .max(4)
+    .optional()
+    .describe(
+      "free questions: 2 to 4 concrete grading criteria locked before the learner answers (hidden from the learner)",
+    ),
   modelAnswer: z
     .string()
     .min(1)
@@ -146,6 +151,23 @@ export type Question = z.infer<typeof Question>;
 export const Verdict = z.enum(["correct", "partial", "wrong"]);
 export type Verdict = z.infer<typeof Verdict>;
 
+export const GradeEvidence = z.object({
+  matched: z
+    .array(z.string().min(1).max(200))
+    .max(6)
+    .describe("rubric criteria the learner's reply satisfied"),
+  missing: z
+    .array(z.string().min(1).max(200))
+    .max(6)
+    .describe("rubric criteria the learner's reply missed or got wrong"),
+  quote: z
+    .string()
+    .min(1)
+    .max(300)
+    .describe("verbatim phrase from the learner's reply justifying the grade"),
+});
+export type GradeEvidence = z.infer<typeof GradeEvidence>;
+
 export const TurnGrade = z.object({
   verdict: Verdict,
   misconception: z
@@ -155,32 +177,83 @@ export const TurnGrade = z.object({
     .describe(
       "the wrong idea the answer shows, or what a partial answer misses; the learner sees it",
     ),
+  evidence: GradeEvidence.optional().describe(
+    "required when the open question had a rubric: matched/missing criteria and a verbatim quote from the learner's reply",
+  ),
 });
 export type TurnGrade = z.infer<typeof TurnGrade>;
 
-export const PlanEntry = z.object({ id: ConceptKey, label: z.string().min(1) });
+export const PlanEntry = z.object({
+  id: ConceptKey,
+  label: z.string().min(1),
+  dependsOn: z
+    .array(ConceptKey)
+    .max(6)
+    .optional()
+    .describe("optional prerequisite concept ids from this plan"),
+});
 export type PlanEntry = z.infer<typeof PlanEntry>;
 
 // A Track's plan: its subskills in teaching order, set on the first turn.
 export const Plan = z.array(PlanEntry).min(4).max(10);
 export type Plan = z.infer<typeof Plan>;
 
+export const ReplyAction = z.enum(["grade", "clarify", "pivot"]);
+export type ReplyAction = z.infer<typeof ReplyAction>;
+
 // The model's whole turn. `grade` is the verdict on the learner's last free-text answer (the daemon
-// grades mcq itself). `explain` is direct teaching, allowed only when a teaching rule permits it.
-// `question` is left out only when the turn's grade completes the course. `plan` comes on the first
-// turn of a Track only.
+// grades mcq and code itself). `replyAction` lets the tutor handle clarifying questions ("clarify",
+// keeping the open check open) or explicit topic pivots ("pivot", dismissing an unattempted check
+// without penalty). `explain` + optional `explainPicture` teach directly — either leading into a
+// question OR as a pure teaching/calibration turn without forcing a quiz question on every turn.
 export const TutorTurn = z.object({
+  replyAction: ReplyAction.optional().describe(
+    "when a free question is open: 'grade' (default when grading), 'clarify' (answer the learner's question in explain and keep the open question open), or 'pivot' (dismiss the unattempted question without penalty and move on)",
+  ),
   grade: TurnGrade.optional(),
-  explain: z.string().max(1200).optional(),
+  explain: z.string().max(2400).optional(),
+  explainConcept: ConceptKey.optional().describe(
+    "concept id this explanation teaches (required on a pure teach turn with no question)",
+  ),
+  explainPicture: Picture.optional().describe(
+    "visual diagram (blocks, graph, plot, formula, or drawing) shown directly inside your explanation",
+  ),
   question: Question.optional().describe(
-    "the next question; leave it out only when your grade completes the course or a re-test is due",
+    "the next check; may be omitted for a pure teaching/calibration turn (with explain), when finishing the course, or when a re-test is due",
   ),
   plan: Plan.optional(),
+  completeCourse: z
+    .boolean()
+    .optional()
+    .describe(
+      "in capstone phase: set true when the learner finishes or opts to conclude the course",
+    ),
+  savePreference: z
+    .object({
+      scope: z.enum(["global", "track"]),
+      rule: z.string().min(1).max(240),
+    })
+    .optional()
+    .describe("save an explicit learning preference the learner stated (e.g. 'teach me visually')"),
+  saveAnchor: z
+    .object({
+      domain: z.string().min(1).max(60),
+      summary: z.string().min(1).max(240),
+    })
+    .optional()
+    .describe(
+      "save background expertise the learner stated (e.g. domain 'OS', summary 'knows virtual memory page tables')",
+    ),
 });
 export type TutorTurn = z.infer<typeof TutorTurn>;
 
 // The agent sends its turn with the number it creates, so a stale or doubled turn is refused.
-export const TutorTurnParams = TutorTurn.extend({ turn: z.number().int().min(1) });
+// `ackNotes` tells the daemon how many queued mid-flight steering notes the agent actually saw
+// in trackState, so a note typed while the LLM was in flight is never cleared unread.
+export const TutorTurnParams = TutorTurn.extend({
+  turn: z.number().int().min(1),
+  ackNotes: z.number().int().min(0).optional(),
+});
 export type TutorTurnParams = z.infer<typeof TutorTurnParams>;
 
 // The app's run of code against a code question's tests: whether each test passed, in order, any
@@ -233,15 +306,29 @@ export const ShowStepParams = z.object({
 });
 export type ShowStepParams = z.infer<typeof ShowStepParams>;
 
-// The phase the next question is asked in: no plan yet, the placement test, the teach loop, the final
-// mixed test (every Concept at the target level), and done (the final test passed).
-export const LoopPhase = z.enum(["start", "placement", "teach", "final", "done"]);
+// The phase the next turn runs in: no plan yet, teach loop (with 1-turn warm start), optional
+// capstone synthesis once every Concept hits target level, or done. Legacy placement/final remain
+// accepted for existing SQLite rows.
+export const LoopPhase = z.enum(["start", "placement", "teach", "capstone", "final", "done"]);
 export type LoopPhase = z.infer<typeof LoopPhase>;
 
 // The phase a turn row was asked in. `review` rows come from `tuitor review`: they are not part of the
 // lesson, and like a re-test their verdicts can only lower a level.
-export const RowPhase = z.enum(["placement", "teach", "final", "review"]);
+export const RowPhase = z.enum(["placement", "teach", "capstone", "final", "review"]);
 export type RowPhase = z.infer<typeof RowPhase>;
+
+export const TurnKind = z.enum(["check", "teach", "closing"]);
+export type TurnKind = z.infer<typeof TurnKind>;
+
+export const TurnStatus = z.enum(["active", "dismissed"]);
+export type TurnStatus = z.infer<typeof TurnStatus>;
+
+export const Clarification = z.object({
+  question: z.string(),
+  answer: z.string(),
+  picture: Picture.optional(),
+});
+export type Clarification = z.infer<typeof Clarification>;
 
 export const ConceptLevel = z.object({
   id: ConceptKey,
@@ -274,15 +361,21 @@ export type Reply = z.infer<typeof Reply>;
 export const Exchange = z.object({
   turn: z.number().int().min(1),
   phase: RowPhase,
+  turnKind: TurnKind.optional(),
+  status: TurnStatus.optional(),
+  concept: ConceptKey.optional(),
   retestOf: z.number().int().min(1).optional(),
   explain: z.string().optional(),
-  question: Question,
+  explainPicture: Picture.optional(),
+  question: Question.optional(),
+  clarifications: z.array(Clarification).optional(),
   draft: Code.optional(),
   stepsSeen: z.number().int().min(0).optional(),
   stepsAllowed: z.number().int().min(0).optional(),
   reply: Reply.optional(),
   verdict: Verdict.optional(),
   misconception: z.string().optional(),
+  evidence: GradeEvidence.optional(),
 });
 export type Exchange = z.infer<typeof Exchange>;
 
@@ -362,6 +455,10 @@ export const TrackState = z.object({
   runnableLanguages: z.array(RunLanguage).optional(),
   weakest: z.array(WeakArea),
   sources: z.array(TrackSource).optional(),
+  preferences: z.array(Preference).optional(),
+  anchors: z.array(ProfileAnchor).optional(),
+  pendingNotes: z.array(z.string()).optional(),
+  guidance: TurnGuidance.optional(),
   exchanges: z.array(Exchange),
 });
 export type TrackState = z.infer<typeof TrackState>;

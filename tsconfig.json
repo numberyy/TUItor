@@ -13,6 +13,7 @@
     "types": ["bun"],
     "paths": {
       "@tuitor/schemas": ["./packages/schemas/src/index.ts"],
+      "@tuitor/orchestrator": ["./packages/orchestrator/src/index.ts"],
       "@tuitor/picture": ["./packages/picture/src/index.ts"],
       "@tuitor/daemon": ["./packages/daemon/src/index.ts"],
       "@tuitor/daemon/paths": ["./packages/daemon/src/paths.ts"],
