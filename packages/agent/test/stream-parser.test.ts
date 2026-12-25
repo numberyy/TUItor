@@ -114,5 +114,16 @@ describe("3-Zone Cache-Invariant stateBlock layout", () => {
     // And the newly added preference appears cleanly in the mutable tail!
     expect(b2).toContain("New preferences added during this session (honor these):");
     expect(b2).toContain("use real byte math");
+
+    // Removing a preference or anchor mid-session immediately drops it from the prompt!
+    const s3: TrackState = {
+      ...s2,
+      preferences: [{ id: "p2", scope: "global", rule: "use real byte math", createdAtMs: 2 }],
+      anchors: [],
+    };
+    const b3 = stateBlock(s3, frozen);
+    expect(b3).not.toContain("teach visually");
+    expect(b3).not.toContain("knows page tables");
+    expect(b3).toContain("use real byte math");
   });
 });

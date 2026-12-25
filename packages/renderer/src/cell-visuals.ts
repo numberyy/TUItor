@@ -83,6 +83,30 @@ function cellWidths(cells: Blocks["rows"][number]["cells"], avail: number): numb
   return widths;
 }
 
+// Split a row's cells into readable horizontal strips whenever putting all cells on one strip
+// would squeeze labels down to unreadable stubs (e.g. 8 cells in a 100-col tmux window).
+function wrapCellStrips(
+  cells: Blocks["rows"][number]["cells"],
+  avail: number,
+): Blocks["rows"][number]["cells"][] {
+  const strips: Blocks["rows"][number]["cells"][] = [];
+  let current: Blocks["rows"][number]["cells"] = [];
+  let used = 1; // outer right border
+  for (const cell of cells) {
+    const needed = Math.max(3, Math.min(cell.text.length, 24)) + 3; // │ + space + text + space
+    if (current.length > 0 && used + needed > avail) {
+      strips.push(current);
+      current = [cell];
+      used = 1 + needed;
+    } else {
+      current.push(cell);
+      used += needed;
+    }
+  }
+  if (current.length > 0) strips.push(current);
+  return strips;
+}
+
 // --- Blocks diagram (memory slabs, paged KV blocks, page tables, tensors, pipelines) ------------
 
 export function renderBlocksTerminal(p: Blocks, maxCols: number): StyledText[] {
@@ -96,33 +120,38 @@ export function renderBlocksTerminal(p: Blocks, maxCols: number): StyledText[] {
   const blankLabel = " ".repeat(labelCol + 2);
 
   for (const row of p.rows) {
-    const ws = cellWidths(row.cells, boxAvail);
-    const topChunks: TextChunk[] = [fg(theme.muted)(blankLabel)];
-    const midChunks: TextChunk[] = [
-      fg(theme.muted)(`${clampText(row.label, labelCol).padEnd(labelCol)}  `),
-    ];
-    const botChunks: TextChunk[] = [fg(theme.muted)(blankLabel)];
+    const strips = wrapCellStrips(row.cells, boxAvail);
+    strips.forEach((strip, stripIdx) => {
+      const ws = cellWidths(strip, boxAvail);
+      const topChunks: TextChunk[] = [fg(theme.muted)(blankLabel)];
+      const midChunks: TextChunk[] = [
+        fg(theme.muted)(
+          stripIdx === 0 ? `${clampText(row.label, labelCol).padEnd(labelCol)}  ` : blankLabel,
+        ),
+      ];
+      const botChunks: TextChunk[] = [fg(theme.muted)(blankLabel)];
 
-    row.cells.forEach((cell, i) => {
-      const w = ws[i] ?? 3;
-      const color = toneColor(cell.tone);
-      const borderColor = cell.tone && cell.tone !== "muted" ? color : theme.border;
-      const seg = "─".repeat(w + 2);
-      topChunks.push(fg(borderColor)(i === 0 ? `┌${seg}` : `┬${seg}`));
-      if (i === row.cells.length - 1) topChunks.push(fg(borderColor)("┐"));
+      strip.forEach((cell, i) => {
+        const w = ws[i] ?? 3;
+        const color = toneColor(cell.tone);
+        const borderColor = cell.tone && cell.tone !== "muted" ? color : theme.border;
+        const seg = "─".repeat(w + 2);
+        topChunks.push(fg(borderColor)(i === 0 ? `┌${seg}` : `┬${seg}`));
+        if (i === strip.length - 1) topChunks.push(fg(borderColor)("┐"));
 
-      midChunks.push(fg(borderColor)("│"));
-      const label = ` ${centerPad(cell.text, w)} `;
-      midChunks.push(
-        cell.tone === "accent" || cell.tone === "bad" ? bold(fg(color)(label)) : fg(color)(label),
-      );
-      if (i === row.cells.length - 1) midChunks.push(fg(borderColor)("│"));
+        midChunks.push(fg(borderColor)("│"));
+        const label = ` ${centerPad(cell.text, w)} `;
+        midChunks.push(
+          cell.tone === "accent" || cell.tone === "bad" ? bold(fg(color)(label)) : fg(color)(label),
+        );
+        if (i === strip.length - 1) midChunks.push(fg(borderColor)("│"));
 
-      botChunks.push(fg(borderColor)(i === 0 ? `└${seg}` : `┴${seg}`));
-      if (i === row.cells.length - 1) botChunks.push(fg(borderColor)("┘"));
+        botChunks.push(fg(borderColor)(i === 0 ? `└${seg}` : `┴${seg}`));
+        if (i === strip.length - 1) botChunks.push(fg(borderColor)("┘"));
+      });
+
+      lines.push(new StyledText(topChunks), new StyledText(midChunks), new StyledText(botChunks));
     });
-
-    lines.push(new StyledText(topChunks), new StyledText(midChunks), new StyledText(botChunks));
   }
 
   if (p.links && p.links.length > 0) {

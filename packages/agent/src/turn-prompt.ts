@@ -245,8 +245,17 @@ export function stateBlock(state: TrackState, frozenPrefix?: SessionProfilePrefi
 
   const allPrefs = state.preferences ?? [];
   const allAnchors = state.anchors ?? [];
-  const prefixPrefs = frozenPrefix ? frozenPrefix.preferences : allPrefs;
-  const prefixAnchors = frozenPrefix ? frozenPrefix.anchors : allAnchors;
+  const allPrefIds = new Set(allPrefs.map((p) => p.id));
+  const allAnchorIds = new Set(allAnchors.map((a) => a.id));
+  // Keep session-start preferences/anchors pinned in Zone 2 for cache stability while they still
+  // exist; immediately drop any preference/anchor removed mid-session so the tutor never keeps
+  // honoring deleted rules.
+  const prefixPrefs = frozenPrefix
+    ? frozenPrefix.preferences.filter((p) => allPrefIds.has(p.id))
+    : allPrefs;
+  const prefixAnchors = frozenPrefix
+    ? frozenPrefix.anchors.filter((a) => allAnchorIds.has(a.id))
+    : allAnchors;
   const prefixPrefIds = new Set(prefixPrefs.map((p) => p.id));
   const prefixAnchorIds = new Set(prefixAnchors.map((a) => a.id));
   const addedPrefs = frozenPrefix ? allPrefs.filter((p) => !prefixPrefIds.has(p.id)) : [];

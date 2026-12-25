@@ -69,6 +69,18 @@ export class TutorAgent implements AgentPort {
         preferences: state.preferences ?? [],
         anchors: state.anchors ?? [],
       };
+    } else {
+      const livePrefIds = new Set((state.preferences ?? []).map((p) => p.id));
+      const liveAnchorIds = new Set((state.anchors ?? []).map((a) => a.id));
+      if (
+        this.profilePrefix.preferences.some((p) => !livePrefIds.has(p.id)) ||
+        this.profilePrefix.anchors.some((a) => !liveAnchorIds.has(a.id))
+      ) {
+        this.profilePrefix = {
+          preferences: this.profilePrefix.preferences.filter((p) => livePrefIds.has(p.id)),
+          anchors: this.profilePrefix.anchors.filter((a) => liveAnchorIds.has(a.id)),
+        };
+      }
     }
     return state;
   }
