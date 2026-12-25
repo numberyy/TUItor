@@ -100,11 +100,22 @@ const QUICK_TRACKS =
   "SELECT track_id FROM sessions GROUP BY track_id HAVING SUM(posture != 'answer') = 0";
 
 function slugifyId(prefix: string, text: string, nowMs: number): string {
-  const slug = text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 28);
+  let slug = "";
+  let prevDash = true;
+  for (const ch of text.toLowerCase()) {
+    const code = ch.charCodeAt(0);
+    const isAlnum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+    if (isAlnum) {
+      slug += ch;
+      prevDash = false;
+      if (slug.length >= 28) break;
+    } else if (!prevDash) {
+      slug += "-";
+      prevDash = true;
+      if (slug.length >= 28) break;
+    }
+  }
+  while (slug.endsWith("-")) slug = slug.slice(0, -1);
   return `${prefix}:${slug || "item"}-${nowMs.toString(36)}`;
 }
 
