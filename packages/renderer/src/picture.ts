@@ -8,27 +8,37 @@ import {
   TextRenderable,
 } from "@opentui/core";
 import { drawSvg, pictureSvg } from "@tuitor/picture";
-import { type Picture, pictureData } from "@tuitor/schemas";
+import type { Picture } from "@tuitor/schemas";
+import { renderPictureTerminal } from "./cell-visuals";
 import { muted, prose, theme } from "./theme";
 
-// The picture of a question, with its caption. A terminal that shows real pictures (kitty, Ghostty) gets
-// the picture itself. Any other, and tmux, gets it in coarse blocks with no letters that one can read, so
-// there the caption also says what a plot or a graph holds, and a formula is only text. The terminal tells what it can do a moment
-// after the start, and its size can change: the view follows both.
+// The picture of a question or explanation, with its caption. A terminal that shows real pictures
+// (kitty, Ghostty direct) gets the crisp resvg-wasm PNG image. In tmux, SSH, or standard terminals
+// (`effectiveProtocol === "blocks"`), structured diagrams (`blocks`, `graph`, `plot`) render as
+// crisp native Unicode box-drawing and 2×4 Braille charts instead of blurry half-block pixel blobs,
+// and `formula` renders as clean text. `drawing` (raw SVG) keeps the ImageRenderable fallback.
 
 // The part of a picture's canvas that one column shows: its letters are then about as high as the
 // terminal's. A larger canvas is made smaller to fit.
 const COLUMN = 10;
-const MAX_COLUMNS = 64;
+const MAX_COLUMNS = 76;
 // The part of the window's height that a picture may take, so that its question stays on the screen.
 const MAX_HEIGHT = 0.5;
 
 export function pictureView(renderer: CliRenderer, picture: Picture): BoxRenderable {
   const box = new BoxRenderable(renderer, { flexDirection: "column" });
   const image = new ImageRenderable(renderer, { height: 0, maxWidth: "100%", flexShrink: 0 });
+  const nativeBox = new BoxRenderable(renderer, {
+    flexDirection: "column",
+    width: "100%",
+    flexShrink: 0,
+    visible: false,
+  });
   const caption = new TextRenderable(renderer, { wrapMode: "word", flexShrink: 0 });
   box.add(image);
+  box.add(nativeBox);
   box.add(caption);
+
   const fail = (e: unknown): void => {
     const why = e instanceof Error ? e.message : String(e);
     caption.visible = true;
@@ -37,22 +47,62 @@ export function pictureView(renderer: CliRenderer, picture: Picture): BoxRendera
   image.onError = fail;
 
   let size: { width: number; height: number } | undefined;
+  let lastNativeCols = -1;
+
+  const paintNative = (maxCols: number): void => {
+    if (maxCols === lastNativeCols && nativeBox.getChildren().length > 0) return;
+    lastNativeCols = maxCols;
+    for (const child of nativeBox.getChildren()) {
+      nativeBox.remove(child);
+      child.destroyRecursively();
+    }
+    const rows = renderPictureTerminal(picture, maxCols);
+    if (!rows) return;
+    for (const line of rows) {
+      nativeBox.add(
+        new TextRenderable(renderer, {
+          wrapMode: "none",
+          flexShrink: 0,
+          content: line,
+        }),
+      );
+    }
+  };
+
   const fit = (): void => {
     const blocks = image.effectiveProtocol === "blocks";
-    const data = blocks ? pictureData(picture) : undefined;
-    caption.content = muted(data === undefined ? picture.caption : `${picture.caption} ${data}`);
+    const usesNative =
+      blocks && (picture.kind === "blocks" || picture.kind === "graph" || picture.kind === "plot");
+
     if (picture.kind === "formula") {
       image.visible = !blocks;
+      nativeBox.visible = false;
       caption.visible = blocks;
       caption.content = prose(picture.caption);
+    } else if (usesNative) {
+      image.visible = false;
+      image.height = 0;
+      image.width = 0;
+      nativeBox.visible = true;
+      const availCols = Math.max(36, Math.floor(renderer.width * 0.68) - 6);
+      paintNative(availCols);
+      caption.visible = true;
+      caption.content = muted(picture.caption);
+    } else {
+      nativeBox.visible = false;
+      image.visible = true;
+      caption.visible = true;
+      caption.content = muted(picture.caption);
     }
-    if (size === undefined) return;
+
+    if (size === undefined || !image.visible) return;
     const columnsPerRow = (size.width / size.height) * image.cellAspectRatio;
     const columns = Math.min(size.width / COLUMN, MAX_COLUMNS);
     const rows = Math.min(columns / columnsPerRow, renderer.height * MAX_HEIGHT);
     image.height = Math.max(1, Math.round(rows));
     image.width = Math.round(rows * columnsPerRow);
   };
+
   const events = [CliRenderEvents.CAPABILITIES, CliRenderEvents.RESIZE];
   for (const event of events) renderer.on(event, fit);
   box.once(RenderableEvents.DESTROYED, () => {
@@ -72,10 +122,10 @@ export function pictureView(renderer: CliRenderer, picture: Picture): BoxRendera
         fail(e);
       }
     };
-    // A course opens with its last 40 questions, and a picture takes about 15 ms to draw: each is drawn
-    // after the first frame that paints it, so that its question does not wait. opentui does not paint
-    // what is far from the visible part, once the transcript has 16 blocks or lines.
+    // Defer PNG rasterization until the image is actually painted (skipped entirely in `tmux`
+    // for blocks/graph/plot/formula because image.visible is false!).
     image.renderBefore = () => {
+      if (!image.visible) return;
       image.renderBefore = undefined;
       process.nextTick(draw);
     };

@@ -9,15 +9,25 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { UsageReport } from "@tuitor/schemas";
 import { codexModelRuntime, loadPi } from "./codex-auth";
 import type { ProviderModelConfig } from "./config";
+import { PartialExplainExtractor } from "./stream-parser";
 
 // The one place the tutor reaches a model (ADR-0011: one model per loop). pi's ModelRuntime gives a
 // single request/response call per turn: no agent session, no session files, no idle cache warming —
 // every model call is one the tutor loop made.
 
-// One model request: the turn's whole context in, the model's reply out. The tutor depends on this
-// shape only, so tests replace the model with a function.
-// It throws SignInRejected when only a new sign-in or another key can help.
-export type ModelCall = (context: Context) => Promise<AssistantMessage>;
+// Live streaming events emitted during a model call (never stored in SQLite).
+export type ModelStreamEvent =
+  | { type: "text_delta"; delta: string }
+  | { type: "explain_delta"; delta: string }
+  | { type: "status"; label: string };
+
+// One model request: the turn's whole context in, the model's reply out, with optional live
+// streaming events along the way. The tutor depends on this shape only, so tests replace the
+// model with a function. It throws SignInRejected when only a new sign-in or another key can help.
+export type ModelCall = (
+  context: Context,
+  onEvent?: (event: ModelStreamEvent) => void,
+) => Promise<AssistantMessage>;
 
 // The model server rejected the sign-in: the stored ChatGPT login or the API key. The message is the
 // server's reason and `fix` the step that helps. A token can be rejected before its stored expiry (seen
@@ -64,21 +74,27 @@ async function modelRuntimeFor(
 const MODEL_TIMEOUT_S = 60;
 
 // The configured model as a ModelCall. Reasoning effort comes from config ("off" sends none).
+// Passing `sessionId` enables provider session-based prompt-cache routing (OpenAI prompt_cache_key).
 export async function modelCallFor(
   config: ProviderModelConfig,
   dataDir: string,
+  sessionId?: string,
 ): Promise<ModelCall> {
   const runtime = await modelRuntimeFor(config, dataDir);
   const model = runtime.getModel(config.provider, config.model);
   if (!model) throw new Error(`${config.provider}/${config.model} is not in pi's model catalog`);
   const effort = config.reasoningEffort;
-  return (context) =>
+  return (context, onEvent) =>
     request(
       config,
       runtime,
       model,
       context,
-      effort && effort !== "off" ? { reasoning: effort } : {},
+      {
+        ...(effort && effort !== "off" ? { reasoning: effort } : {}),
+        ...(sessionId ? { sessionId } : {}),
+      },
+      onEvent,
     );
 }
 
@@ -88,16 +104,46 @@ async function request(
   model: Model<Api>,
   context: Context,
   options: SimpleStreamOptions,
+  onEvent?: (event: ModelStreamEvent) => void,
 ): Promise<AssistantMessage> {
   const signal = AbortSignal.timeout(MODEL_TIMEOUT_S * 1000);
   let status: number | undefined;
-  const reply = await runtime.completeSimple(model, context, {
+  const stream = runtime.streamSimple(model, context, {
     ...options,
     signal,
     onResponse: (response) => {
       status = response.status;
     },
   });
+  let reply: AssistantMessage;
+  if (onEvent) {
+    let extractor: PartialExplainExtractor | undefined;
+    let reasoningNoted = false;
+    for await (const ev of stream) {
+      if (ev.type === "text_delta" && ev.delta.length > 0) {
+        onEvent({ type: "text_delta", delta: ev.delta });
+      } else if (ev.type === "thinking_start" && !reasoningNoted) {
+        reasoningNoted = true;
+        onEvent({ type: "status", label: "Thinking…" });
+      } else if (ev.type === "toolcall_start") {
+        extractor = new PartialExplainExtractor(
+          (delta) => onEvent({ type: "explain_delta", delta }),
+          (label) => onEvent({ type: "status", label }),
+        );
+      } else if (ev.type === "toolcall_delta" && ev.delta.length > 0) {
+        if (!extractor) {
+          extractor = new PartialExplainExtractor(
+            (delta) => onEvent({ type: "explain_delta", delta }),
+            (label) => onEvent({ type: "status", label }),
+          );
+        }
+        extractor.push(ev.delta);
+      }
+    }
+    reply = await stream.result();
+  } else {
+    reply = await stream.result();
+  }
   const problem = reply.errorMessage ?? "";
   if (status === 401 || (config.auth === "oauth" && REFRESH_REJECTED.test(problem))) {
     throw new SignInRejected(

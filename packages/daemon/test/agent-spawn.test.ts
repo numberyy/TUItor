@@ -148,4 +148,61 @@ describe("agentText — transient tutor-text push", () => {
     expect(res.result.outcome).toBe("refusal");
     expect(ops).toHaveLength(0); // nothing pushed — the refusal blocked it
   });
+
+  test("agentStream and agentStatus push live ops ephemerally, NEVER write to SQLite journal, and refuse non-agent callers", () => {
+    const db = openDb(":memory:");
+    const d = new Dispatch(db);
+    openSession(db, "s");
+    const ops: LiveOp[] = [];
+    d.subscribeLive("s", (op) => ops.push(op));
+
+    // Agent pushes stream_delta, tool_status, and stream_reset.
+    expect(
+      d.handle(
+        req(
+          "agentStream",
+          { streamId: "s1", channel: "explain", delta: "Paged KV " },
+          10,
+          "st1",
+          "s",
+          "agent",
+        ),
+      ).result.outcome,
+    ).toBe("ok");
+    expect(
+      d.handle(req("agentStatus", { label: "Building diagram…" }, 11, "st2", "s", "agent")).result
+        .outcome,
+    ).toBe("ok");
+    expect(
+      d.handle(req("agentStream", { streamId: "s1", reset: true }, 12, "st3", "s", "agent")).result
+        .outcome,
+    ).toBe("ok");
+
+    expect(ops).toEqual([
+      { type: "stream_delta", streamId: "s1", channel: "explain", delta: "Paged KV " },
+      { type: "tool_status", label: "Building diagram…" },
+      { type: "stream_reset", streamId: "s1" },
+    ]);
+
+    // Hard Spec 20 invariant: ZERO journal rows written!
+    const rows = d.journal.all();
+    expect(
+      rows.some((r) => r.request.method === "agentStream" || r.request.method === "agentStatus"),
+    ).toBe(false);
+    expect(JSON.stringify(rows)).not.toContain("Paged KV");
+
+    // Non-agent caller is refused cleanly.
+    const bad = d.handle(
+      req(
+        "agentStream",
+        { streamId: "s1", channel: "text", delta: "spoof" },
+        13,
+        "st4",
+        "s",
+        "renderer",
+      ),
+    );
+    expect(bad.result.outcome).toBe("refusal");
+    expect(ops).toHaveLength(3);
+  });
 });

@@ -1,8 +1,14 @@
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { type Digest, type DispatchResponse, TrackState } from "@tuitor/schemas";
-import { type ModelCall, SignInRejected, usageOf } from "./model";
+import { type ModelCall, type ModelStreamEvent, SignInRejected, usageOf } from "./model";
 import type { AgentPort, EmitTurnMove } from "./port";
-import { stateBlock, TUTOR_SYSTEM_PROMPT, TUTOR_TOOL, TUTOR_TOOL_NAME } from "./turn-prompt";
+import {
+  type SessionProfilePrefix,
+  stateBlock,
+  TUTOR_SYSTEM_PROMPT,
+  TUTOR_TOOL,
+  TUTOR_TOOL_NAME,
+} from "./turn-prompt";
 
 // The model adapter of the Socratic loop (spec 12 §6). It keeps no state between wakes: on every wake
 // (and once at start) it reads the Track's state from the daemon, and if the tutor owes a turn it asks
@@ -34,6 +40,10 @@ function loginStep(failure: Failure): string {
 
 export class TutorAgent implements AgentPort {
   private readonly askHistory: Message[] = [];
+  // Frozen session-start learner profile snapshot so mid-session pref/anchor updates don't bust
+  // the prompt-cache prefix across consecutive turns.
+  private profilePrefix?: SessionProfilePrefix;
+  private streamSeq = 0;
 
   constructor(private readonly deps: TutorDeps) {}
 
@@ -53,7 +63,14 @@ export class TutorAgent implements AgentPort {
   private async readState(emit: EmitTurnMove): Promise<TrackState> {
     const res = await this.call(emit, "trackState", {});
     if (res.result.outcome !== "ok") throw new Error(`trackState: ${JSON.stringify(res.result)}`);
-    return TrackState.parse(res.result.value);
+    const state = TrackState.parse(res.result.value);
+    if (this.profilePrefix === undefined) {
+      this.profilePrefix = {
+        preferences: state.preferences ?? [],
+        anchors: state.anchors ?? [],
+      };
+    }
+    return state;
   }
 
   private async teachIfOwed(emit: EmitTurnMove, known?: TrackState): Promise<void> {
@@ -73,25 +90,39 @@ export class TutorAgent implements AgentPort {
   }
 
   private async attempt(emit: EmitTurnMove, state: TrackState, problem?: string): Promise<Attempt> {
-    const block = stateBlock(state);
+    const block = stateBlock(state, this.profilePrefix);
     const content = problem
       ? `${block}\n\nYour last reply was not used: ${problem}\nCall ${TUTOR_TOOL_NAME} exactly once, fixed.`
       : block;
-    const reply = await this.ask(emit, {
-      systemPrompt: TUTOR_SYSTEM_PROMPT,
-      messages: [{ role: "user", content, timestamp: this.deps.now() }],
-      tools: [TUTOR_TOOL],
-    });
-    if (!reply.ok) return reply;
+    const streamId = `s${++this.streamSeq}`;
+    const streamer = this.createStreamer(emit, streamId, "explain");
+    const reply = await this.ask(
+      emit,
+      {
+        systemPrompt: TUTOR_SYSTEM_PROMPT,
+        messages: [{ role: "user", content, timestamp: this.deps.now() }],
+        tools: [TUTOR_TOOL],
+      },
+      streamer.onEvent,
+    );
+    await streamer.drain();
+    if (!reply.ok) {
+      await streamer.resetIfSent();
+      return reply;
+    }
     const calls = reply.message.content.filter((c) => c.type === "toolCall");
     const call = calls[0];
     if (calls.length !== 1 || call === undefined || call.name !== TUTOR_TOOL_NAME) {
+      await streamer.resetIfSent();
       return {
         ok: false,
         problem: `expected one ${TUTOR_TOOL_NAME} call, got ${calls.length === 0 ? "none" : calls.map((c) => c.name).join(", ")}`,
       };
     }
-    if (call.argumentsError) return { ok: false, problem: call.argumentsError };
+    if (call.argumentsError) {
+      await streamer.resetIfSent();
+      return { ok: false, problem: call.argumentsError };
+    }
     const ackNotes = state.pendingNotes?.length ?? 0;
     const res = await this.call(emit, "tutorTurn", {
       ...call.arguments,
@@ -99,6 +130,7 @@ export class TutorAgent implements AgentPort {
       ...(ackNotes > 0 ? { ackNotes } : {}),
     });
     if (res.result.outcome === "ok") return { ok: true };
+    await streamer.resetIfSent();
     return {
       ok: false,
       problem:
@@ -134,11 +166,21 @@ export class TutorAgent implements AgentPort {
     }
     if (digest.draft) contextLines.push(`Learner's current editor draft:\n${digest.draft}`);
     contextLines.push(`Learner's side question: ${digest.text}`);
-    const reply = await this.ask(emit, {
-      systemPrompt: SIDE_SYSTEM_PROMPT,
-      messages: [{ role: "user", content: contextLines.join("\n\n"), timestamp: this.deps.now() }],
-    });
+    const streamId = `s${++this.streamSeq}`;
+    const streamer = this.createStreamer(emit, streamId, "text");
+    const reply = await this.ask(
+      emit,
+      {
+        systemPrompt: SIDE_SYSTEM_PROMPT,
+        messages: [
+          { role: "user", content: contextLines.join("\n\n"), timestamp: this.deps.now() },
+        ],
+      },
+      streamer.onEvent,
+    );
+    await streamer.drain();
     if (!reply.ok) {
+      await streamer.resetIfSent();
       await this.call(emit, "agentText", {
         text: `The tutor could not answer that side question (${reply.problem}). ${loginStep(reply)}`,
       });
@@ -153,11 +195,19 @@ export class TutorAgent implements AgentPort {
 
   private async answer(digest: Digest, emit: EmitTurnMove): Promise<void> {
     this.askHistory.push({ role: "user", content: digest.text, timestamp: this.deps.now() });
-    const reply = await this.ask(emit, {
-      systemPrompt: ASK_SYSTEM_PROMPT,
-      messages: this.askHistory,
-    });
+    const streamId = `s${++this.streamSeq}`;
+    const streamer = this.createStreamer(emit, streamId, "text");
+    const reply = await this.ask(
+      emit,
+      {
+        systemPrompt: ASK_SYSTEM_PROMPT,
+        messages: this.askHistory,
+      },
+      streamer.onEvent,
+    );
+    await streamer.drain();
     if (!reply.ok) {
+      await streamer.resetIfSent();
       this.askHistory.pop();
       await this.call(emit, "agentText", {
         text: `The tutor could not answer (${reply.problem}). ${loginStep(reply)}Send the question again.`,
@@ -172,14 +222,75 @@ export class TutorAgent implements AgentPort {
     await this.call(emit, "agentText", { text });
   }
 
+  // Coalesce streaming deltas into single-flight IPC calls so streaming stays smooth without
+  // flooding the Unix socket or interleaving frames. Never throws on stream push failure.
+  private createStreamer(emit: EmitTurnMove, streamId: string, channel: "explain" | "text") {
+    let buffered = "";
+    let pendingStatus: string | undefined;
+    let sentAny = false;
+    let inFlight: Promise<void> | undefined;
+
+    const flush = (): void => {
+      if (inFlight !== undefined) return;
+      if (buffered.length === 0 && pendingStatus === undefined) return;
+      const run = async () => {
+        while (buffered.length > 0 || pendingStatus !== undefined) {
+          if (buffered.length > 0) {
+            const delta = buffered;
+            buffered = "";
+            sentAny = true;
+            await this.call(emit, "agentStream", { streamId, channel, delta }).catch(() => {});
+          }
+          if (pendingStatus !== undefined) {
+            const label = pendingStatus;
+            pendingStatus = undefined;
+            await this.call(emit, "agentStatus", { label }).catch(() => {});
+          }
+        }
+      };
+      inFlight = run().finally(() => {
+        inFlight = undefined;
+      });
+    };
+
+    const onEvent = (ev: ModelStreamEvent): void => {
+      if (channel === "explain" && ev.type === "explain_delta") {
+        buffered += ev.delta;
+        flush();
+      } else if (channel === "text" && ev.type === "text_delta") {
+        buffered += ev.delta;
+        flush();
+      } else if (ev.type === "status") {
+        pendingStatus = ev.label;
+        flush();
+      }
+    };
+
+    return {
+      onEvent,
+      drain: async (): Promise<void> => {
+        flush();
+        while (inFlight !== undefined) await inFlight;
+      },
+      resetIfSent: async (): Promise<void> => {
+        buffered = "";
+        pendingStatus = undefined;
+        if (!sentAny) return;
+        sentAny = false;
+        await this.call(emit, "agentStream", { streamId, reset: true }).catch(() => {});
+      },
+    };
+  }
+
   // One model request, with its measured usage reported to the daemon's cost meter.
   private async ask(
     emit: EmitTurnMove,
     context: Parameters<ModelCall>[0],
+    onEvent?: (ev: ModelStreamEvent) => void,
   ): Promise<{ ok: true; message: AssistantMessage } | Failure> {
     let message: AssistantMessage;
     try {
-      message = await this.deps.model(context);
+      message = await this.deps.model(context, onEvent);
     } catch (e) {
       return {
         ok: false,

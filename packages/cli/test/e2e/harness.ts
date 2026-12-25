@@ -17,7 +17,9 @@ const DAY_MS = 24 * 3600_000;
 // What the tutor's model sends back: a lesson turn, plain text, or an HTTP error. `cached` is how many of
 // the 1000 input tokens came from the cache.
 export type Reply =
-  { turn: object; cached?: number } | { text: string } | { status: number; message: string };
+  | { turn: object; cached?: number; streamChunks?: number }
+  | { text: string; streamChunks?: number }
+  | { status: number; message: string };
 export type ModelRequest = { authorization: string | null; body: Record<string, unknown> };
 
 // An access token in the shape that the account id is read from.
@@ -30,20 +32,21 @@ function respond(reply: Reply, n: number): Response {
   if ("status" in reply) {
     return Response.json({ error: { message: reply.message } }, { status: reply.status });
   }
+  const argsJson = "turn" in reply ? JSON.stringify(reply.turn) : undefined;
   const item =
-    "turn" in reply
+    argsJson !== undefined
       ? {
           type: "function_call",
           id: `fc_${n}`,
           call_id: `call_${n}`,
           name: "tutor_turn",
-          arguments: JSON.stringify(reply.turn),
+          arguments: argsJson,
         }
       : {
           type: "message",
           id: `msg_${n}`,
           role: "assistant",
-          content: [{ type: "output_text", text: reply.text }],
+          content: [{ type: "output_text", text: (reply as { text: string }).text }],
         };
   const usage = {
     input_tokens: 1000,
@@ -51,12 +54,49 @@ function respond(reply: Reply, n: number): Response {
     output_tokens: 100,
     total_tokens: 1100,
   };
-  const events = [
+  const events: object[] = [
     { type: "response.created", response: { id: `r${n}` } },
-    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: argsJson !== undefined ? { ...item, arguments: "" } : { ...item, content: [] },
+    },
+  ];
+  const chunks = reply.streamChunks ?? 0;
+  if (argsJson !== undefined && chunks > 1) {
+    const step = Math.max(1, Math.ceil(argsJson.length / chunks));
+    for (let i = 0; i < argsJson.length; i += step) {
+      events.push({
+        type: "response.function_call_arguments.delta",
+        item_id: `fc_${n}`,
+        output_index: 0,
+        delta: argsJson.slice(i, i + step),
+      });
+    }
+  } else if (!("turn" in reply) && chunks > 1) {
+    const text = reply.text;
+    const step = Math.max(1, Math.ceil(text.length / chunks));
+    events.push({
+      type: "response.content_part.added",
+      item_id: `msg_${n}`,
+      output_index: 0,
+      content_index: 0,
+      part: { type: "output_text", text: "" },
+    });
+    for (let i = 0; i < text.length; i += step) {
+      events.push({
+        type: "response.output_text.delta",
+        item_id: `msg_${n}`,
+        output_index: 0,
+        content_index: 0,
+        delta: text.slice(i, i + step),
+      });
+    }
+  }
+  events.push(
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response: { id: `r${n}`, status: "completed", usage } },
-  ];
+  );
   return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
     headers: { "content-type": "text/event-stream" },
   });

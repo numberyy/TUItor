@@ -51,9 +51,11 @@ export class LiveDriver {
   apply(op: LiveOp): void {
     switch (op.type) {
       case "track":
+        this.shell.clearStream();
         this.lesson.apply(op.state, op.changes);
         break;
       case "text":
+        this.shell.clearStream();
         this.lesson.text(op.text);
         break;
       case "notice":
@@ -61,6 +63,15 @@ export class LiveDriver {
         break;
       case "usage":
         this.showUsage(op);
+        break;
+      case "stream_delta":
+        this.shell.appendStream(op.streamId, op.delta);
+        break;
+      case "stream_reset":
+        this.shell.clearStream(op.streamId);
+        break;
+      case "tool_status":
+        this.shell.setThinkingStatus(op.label);
         break;
     }
   }

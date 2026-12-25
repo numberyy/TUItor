@@ -43,7 +43,7 @@ The turn
   * For every free question, ALWAYS set question.rubric (2-4 concrete grading criteria, hidden from the learner) AND question.modelAnswer (kept for offline review).
   * For mcq, set options (3-5), answerIndex, and modelAnswer.
   * For code, set code (language, starter, tests) and modelAnswer (whole right program passing all tests; starter must fail >= 1 test).
-- plan: only on turn 1 (start phase). Break the topic into 4-10 concepts ordered from fundamentals to advanced (id: short lowercase dashes; label: clear human title; optional dependsOn: prerequisite ids in this plan). Do NOT run a cold 3-5 question placement quiz — start warmly with TEACH_FIRST or 1-turn calibration!
+- plan: only on turn 1 (start phase). Break the topic into 4-10 concepts ordered from fundamentals to advanced (id: short lowercase dashes; label: concise 2-5 word title, <= 26 chars so the skill map sidebar stays clean; optional dependsOn: prerequisite ids in this plan). Do NOT run a cold 3-5 question placement quiz — start warmly with TEACH_FIRST or 1-turn calibration!
 - savePreference / saveAnchor: whenever the learner states a durable learning preference (e.g. "always teach visually", "use real byte math", "no MCQs") or prior background (e.g. "I know OS virtual memory"), save it so future sessions remember.
 - completeCourse: in capstone phase (once all concepts hit target level), offer an optional 1-2 question synthesis check joining concepts, OR set completeCourse: true when the learner finishes or wants to wrap up.
 
@@ -208,11 +208,20 @@ function conceptLine(c: TrackConcept, targetLevel: number): string {
   return `- ${c.id} (${c.label}): level ${c.level}${placed}${needs}`;
 }
 
-export function stateBlock(state: TrackState): string {
-  const levels = state.concepts.map((c) => conceptLine(c, state.targetLevel));
-  const lines = [`Topic: ${state.topic}`];
+// Frozen session-start learner profile snapshot (3-zone cache-invariant context layout):
+// Keeping session-start preferences & anchors fixed in the top prefix means mid-session preference
+// additions never bust the prompt cache for the entire conversation prefix; newly added items are
+// placed in the mutable tail instead.
+export type SessionProfilePrefix = {
+  preferences: NonNullable<TrackState["preferences"]>;
+  anchors: NonNullable<TrackState["anchors"]>;
+};
 
-  // Course sources & learner profile stay at the top for prefix stability (prompt caching).
+export function stateBlock(state: TrackState, frozenPrefix?: SessionProfilePrefix): string {
+  const levels = state.concepts.map((c) => conceptLine(c, state.targetLevel));
+  // Zone 2 — Session-start stable prefix (Topic, Target, Sources, Session-start Profile, History).
+  const lines = [`Topic: ${state.topic}`, `Target level: ${state.targetLevel}`];
+
   if (state.sources && state.sources.length > 0) {
     lines.push("", "Course sources (cite lines with question.sourceRef):");
     for (const src of state.sources) {
@@ -225,31 +234,26 @@ export function stateBlock(state: TrackState): string {
     lines.push("");
   }
 
-  if (state.preferences && state.preferences.length > 0) {
+  const allPrefs = state.preferences ?? [];
+  const allAnchors = state.anchors ?? [];
+  const prefixPrefs = frozenPrefix ? frozenPrefix.preferences : allPrefs;
+  const prefixAnchors = frozenPrefix ? frozenPrefix.anchors : allAnchors;
+  const prefixPrefIds = new Set(prefixPrefs.map((p) => p.id));
+  const prefixAnchorIds = new Set(prefixAnchors.map((a) => a.id));
+  const addedPrefs = frozenPrefix ? allPrefs.filter((p) => !prefixPrefIds.has(p.id)) : [];
+  const addedAnchors = frozenPrefix ? allAnchors.filter((a) => !prefixAnchorIds.has(a.id)) : [];
+
+  if (prefixPrefs.length > 0) {
     lines.push("Learner preferences (honor these):");
-    for (const p of state.preferences) {
+    for (const p of prefixPrefs) {
       lines.push(`- [${p.scope === "global" ? "global" : "course"}] ${p.rule}`);
     }
   }
-  if (state.anchors && state.anchors.length > 0) {
+  if (prefixAnchors.length > 0) {
     lines.push("Learner background anchors (use for sharp analogies, skip basics):");
-    for (const a of state.anchors) {
+    for (const a of prefixAnchors) {
       lines.push(`- ${a.domain}: ${a.summary}`);
     }
-  }
-
-  lines.push(
-    `Phase: ${state.phase}${phaseDetail(state)}`,
-    `Target level: ${state.targetLevel}`,
-    state.concepts.length > 0 ? "Concepts:" : "Concepts: none yet (send the plan)",
-    ...levels,
-    `Explain allowed: ${state.explainAllowed.length > 0 ? state.explainAllowed.join(", ") : "none"}`,
-  );
-  if (state.focusConcept) {
-    const label = state.concepts.find((c) => c.id === state.focusConcept)?.label;
-    lines.push(
-      `Focused concept (learner requested): ${state.focusConcept}${label ? ` (${label})` : ""} — stay on this concept until it reaches target level.`,
-    );
   }
   if (state.runnableLanguages && state.runnableLanguages.length > 2) {
     lines.push(`Executable code languages: ${state.runnableLanguages.join(", ")}`);
@@ -263,7 +267,33 @@ export function stateBlock(state: TrackState): string {
     for (const e of recent) lines.push(...exchangeLines(e, e === recent.at(-1)));
   }
 
-  // Mutable tail: queued learner steering notes + Orchestrator TurnGuidance.
+  // Zone 3 — Mutable tail (current phase, live concept levels, focus, mid-session profile updates,
+  // queued notes, and Orchestrator guidance). Placed AFTER history so the prefix stays cached!
+  lines.push(
+    "",
+    `Phase: ${state.phase}${phaseDetail(state)}`,
+    state.concepts.length > 0 ? "Concepts:" : "Concepts: none yet (send the plan)",
+    ...levels,
+    `Explain allowed: ${state.explainAllowed.length > 0 ? state.explainAllowed.join(", ") : "none"}`,
+  );
+  if (state.focusConcept) {
+    const label = state.concepts.find((c) => c.id === state.focusConcept)?.label;
+    lines.push(
+      `Focused concept (learner requested): ${state.focusConcept}${label ? ` (${label})` : ""} — stay on this concept until it reaches target level.`,
+    );
+  }
+  if (addedPrefs.length > 0) {
+    lines.push("New preferences added during this session (honor these):");
+    for (const p of addedPrefs) {
+      lines.push(`- [${p.scope === "global" ? "global" : "course"}] ${p.rule}`);
+    }
+  }
+  if (addedAnchors.length > 0) {
+    lines.push("New background anchors added during this session:");
+    for (const a of addedAnchors) {
+      lines.push(`- ${a.domain}: ${a.summary}`);
+    }
+  }
   if (state.pendingNotes && state.pendingNotes.length > 0) {
     lines.push("", "Queued learner steering note(s) sent while thinking:");
     for (const note of state.pendingNotes) lines.push(`- ${JSON.stringify(note)}`);

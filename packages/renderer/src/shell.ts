@@ -13,7 +13,7 @@ import {
 } from "@opentui/core";
 import type { CodeSnippet, Picture } from "@tuitor/schemas";
 import { codeView } from "./code";
-import { snippetView } from "./highlight";
+import { snippetView, splitFencedCode } from "./highlight";
 import { pictureView } from "./picture";
 import { BAR, type KeyHint, keyHints, muted, prose, theme } from "./theme";
 
@@ -35,14 +35,17 @@ export function stageRows(windowRows: number): number {
   return Math.floor(windowRows * 0.55);
 }
 
-// The frame is never wider than this, and the main column's text never wider than a comfortable line.
-const FRAME_WIDTH = 142;
-const TEXT_WIDTH = 92;
-// The sidebar, and the window width from which it fits beside the main column.
-const SIDEBAR_WIDTH = 46;
+// Full-width responsive 70/30 layout (Spec 20 PR 2): the frame spans 100% of the terminal width.
+// Plain prose lines keep a comfortable reading measure (~100 cols), while diagrams, code snippets,
+// the code editor, and the composer expand to fill the main canvas cleanly. The right skill-map
+// rail adapts to ~28% width (clamped 30..44 cols), auto-collapses below 100 cols, and toggles
+// anytime via Ctrl+B.
+export const PROSE_MEASURE = 100;
 const SIDEBAR_FROM = 108;
-// The sidebar's inner width: without its border and its padding.
-export const SIDEBAR_TEXT_WIDTH = SIDEBAR_WIDTH - 4;
+export function sidebarWidthFor(terminalCols: number): number {
+  return Math.max(36, Math.min(44, Math.floor(terminalCols * 0.28)));
+}
+export const SIDEBAR_TEXT_WIDTH = 38;
 
 // A scrollbar that stays in the background.
 export const SCROLLBAR = {
@@ -157,6 +160,12 @@ export class Shell {
   // destroyed by setThinking(false).
   private thinking?: BoxRenderable;
   private thinkingClock?: TextRenderable;
+  private thinkingLabel = "The tutor is thinking";
+  // Ephemeral streaming preview block (PR 2): rendered live while the tutor streams prose/explain
+  // tokens, and cleared cleanly before any authoritative `track` / `text` / `notice` / `stream_reset`.
+  private stream?: { id: string; text: string; box: BoxRenderable };
+  // Whether the user toggled the right rail off with Ctrl+B.
+  private sidebarHidden = false;
   // The spinner frame index, advanced one step per tick.
   private spinnerFrame = 0;
   // The wall-clock reading when setThinking(true) was called, so the line can show elapsed
@@ -181,7 +190,6 @@ export class Shell {
       id: "shell-root",
       width: "100%",
       height: "100%",
-      alignItems: "center",
       backgroundColor: theme.bg,
     });
     this.frame = new BoxRenderable(renderer, {
@@ -192,7 +200,6 @@ export class Shell {
     });
     const columns = new BoxRenderable(renderer, {
       flexDirection: "row",
-      justifyContent: "center",
       width: "100%",
       flexGrow: 1,
       flexShrink: 1,
@@ -201,13 +208,12 @@ export class Shell {
       flexDirection: "column",
       flexGrow: 1,
       flexShrink: 1,
-      maxWidth: TEXT_WIDTH,
       height: "100%",
     });
     this.header = new BoxRenderable(renderer, { width: "100%", flexShrink: 0 });
     this.sidebar = new ScrollBoxRenderable(renderer, {
       id: "sidebar",
-      width: SIDEBAR_WIDTH,
+      width: sidebarWidthFor(renderer.width),
       height: "100%",
       flexShrink: 0,
       border: ["left"],
@@ -365,25 +371,40 @@ export class Shell {
 
   // The hints that fit beside the status, most useful first: a small window drops the last ones.
   private fitting(keys: KeyHint[]): KeyHint[] {
-    const frame = Math.min(this.renderer.width, this.sidebar.visible ? FRAME_WIDTH : TEXT_WIDTH);
-    const room = frame - 6 - this.status.plainText.length;
+    const canToggleRail =
+      this.renderer.width >= SIDEBAR_FROM && this.sidebar.getChildren().length > 0;
+    const all: KeyHint[] = canToggleRail ? [...keys, ["ctrl-b", "panel"]] : keys;
+    const room = this.renderer.width - 6 - this.status.plainText.length;
     let used = 0;
-    return keys.filter(([key, does]) => {
+    return all.filter(([key, does]) => {
       used += key.length + does.length + 4;
       return used <= room + 3;
     });
   }
 
-  // Fit the window: the sidebar shows when there is one and it has room, else the header shows; the
-  // stage keeps its share of the rows.
+  // Fit the window: full 100% terminal width, responsive 70/30 right rail (collapsible via Ctrl+B).
   private readonly arrange = (): void => {
-    const wide = this.renderer.width >= SIDEBAR_FROM && this.sidebar.getChildren().length > 0;
-    this.frame.maxWidth = wide ? FRAME_WIDTH : TEXT_WIDTH;
+    const hasSidebar = this.sidebar.getChildren().length > 0;
+    const wide = this.renderer.width >= SIDEBAR_FROM && hasSidebar && !this.sidebarHidden;
+    this.sidebar.width = sidebarWidthFor(this.renderer.width);
     this.sidebar.visible = wide;
     this.header.visible = !wide;
     this.stage.maxHeight = stageRows(this.renderer.height);
     this.showFocus();
   };
+
+  // Current inner text width of the right rail (for building responsive skill-map columns).
+  sidebarTextWidth(): number {
+    return Math.max(32, sidebarWidthFor(Math.max(this.renderer.width, SIDEBAR_FROM)) - 4);
+  }
+
+  // Toggle the right rail on/off (`Ctrl+B`). Returns whether the sidebar is now visible.
+  toggleSidebar(): boolean {
+    this.sidebarHidden = !this.sidebarHidden;
+    this.arrange();
+    this.renderer.requestRender();
+    return this.sidebar.visible;
+  }
 
   // The keys that work while neither the composer nor an editor has focus.
   setKeys(keys: KeyHint[]): void {
@@ -490,8 +511,13 @@ export class Shell {
   }
 
   private contentView(content: Content): Renderable {
-    if (content instanceof StyledText)
-      return new TextRenderable(this.renderer, { wrapMode: "word", content });
+    if (content instanceof StyledText) {
+      return new TextRenderable(this.renderer, {
+        wrapMode: "word",
+        maxWidth: PROSE_MEASURE,
+        content,
+      });
+    }
     if ("snippet" in content) return snippetView(this.renderer, content.snippet);
     return "code" in content
       ? codeView(this.renderer, content.code, content.language)
@@ -502,7 +528,7 @@ export class Shell {
   // bright, for the question the learner must answer now; `settle` dims it and takes the bold off its
   // text, so only the open question stands out. `add` puts more parts in the block, and brings them into
   // view.
-  printBlock(parts: Content[], open = false): Block {
+  printBlock(parts: Content[], open = false, accentColor = theme.accent): Block {
     const block = new BoxRenderable(this.renderer, {
       flexDirection: "column",
       width: "100%",
@@ -510,7 +536,7 @@ export class Shell {
       marginTop: 1,
       border: ["left"],
       customBorderChars: BAR,
-      borderColor: open ? theme.accent : theme.border,
+      borderColor: open ? accentColor : theme.border,
       paddingLeft: 1,
     });
     const shown: { part: Content; view: Renderable }[] = [];
@@ -546,12 +572,79 @@ export class Shell {
     if (this.input) this.input.placeholder = text;
   }
 
+  // Append live streamed prose tokens into an ephemeral preview block. Re-renders Markdown fenced
+  // code blocks with `#16` syntax highlighting as they stream. Cleared automatically before any
+  // authoritative `track` / `text` / `notice` or on `stream_reset` (refused turns leave no ghost).
+  appendStream(streamId: string, delta: string): void {
+    if (delta.length === 0) return;
+    if (this.stream && this.stream.id !== streamId) this.clearStream();
+    if (!this.stream) {
+      // Hide the generic spinner as soon as live tokens begin streaming (still re-shown if status arrives).
+      this.setThinking(false);
+      const box = new BoxRenderable(this.renderer, {
+        flexDirection: "column",
+        width: "100%",
+        flexShrink: 0,
+        marginTop: 1,
+        border: ["left"],
+        customBorderChars: BAR,
+        borderColor: theme.accent,
+        paddingLeft: 1,
+      });
+      this.transcript.add(box);
+      this.stream = { id: streamId, text: "", box };
+    }
+    this.stream.text += delta;
+    const { box, text } = this.stream;
+    for (const child of box.getChildren()) {
+      box.remove(child);
+      child.destroyRecursively();
+    }
+    for (const seg of splitFencedCode(text)) {
+      const view =
+        seg.kind === "snippet"
+          ? snippetView(this.renderer, seg.snippet)
+          : new TextRenderable(this.renderer, {
+              wrapMode: "word",
+              maxWidth: PROSE_MEASURE,
+              content: prose(seg.text),
+            });
+      view.width = "100%";
+      view.flexShrink = 0;
+      box.add(view);
+    }
+    this.transcript.scrollTo(Number.POSITIVE_INFINITY);
+    this.renderer.requestRender();
+  }
+
+  // Remove the ephemeral streaming preview block (called on `stream_reset` or before authoritative paint).
+  clearStream(streamId?: string): void {
+    if (!this.stream) return;
+    if (streamId !== undefined && this.stream.id !== streamId) return;
+    this.transcript.remove(this.stream.box);
+    this.stream.box.destroyRecursively();
+    this.stream = undefined;
+    this.renderer.requestRender();
+  }
+
+  // Update the live status text on the thinking spinner (e.g. "Building diagram…", "Grading…").
+  setThinkingStatus(label: string): void {
+    const clean = label.replace(/[….]+\s*$/, "");
+    if (!this.thinking) this.setThinking(true);
+    this.thinkingLabel = clean;
+    if (this.thinkingClock) {
+      this.thinkingClock.content = this.thinkingContent();
+      this.renderer.requestRender();
+    }
+  }
+
   // Show / remove the thinking line: the spinner and how long the wait is. One ticker turns the spinner
   // and advances the clock. Idempotent: (true) twice keeps the one line and its running clock; (false)
   // with none is a no-op.
   setThinking(on: boolean): void {
     if (on) {
       if (this.thinking) return;
+      this.thinkingLabel = "The tutor is thinking";
       this.thinkingSince = this.clock();
       this.spinnerFrame = 0;
       this.noProgressWarned = false;
@@ -572,6 +665,7 @@ export class Shell {
       return;
     }
     this.stopTicker();
+    this.thinkingLabel = "The tutor is thinking";
     if (!this.thinking) return;
     this.transcript.remove(this.thinking);
     this.thinking.destroyRecursively();
@@ -584,7 +678,7 @@ export class Shell {
     const seconds = Math.max(0, Math.floor((this.clock() - this.thinkingSince) / 1000));
     return new StyledText([
       fg(theme.accent)(`${SPINNER_FRAMES[this.spinnerFrame]} `),
-      fg(theme.muted)(`The tutor is thinking… ${seconds}s`),
+      fg(theme.muted)(`${this.thinkingLabel}… ${seconds}s`),
     ]);
   }
 
@@ -613,6 +707,7 @@ export class Shell {
   // eternal "thinking…". Clears the thinking line first (the wait is over, badly), then appends the
   // line: red (theme.wrong) for an error, dim (theme.muted) for info.
   showNotice(text: string, level: "error" | "info"): void {
+    this.clearStream();
     this.setThinking(false);
     const error = level === "error";
     this.printLine(prose(text, false, error ? theme.wrong : theme.muted), {

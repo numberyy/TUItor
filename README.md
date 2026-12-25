@@ -32,9 +32,11 @@ model call itself.
   network-free rootless Podman containers (`--pull=never`). For any language (Python, C/C++, CUDA,
   Rust, Go, SQL, Bash and more), questions can carry numbered, syntax-highlighted code snippets
   (with zero network grammar fetches) that stay on your offline review cards.
-- **It shows pictures and formulas.** A question can have a curve, a tree, a network, a drawing or a
-  formula. You see a real picture in kitty and Ghostty; tmux and other terminals show it in coarse
-  blocks with the data in words, and a formula as text.
+- **It shows crisp visuals everywhere.** Explanations and questions can carry memory/pipeline `blocks`,
+  `graph` trees/DAGs, `plot` curves, `formula` TeX, or `drawing` SVGs. Direct kitty and Ghostty
+  render full PNGs; `tmux`, SSH, and standard terminals render crisp native Unicode box-drawing and
+  2×4 Braille charts instead of blurry half-block pixels. Press `Ctrl+B` anytime to toggle the right
+  skill-map rail across the full-width streaming TUI.
 - **It's local-first.** Learner data never leaves your machine — the only egress is the LLM API call.
   `tuitor forget` deletes a course and everything under it.
 

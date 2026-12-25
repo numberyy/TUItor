@@ -109,6 +109,10 @@ export async function startLiveSession(conn: Conn, session: string): Promise<Liv
       stop();
       return;
     }
+    if (key.ctrl && key.name === "b") {
+      shell.toggleSidebar();
+      return;
+    }
     const widget = driver.active();
     if (widget?.focused === true) {
       if (key.name === "escape" || (key.name === "tab" && key.shift === true)) {
