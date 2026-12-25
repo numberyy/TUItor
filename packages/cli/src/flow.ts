@@ -221,7 +221,12 @@ export async function learn(
   // The level the Track aims for (`--mastery` → 5). Omitted ⇒ the Track keeps its own (4 when new).
   targetLevel?: number,
   sources?: TrackSource[],
-  extra?: { focusConcept?: string; allowExec?: boolean },
+  extra?: {
+    focusConcept?: string;
+    allowExec?: boolean;
+    allowedPaths?: string[];
+    allowedUrls?: string[];
+  },
 ): Promise<{
   track: string;
   session: string;
@@ -260,6 +265,12 @@ export async function learn(
         ...(sources && sources.length > 0 ? { sources } : {}),
         ...(extra?.focusConcept ? { focusConcept: extra.focusConcept } : {}),
         ...(extra?.allowExec ? { allowExec: true } : {}),
+        ...(extra?.allowedPaths && extra.allowedPaths.length > 0
+          ? { allowedPaths: extra.allowedPaths }
+          : {}),
+        ...(extra?.allowedUrls && extra.allowedUrls.length > 0
+          ? { allowedUrls: extra.allowedUrls }
+          : {}),
       },
       deps.clock(),
     ),

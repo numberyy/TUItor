@@ -8,6 +8,18 @@ first version to expose a public protocol surface worth tracking.
 
 ### Added
 
+- **Hardened on-demand world tools (`@tuitor/tools`) & bounded multi-step tool loop (PR 3, ADR-0042).**
+  Extracts shared QuickJS WASM `Sandbox` into `@tuitor/tools` alongside code-enforced read-only
+  tools: `read_file` & `search_files` (strictly gated to user-named paths/dirs via `realpathSync`,
+  blocking symlink escapes, dotfiles, `.gitignore`, and secret/key files; direct-disk line/PDF
+  slicing, 4,000-char cap), `fetch_web` (strictly gated to verbatim user-typed URLs + same-host
+  redirects + DNS-resolved SSRF blocklist covering localhost, RFC1918, Tailscale `100.64.0.0/10`,
+  metadata `169.254.169.254`, IPv6 local/mapped; HTML→Markdown, YouTube captions + `yt-dlp` /
+  honest paste fallback, dumb 24 h auto-evicted disk byte cache, zero SourceStore DB), and
+  `recall_knowledge` (cross-course lookup). Normal turns remain 1 model call (ADR-0031); turns
+  invoking external tools cap at max 2 parallel read steps, 25 s tool timeout, and Tool Result
+  Clearing at ~11,000 chars. Unifies `--file` / `--dir` / `--diff` as thin allowlist aliases over
+  on-demand `read_file` & `search_files`.
 - **Full-width streaming TUI, `Ctrl+B` rail, and crisp native `tmux` Unicode visuals (PR 2).**
   Spans 100% of terminal width with a responsive 70/30 right rail (collapsible via `Ctrl+B`,
   auto-collapsing below 100 cols) and a comfortable ~100-col prose measure while visuals, code

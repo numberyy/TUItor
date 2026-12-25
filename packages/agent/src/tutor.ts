@@ -1,5 +1,6 @@
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
-import { type Digest, type DispatchResponse, TrackState } from "@tuitor/schemas";
+import type { AssistantMessage, Message, Tool } from "@earendil-works/pi-ai";
+import { type Digest, type DispatchResponse, KnowledgeOverview, TrackState } from "@tuitor/schemas";
+import type { FetchWebOptions } from "@tuitor/tools";
 import { type ModelCall, type ModelStreamEvent, SignInRejected, usageOf } from "./model";
 import type { AgentPort, EmitTurnMove } from "./port";
 import {
@@ -9,6 +10,14 @@ import {
   TUTOR_TOOL,
   TUTOR_TOOL_NAME,
 } from "./turn-prompt";
+import {
+  buildWorldToolContext,
+  clearOldToolResults,
+  executeWorldToolCall,
+  MAX_READ_STEPS,
+  statusLabelForWorldTool,
+  WORLD_TOOL_NAMES,
+} from "./world-tools";
 
 // The model adapter of the Socratic loop (spec 12 §6). It keeps no state between wakes: on every wake
 // (and once at start) it reads the Track's state from the daemon, and if the tutor owes a turn it asks
@@ -29,6 +38,10 @@ export type TutorDeps = {
   // Wall time for each move: one wake spans seconds of model calls, and the journal measures how long
   // the learner waited from these stamps.
   now: () => number;
+  // Optional overrides for PR 3 world tools (used by deterministic security/agent tests).
+  cwd?: string;
+  fetchWebOptions?: FetchWebOptions;
+  toolTimeoutMs?: number;
 };
 
 type Failure = { ok: false; problem: string; fix?: string };
@@ -94,48 +107,105 @@ export class TutorAgent implements AgentPort {
     const content = problem
       ? `${block}\n\nYour last reply was not used: ${problem}\nCall ${TUTOR_TOOL_NAME} exactly once, fixed.`
       : block;
-    const streamId = `s${++this.streamSeq}`;
-    const streamer = this.createStreamer(emit, streamId, "explain");
-    const reply = await this.ask(
-      emit,
-      {
-        systemPrompt: TUTOR_SYSTEM_PROMPT,
-        messages: [{ role: "user", content, timestamp: this.deps.now() }],
-        tools: [TUTOR_TOOL],
+    const worldCtx = buildWorldToolContext(state, this.deps.cwd);
+    const messages: Message[] = [{ role: "user", content, timestamp: this.deps.now() }];
+    const worldDeps = {
+      fetchWebOptions: this.deps.fetchWebOptions,
+      timeoutMs: this.deps.toolTimeoutMs,
+      readKnowledgeOverview: async (): Promise<KnowledgeOverview | undefined> => {
+        const res = await this.call(emit, "knowledgeOverview", {});
+        if (res.result.outcome !== "ok") return undefined;
+        return KnowledgeOverview.parse(res.result.value);
       },
-      streamer.onEvent,
-    );
-    await streamer.drain();
-    if (!reply.ok) {
-      await streamer.resetIfSent();
-      return reply;
-    }
-    const calls = reply.message.content.filter((c) => c.type === "toolCall");
-    const call = calls[0];
-    if (calls.length !== 1 || call === undefined || call.name !== TUTOR_TOOL_NAME) {
+    };
+
+    // Normal turns with no world tools stay strictly 1 model call (ADR-0031).
+    // When user-named paths/URLs or cross-course recall apply, allow at most MAX_READ_STEPS (2)
+    // parallel read-only tool steps before stripping read tools so step 3 MUST call `tutor_turn`.
+    const maxSteps = worldCtx.tools.length > 0 ? MAX_READ_STEPS : 0;
+
+    for (let step = 0; step <= maxSteps; step++) {
+      const canUseWorldTools = worldCtx.tools.length > 0 && step < maxSteps;
+      const tools: Tool[] = canUseWorldTools
+        ? [TUTOR_TOOL as Tool, ...worldCtx.tools]
+        : [TUTOR_TOOL as Tool];
+      const streamId = `s${++this.streamSeq}`;
+      const streamer = this.createStreamer(emit, streamId, "explain");
+      const pruned = clearOldToolResults(messages);
+      const reply = await this.ask(
+        emit,
+        {
+          systemPrompt: TUTOR_SYSTEM_PROMPT,
+          messages: pruned,
+          tools,
+        },
+        streamer.onEvent,
+      );
+      await streamer.drain();
+      if (!reply.ok) {
+        await streamer.resetIfSent();
+        return reply;
+      }
+
+      const calls = reply.message.content.filter((c) => c.type === "toolCall");
+      const tutorCalls = calls.filter((c) => c.name === TUTOR_TOOL_NAME);
+      const readCalls = calls.filter((c) => WORLD_TOOL_NAMES.has(c.name));
+
+      // Execute parallel read-only world tool calls if permitted on this step and no tutor_turn yet.
+      if (canUseWorldTools && tutorCalls.length === 0 && readCalls.length > 0) {
+        await streamer.resetIfSent();
+        messages.push(reply.message);
+        const firstRead = readCalls[0];
+        if (firstRead) {
+          await this.call(emit, "agentStatus", {
+            label: statusLabelForWorldTool(firstRead.name, firstRead.arguments ?? {}),
+          }).catch(() => {});
+        }
+        const results = await Promise.all(
+          readCalls.map(async (rc) => {
+            const out = await executeWorldToolCall(rc, worldCtx, worldDeps);
+            return {
+              role: "toolResult" as const,
+              toolCallId: rc.id,
+              toolName: rc.name,
+              content: [{ type: "text" as const, text: out.text }],
+              isError: out.isError,
+              timestamp: this.deps.now(),
+            };
+          }),
+        );
+        messages.push(...results);
+        continue;
+      }
+
+      const call = tutorCalls[0];
+      if (calls.length !== 1 || call === undefined || call.name !== TUTOR_TOOL_NAME) {
+        await streamer.resetIfSent();
+        return {
+          ok: false,
+          problem: `expected one ${TUTOR_TOOL_NAME} call, got ${calls.length === 0 ? "none" : calls.map((c) => c.name).join(", ")}`,
+        };
+      }
+      if (call.argumentsError) {
+        await streamer.resetIfSent();
+        return { ok: false, problem: call.argumentsError };
+      }
+      const ackNotes = state.pendingNotes?.length ?? 0;
+      const res = await this.call(emit, "tutorTurn", {
+        ...call.arguments,
+        turn: state.turns + 1,
+        ...(ackNotes > 0 ? { ackNotes } : {}),
+      });
+      if (res.result.outcome === "ok") return { ok: true };
       await streamer.resetIfSent();
       return {
         ok: false,
-        problem: `expected one ${TUTOR_TOOL_NAME} call, got ${calls.length === 0 ? "none" : calls.map((c) => c.name).join(", ")}`,
+        problem:
+          res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message,
       };
     }
-    if (call.argumentsError) {
-      await streamer.resetIfSent();
-      return { ok: false, problem: call.argumentsError };
-    }
-    const ackNotes = state.pendingNotes?.length ?? 0;
-    const res = await this.call(emit, "tutorTurn", {
-      ...call.arguments,
-      turn: state.turns + 1,
-      ...(ackNotes > 0 ? { ackNotes } : {}),
-    });
-    if (res.result.outcome === "ok") return { ok: true };
-    await streamer.resetIfSent();
-    return {
-      ok: false,
-      problem:
-        res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message,
-    };
+
+    return { ok: false, problem: `exceeded max read steps without calling ${TUTOR_TOOL_NAME}` };
   }
 
   private async answerSide(digest: Digest, state: TrackState, emit: EmitTurnMove): Promise<void> {

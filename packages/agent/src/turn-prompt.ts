@@ -258,6 +258,16 @@ export function stateBlock(state: TrackState, frozenPrefix?: SessionProfilePrefi
   if (state.runnableLanguages && state.runnableLanguages.length > 2) {
     lines.push(`Executable code languages: ${state.runnableLanguages.join(", ")}`);
   }
+  if (state.allowedPaths && state.allowedPaths.length > 0) {
+    lines.push(
+      `Allowed local paths (inspect on demand with read_file/search_files): ${state.allowedPaths.join(", ")}`,
+    );
+  }
+  if (state.allowedUrls && state.allowedUrls.length > 0) {
+    lines.push(
+      `Allowed learner URLs (inspect on demand with fetch_web): ${state.allowedUrls.join(", ")}`,
+    );
+  }
 
   const older = state.exchanges.slice(0, -EXCHANGE_WINDOW).filter((e) => e.retestOf === undefined);
   if (older.length > 0) lines.push("", "Earlier turns (oldest first):", ...older.map(olderLine));

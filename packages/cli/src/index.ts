@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   type DispatchResponse,
   KnowledgeOverview,
@@ -9,6 +10,7 @@ import {
   TrackExport,
   TrackSummary,
 } from "@tuitor/schemas";
+import { extractUserPaths, extractUserUrls } from "@tuitor/tools";
 import { runLogin, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
 import { type Conn, call, connectOrSpawn, disconnect, subscribeLive } from "./client";
 import { formatTrackMarkdown } from "./export";
@@ -273,6 +275,13 @@ export async function runLearn(
   if (!effectiveTopic) {
     throw new Error('give a topic or --file / --dir / --diff (e.g. tuitor learn "Binary search")');
   }
+  const cwd = process.cwd();
+  const allowedPaths = [
+    ...(opts.files ?? []).map((f) => resolve(cwd, f)),
+    ...(opts.dir !== undefined ? [resolve(cwd, opts.dir)] : []),
+    ...extractUserPaths([topic], cwd),
+  ];
+  const allowedUrls = extractUserUrls([topic]);
   const deps = liveDeps();
   const session = deps.sessionId();
   const conn = await connectOrSpawn(env);
@@ -284,7 +293,7 @@ export async function runLearn(
     { ...deps, sessionId: () => session },
     opts.mastery ? 5 : undefined,
     loaded?.sources,
-    { focusConcept: opts.focus, allowExec: opts.allowExec },
+    { focusConcept: opts.focus, allowExec: opts.allowExec, allowedPaths, allowedUrls },
   );
   const notices = [
     ...(loaded ? [loaded.notice] : []),

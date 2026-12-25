@@ -455,6 +455,11 @@ export const TrackState = z.object({
   runnableLanguages: z.array(RunLanguage).optional(),
   weakest: z.array(WeakArea),
   sources: z.array(TrackSource).optional(),
+  // Code-enforced session allowlists from user CLI flags / verbatim topic (Spec 20 PR 3).
+  allowedPaths: z.array(z.string().min(1)).optional(),
+  allowedUrls: z.array(z.string().min(1)).optional(),
+  // True when the learner has >1 course in SQLite (enables optional `recall_knowledge` tool).
+  hasOtherTracks: z.boolean().optional(),
   preferences: z.array(Preference).optional(),
   anchors: z.array(ProfileAnchor).optional(),
   pendingNotes: z.array(z.string()).optional(),

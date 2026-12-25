@@ -12,6 +12,7 @@
   "dependencies": {
     "@tuitor/orchestrator": "workspace:*",
     "@tuitor/picture": "workspace:*",
-    "@tuitor/schemas": "workspace:*"
+    "@tuitor/schemas": "workspace:*",
+    "@tuitor/tools": "workspace:*"
   }
 }

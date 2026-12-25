@@ -18,6 +18,7 @@ const DAY_MS = 24 * 3600_000;
 // the 1000 input tokens came from the cache.
 export type Reply =
   | { turn: object; cached?: number; streamChunks?: number }
+  | { toolCalls: { name: string; arguments: object }[]; cached?: number }
   | { text: string; streamChunks?: number }
   | { status: number; message: string };
 export type ModelRequest = { authorization: string | null; body: Record<string, unknown> };
@@ -31,6 +32,35 @@ export function token(name: string): string {
 function respond(reply: Reply, n: number): Response {
   if ("status" in reply) {
     return Response.json({ error: { message: reply.message } }, { status: reply.status });
+  }
+  if ("toolCalls" in reply) {
+    const usage = {
+      input_tokens: 1000,
+      input_tokens_details: { cached_tokens: reply.cached ?? 0 },
+      output_tokens: 80,
+      total_tokens: 1080,
+    };
+    const events: object[] = [{ type: "response.created", response: { id: `r${n}` } }];
+    reply.toolCalls.forEach((tc, idx) => {
+      const item = {
+        type: "function_call",
+        id: `fc_${n}_${idx}`,
+        call_id: `call_${n}_${idx}`,
+        name: tc.name,
+        arguments: JSON.stringify(tc.arguments),
+      };
+      events.push(
+        { type: "response.output_item.added", output_index: idx, item: { ...item, arguments: "" } },
+        { type: "response.output_item.done", output_index: idx, item },
+      );
+    });
+    events.push({
+      type: "response.completed",
+      response: { id: `r${n}`, status: "completed", usage },
+    });
+    return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
+      headers: { "content-type": "text/event-stream" },
+    });
   }
   const argsJson = "turn" in reply ? JSON.stringify(reply.turn) : undefined;
   const item =

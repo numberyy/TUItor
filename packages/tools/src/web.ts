@@ -1,0 +1,624 @@
+import { createHash } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { isIP } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Code-enforced web/article/ArXiv/GitHub/YouTube fetcher (Spec 20 PR 3).
+// Security invariants enforced strictly in code (never delegated to LLM prompts):
+// 1. ONLY URLs that appeared verbatim in the user's topic or messages are fetchable (`UrlScope`).
+//    Prompt-injection links inside fetched pages can NEVER trigger egress to another URL.
+// 2. DNS-resolved SSRF blocklist rejects loopback (127/8, ::1), RFC1918 (10/8, 172.16/12, 192.168/16),
+//    Tailscale/CGNAT (100.64/10), link-local & cloud metadata (169.254/16, fe80::/10), ULA (fc00::/7),
+//    IPv4-mapped IPv6 addresses, and non-http/https schemes on BOTH initial request AND every redirect hop.
+// 3. Manual redirect handling follows only same-host redirects (or youtu.be -> youtube.com), max 3 hops.
+// 4. Dumb 24h TTL auto-evicted byte cache in $XDG_CACHE_HOME/tuitor/web/ — ZERO SourceStore DB!
+
+export const MAX_WEB_CHARS = 3_500;
+export const MAX_WEB_BYTES = 2 * 1024 * 1024; // 2 MiB raw download cap
+export const WEB_TIMEOUT_MS = 25_000;
+export const WEB_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const MAX_REDIRECTS = 3;
+
+export type DnsLookupFn = (hostname: string) => Promise<{ address: string; family: number }[]>;
+
+const defaultLookup: DnsLookupFn = (hostname) => dnsLookup(hostname, { all: true });
+
+// Check whether a single IPv4 or IPv6 address belongs to any private, loopback, Tailscale/CGNAT,
+// link-local/metadata, multicast, or reserved range.
+export function isBlockedIp(raw: string): boolean {
+  const ip = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  const version = isIP(ip);
+  if (version === 0) return true; // Invalid IP -> fail closed!
+
+  if (version === 4) {
+    return isBlockedIpv4(ip);
+  }
+
+  // IPv6 checks
+  const stripped = ip.split("%")[0] ?? ip;
+  if (stripped === "::" || stripped === "::1") return true;
+
+  // Handle IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
+  if (stripped.startsWith("::ffff:")) {
+    const tail = stripped.slice("::ffff:".length);
+    if (isIP(tail) === 4) return isBlockedIpv4(tail);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (hexMatch) {
+      const hi = Number.parseInt(hexMatch[1] ?? "0", 16);
+      const lo = Number.parseInt(hexMatch[2] ?? "0", 16);
+      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isBlockedIpv4(v4);
+    }
+    return true;
+  }
+
+  // Expand first 16-bit hextet for prefix checks:
+  // fc00::/7 (Unique Local Addresses: fc00..fdff)
+  // fe80::/10 (Link-Local: fe80..febf)
+  // ff00::/8 (Multicast: ff00..ffff)
+  // 0000::/8 (unspecified / deprecated IPv4-compatible)
+  const firstHex = stripped.startsWith(":")
+    ? 0
+    : Number.parseInt(stripped.split(":")[0] ?? "0", 16);
+  if (!Number.isFinite(firstHex)) return true;
+  if ((firstHex & 0xff00) === 0x0000) return true; // 0000::/8
+  if ((firstHex & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((firstHex & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((firstHex & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  return false;
+}
+
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split(".").map((n) => Number.parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a = 0, b = 0] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (Tailscale / CGNAT!)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
+  if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return true; // IETF / TEST-NET-1
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking 198.18.0.0/15
+  if (a >= 224) return true; // Multicast (224/4) & reserved (240/4)
+  return false;
+}
+
+const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
+
+// Validate scheme, hostname, and DNS-resolved IP addresses against the SSRF blocklist.
+export async function assertSafePublicUrl(
+  rawUrl: string,
+  lookupFn: DnsLookupFn = defaultLookup,
+): Promise<{ ok: true; url: URL } | { ok: false; error: string }> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return { ok: false, error: `invalid URL: "${rawUrl}"` };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return { ok: false, error: `blocked URL scheme "${url.protocol}" (only http/https allowed)` };
+  }
+  if (url.username || url.password) {
+    return { ok: false, error: "URLs with embedded credentials are blocked" };
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  ) {
+    return { ok: false, error: `blocked private/local host "${host}"` };
+  }
+  if (isIP(host) !== 0) {
+    if (isBlockedIp(host)) {
+      return { ok: false, error: `blocked private/reserved IP address "${host}"` };
+    }
+    return { ok: true, url };
+  }
+  let records: { address: string; family: number }[];
+  try {
+    records = await lookupFn(host);
+  } catch (e) {
+    return { ok: false, error: `DNS lookup failed for "${host}": ${(e as Error).message}` };
+  }
+  if (records.length === 0) {
+    return { ok: false, error: `DNS returned no addresses for "${host}"` };
+  }
+  for (const rec of records) {
+    if (isBlockedIp(rec.address)) {
+      return {
+        ok: false,
+        error: `SSRF blocked: "${host}" resolved to private/reserved IP ${rec.address}`,
+      };
+    }
+  }
+  return { ok: true, url };
+}
+
+export function normalizeUrlKey(raw: string): string | undefined {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+    u.hash = "";
+    // Normalize trailing slash on bare origins.
+    return u.toString().replace(/\/$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+export type UrlScope = {
+  readonly allowed: ReadonlySet<string>;
+};
+
+export function createUrlScope(urls: readonly string[]): UrlScope {
+  const allowed = new Set<string>();
+  for (const raw of urls) {
+    const key = normalizeUrlKey(raw);
+    if (key) allowed.add(key);
+  }
+  return { allowed };
+}
+
+// Extract verbatim http(s) URLs explicitly typed by the user in their topic or messages.
+export function extractUserUrls(texts: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const text of texts) {
+    const matches = text.match(/https?:\/\/[^\s<>'"`]+/gi) ?? [];
+    for (const raw of matches) {
+      const cleaned = raw.replace(/[),.;:!?]+$/, "");
+      const key = normalizeUrlKey(cleaned);
+      if (key && !seen.has(key)) {
+        seen.add(key);
+        out.push(cleaned);
+      }
+    }
+  }
+  return out;
+}
+
+function sameRedirectFamily(fromHost: string, toHost: string): boolean {
+  const a = fromHost.toLowerCase().replace(/^www\./, "");
+  const b = toHost.toLowerCase().replace(/^www\./, "");
+  if (a === b) return true;
+  if (a === "youtu.be" && (b === "youtube.com" || b === "m.youtube.com")) return true;
+  if (a === "arxiv.org" && b === "export.arxiv.org") return true;
+  if (a === "github.com" && b === "raw.githubusercontent.com") return true;
+  return false;
+}
+
+// --- Dumb 24h TTL Auto-Evicted Byte Cache (ZERO SourceStore DB!) --------------------------------
+
+function cacheDirFor(overrideDir?: string): string {
+  if (overrideDir) return overrideDir;
+  const xdg = process.env.XDG_CACHE_HOME;
+  if (xdg && xdg.trim().length > 0) return join(xdg, "tuitor", "web");
+  const home = homedir();
+  return home ? join(home, ".cache", "tuitor", "web") : join(tmpdir(), "tuitor-web-cache");
+}
+
+function cachePathFor(urlKey: string, dir: string): string {
+  const hash = createHash("sha256").update(urlKey).digest("hex").slice(0, 32);
+  return join(dir, `${hash}.json`);
+}
+
+type CachedEntry = {
+  url: string;
+  fetchedAtMs: number;
+  title: string;
+  outline: string[];
+  text: string;
+};
+
+function readCache(urlKey: string, dir: string, nowMs: number): CachedEntry | undefined {
+  const file = cachePathFor(urlKey, dir);
+  if (!existsSync(file)) return undefined;
+  try {
+    const st = statSync(file);
+    if (nowMs - st.mtimeMs > WEB_CACHE_TTL_MS) {
+      rmSync(file, { force: true });
+      return undefined;
+    }
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as CachedEntry;
+    if (nowMs - parsed.fetchedAtMs > WEB_CACHE_TTL_MS) {
+      rmSync(file, { force: true });
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeCache(urlKey: string, entry: CachedEntry, dir: string, nowMs: number): void {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(cachePathFor(urlKey, dir), JSON.stringify(entry), { mode: 0o600 });
+    // Opportunistically evict expired cache entries (> 24h) so cache stays bounded and dumb.
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      const p = join(dir, name);
+      try {
+        if (nowMs - statSync(p).mtimeMs > WEB_CACHE_TTL_MS) rmSync(p, { force: true });
+      } catch {}
+    }
+  } catch {
+    // Cache failures are non-fatal.
+  }
+}
+
+// --- HTML & YouTube Extraction ------------------------------------------------------------------
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number.parseInt(n, 10)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(Number.parseInt(h, 16)));
+}
+
+export function htmlToMarkdown(html: string): { title: string; outline: string[]; text: string } {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  const title = titleMatch
+    ? decodeEntities(titleMatch[1] ?? "")
+        .replace(/\s+/g, " ")
+        .trim()
+    : "";
+
+  let cleaned = html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|svg|nav|footer|aside|header)[^>]*>[\s\S]*?<\/\1>/gi, "\n");
+
+  const outline: string[] = [];
+  cleaned = cleaned.replace(
+    /<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi,
+    (_, lvl: string, inner: string) => {
+      const heading = decodeEntities(inner.replace(/<[^>]+>/g, " "))
+        .replace(/\s+/g, " ")
+        .trim();
+      if (heading && outline.length < 25) outline.push(`${"#".repeat(Number(lvl))} ${heading}`);
+      return `\n\n${"#".repeat(Number(lvl))} ${heading}\n\n`;
+    },
+  );
+
+  cleaned = cleaned
+    .replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, inner: string) => {
+      const code = decodeEntities(inner.replace(/<[^>]+>/g, "")).trim();
+      return `\n\n\`\`\`\n${code}\n\`\`\`\n\n`;
+    })
+    .replace(/<li[^>]*>/gi, "\n- ")
+    .replace(/<\/(p|div|section|article|tr|blockquote)>/gi, "\n\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ");
+
+  const text = decodeEntities(cleaned)
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+
+  return { title, outline, text };
+}
+
+export function extractYoutubeVideoId(url: URL): string | undefined {
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  if (host === "youtu.be") {
+    const id = url.pathname.slice(1).split("/")[0] ?? "";
+    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : undefined;
+  }
+  if (host === "youtube.com" || host === "m.youtube.com") {
+    const v = url.searchParams.get("v");
+    if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+    const m = /^\/(shorts|embed|live)\/([A-Za-z0-9_-]{11})/.exec(url.pathname);
+    if (m?.[2]) return m[2];
+  }
+  return undefined;
+}
+
+function parseTimedTextXml(xml: string): string {
+  const lines: string[] = [];
+  const regex = /<text[^>]*start="([^"]+)"[^>]*>([\s\S]*?)<\/text>/gi;
+  for (const m of xml.matchAll(regex)) {
+    const secs = Math.floor(Number.parseFloat(m[1] ?? "0"));
+    const mm = String(Math.floor(secs / 60)).padStart(2, "0");
+    const ss = String(secs % 60).padStart(2, "0");
+    const body = decodeEntities((m[2] ?? "").replace(/<[^>]+>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (body) lines.push(`[${mm}:${ss}] ${body}`);
+  }
+  return lines.join("\n");
+}
+
+function tryYtDlpTranscript(videoId: string): string | undefined {
+  const tmpDir = join(tmpdir(), `tuitor-yt-${videoId}-${Date.now()}`);
+  try {
+    mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+    const proc = Bun.spawnSync(
+      [
+        "yt-dlp",
+        "--skip-download",
+        "--write-subs",
+        "--write-auto-subs",
+        "--sub-lang",
+        "en.*",
+        "--sub-format",
+        "vtt",
+        "-o",
+        join(tmpDir, "cap.%(ext)s"),
+        `https://www.youtube.com/watch?v=${videoId}`,
+      ],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0) return undefined;
+    const vttFile = readdirSync(tmpDir).find((f) => f.endsWith(".vtt"));
+    if (!vttFile) return undefined;
+    const vtt = readFileSync(join(tmpDir, vttFile), "utf8");
+    const lines = vtt
+      .split("\n")
+      .filter(
+        (l) =>
+          l.trim() &&
+          !l.startsWith("WEBVTT") &&
+          !l.startsWith("Kind:") &&
+          !l.startsWith("Language:") &&
+          !/^\d\d:\d\d/.test(l),
+      )
+      .map((l) => l.replace(/<[^>]+>/g, "").trim());
+    // Deduplicate adjacent rolling auto-caption lines.
+    const deduped: string[] = [];
+    for (const l of lines) {
+      if (l && deduped.at(-1) !== l) deduped.push(l);
+    }
+    return deduped.join("\n");
+  } catch {
+    return undefined;
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+// --- Safe Bounded HTTP Fetch --------------------------------------------------------------------
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+export type FetchWebOptions = {
+  lookup?: DnsLookupFn;
+  fetchFn?: FetchLike;
+  cacheDir?: string;
+  nowMs?: number;
+  allowYtDlp?: boolean;
+};
+
+export type FetchWebResult =
+  | {
+      ok: true;
+      url: string;
+      title: string;
+      outline: string[];
+      offset: number;
+      totalChars: number;
+      truncated: boolean;
+      cached: boolean;
+      content: string;
+    }
+  | { ok: false; error: string };
+
+async function readBoundedText(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return await response.text();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    if (total + value.byteLength > MAX_WEB_BYTES) {
+      chunks.push(value.slice(0, MAX_WEB_BYTES - total));
+      await reader.cancel();
+      break;
+    }
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  const merged = new Uint8Array(total);
+  let pos = 0;
+  for (const c of chunks) {
+    merged.set(c, pos);
+    pos += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+async function safeGetText(
+  initialUrl: string,
+  lookupFn: DnsLookupFn,
+  fetchFn: FetchLike,
+): Promise<
+  { ok: true; finalUrl: URL; contentType: string; body: string } | { ok: false; error: string }
+> {
+  let current = initialUrl;
+  let originHost = "";
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const checked = await assertSafePublicUrl(current, lookupFn);
+    if (!checked.ok) return checked;
+    if (hop === 0) {
+      originHost = checked.url.hostname;
+    } else if (!sameRedirectFamily(originHost, checked.url.hostname)) {
+      return {
+        ok: false,
+        error: `redirect blocked: "${originHost}" redirected to different host "${checked.url.hostname}"`,
+      };
+    }
+    let res: Response;
+    try {
+      res = await fetchFn(checked.url.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(WEB_TIMEOUT_MS),
+        headers: { "user-agent": "tuitor/0.5 (local-first learner tutor)" },
+      });
+    } catch (e) {
+      return { ok: false, error: `fetch failed for "${checked.url}": ${(e as Error).message}` };
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) return { ok: false, error: `HTTP ${res.status} redirect with no Location header` };
+      try {
+        current = new URL(loc, checked.url).toString();
+      } catch {
+        return { ok: false, error: `invalid redirect Location "${loc}"` };
+      }
+      continue;
+    }
+    if (!res.ok) {
+      return { ok: false, error: `HTTP ${res.status} fetching "${checked.url}"` };
+    }
+    const contentType = res.headers.get("content-type") ?? "";
+    const body = await readBoundedText(res);
+    return { ok: true, finalUrl: checked.url, contentType, body };
+  }
+  return { ok: false, error: `too many redirects (>${MAX_REDIRECTS})` };
+}
+
+export async function fetchWebSlice(
+  params: { url: string; offset?: number; maxChars?: number },
+  scope: UrlScope,
+  opts: FetchWebOptions = {},
+): Promise<FetchWebResult> {
+  const key = normalizeUrlKey(params.url);
+  if (!key) return { ok: false, error: `invalid or unsupported URL: "${params.url}"` };
+  if (!scope.allowed.has(key)) {
+    return {
+      ok: false,
+      error: `access refused: "${params.url}" was not explicitly typed by the learner`,
+    };
+  }
+
+  const lookupFn = opts.lookup ?? defaultLookup;
+  const fetchFn = opts.fetchFn ?? fetch;
+  const cacheDir = cacheDirFor(opts.cacheDir);
+  const nowMs = opts.nowMs ?? Date.now();
+  const maxChars = Math.min(
+    MAX_WEB_CHARS,
+    Math.max(200, Math.floor(params.maxChars ?? MAX_WEB_CHARS)),
+  );
+  const offset = Math.max(0, Math.floor(params.offset ?? 0));
+
+  // Always run SSRF validation even before reading cache so blocked URLs can never slip through.
+  const precheck = await assertSafePublicUrl(params.url, lookupFn);
+  if (!precheck.ok) return precheck;
+
+  let entry = readCache(key, cacheDir, nowMs);
+  let cached = entry !== undefined;
+
+  if (!entry) {
+    const ytId = extractYoutubeVideoId(precheck.url);
+    const fetched = await safeGetText(precheck.url.toString(), lookupFn, fetchFn);
+    if (!fetched.ok) return fetched;
+
+    if (ytId) {
+      const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(fetched.body);
+      const title = titleMatch
+        ? decodeEntities(titleMatch[1] ?? "")
+            .replace(/\s*-\s*YouTube\s*$/i, "")
+            .trim()
+        : `YouTube ${ytId}`;
+      let transcript: string | undefined;
+      const trackMatch = /"captionTracks":\s*(\[[\s\S]*?\])/.exec(fetched.body);
+      if (trackMatch?.[1]) {
+        try {
+          const tracks = JSON.parse(trackMatch[1]) as { baseUrl?: string; languageCode?: string }[];
+          const preferred =
+            tracks.find((t) => t.languageCode?.startsWith("en") && t.baseUrl) ??
+            tracks.find((t) => t.baseUrl);
+          if (preferred?.baseUrl) {
+            const capUrl = preferred.baseUrl.replace(/\\u0026/g, "&");
+            const cap = await safeGetText(capUrl, lookupFn, fetchFn);
+            if (cap.ok) {
+              const parsed = parseTimedTextXml(cap.body);
+              if (parsed.length > 0) transcript = parsed;
+            }
+          }
+        } catch {
+          // Fall through to yt-dlp fallback.
+        }
+      }
+      if (!transcript && opts.allowYtDlp !== false) {
+        transcript = tryYtDlpTranscript(ytId);
+      }
+      if (!transcript) {
+        return {
+          ok: false,
+          error: `could not fetch captions for YouTube video "${title}" (${ytId}) — captions may be disabled or unavailable. Ask the learner to paste the key excerpt or timestamp notes instead.`,
+        };
+      }
+      entry = { url: key, fetchedAtMs: nowMs, title, outline: ["Transcript"], text: transcript };
+    } else if (
+      fetched.contentType.includes("html") ||
+      /^\s*<!doctype\s+html|<html[\s>]/i.test(fetched.body)
+    ) {
+      const md = htmlToMarkdown(fetched.body);
+      entry = {
+        url: key,
+        fetchedAtMs: nowMs,
+        title: md.title || key,
+        outline: md.outline,
+        text: md.text,
+      };
+    } else {
+      const outline = fetched.body
+        .split("\n")
+        .filter((l) => /^#{1,4}\s+/.test(l))
+        .slice(0, 25);
+      entry = {
+        url: key,
+        fetchedAtMs: nowMs,
+        title: key,
+        outline,
+        text: fetched.body.replace(/\r\n/g, "\n").trim(),
+      };
+    }
+    writeCache(key, entry, cacheDir, nowMs);
+    cached = false;
+  }
+
+  const totalChars = entry.text.length;
+  const safeOffset = Math.min(offset, totalChars);
+  const slice = entry.text.slice(safeOffset, safeOffset + maxChars);
+  const truncated = safeOffset + slice.length < totalChars;
+  return {
+    ok: true,
+    url: entry.url,
+    title: entry.title,
+    outline: entry.outline,
+    offset: safeOffset,
+    totalChars,
+    truncated,
+    cached,
+    content: slice,
+  };
+}

@@ -37,6 +37,14 @@ model call itself.
   render full PNGs; `tmux`, SSH, and standard terminals render crisp native Unicode box-drawing and
   2×4 Braille charts instead of blurry half-block pixels. Press `Ctrl+B` anytime to toggle the right
   skill-map rail across the full-width streaming TUI.
+- **It reads your files and links safely, on demand.** Point a lesson at local code (`--file`,
+  `--dir`, `--diff`, or a path/URL in your topic or message) and the tutor inspects line ranges,
+  searches files, fetches articles/ArXiv/YouTube captions, or recalls your cross-course knowledge
+  on demand (zero SourceStore DB, max 2 read steps per turn; normal turns stay 1 model call).
+  Every boundary is code-enforced: `realpathSync` canonicalization blocks symlink escapes and
+  secrets (`.env`, `.npmrc`, keys), `fetch_web` opens only URLs you typed verbatim, and a
+  DNS-resolved SSRF guard blocks localhost, RFC1918, Tailscale (`100.64.0.0/10`), and cloud
+  metadata (`169.254.169.254`).
 - **It's local-first.** Learner data never leaves your machine — the only egress is the LLM API call.
   `tuitor forget` deletes a course and everything under it.
 
@@ -111,6 +119,7 @@ A Bun + TypeScript monorepo:
 |---|---|
 | `packages/schemas`      | Zod schemas for the Dispatch protocol, the tutor turn, learner profile, course state and live pushes |
 | `packages/orchestrator` | Pure pedagogical policy (`planTurnGuidance`, Expertise-Reversal L0–L5, prerequisite repair, evidence quote verification) |
+| `packages/tools`        | Shared QuickJS WASM sandbox + code-enforced on-demand world tools (`read_file`, `search_files`, `fetch_web` with DNS SSRF guard, `recall_knowledge`) |
 | `packages/daemon`       | `tuitord` — the Registrar (learner memory + teaching rules), Dispatch, FSRS, the sandbox |
 | `packages/picture`  | draws the picture of a question (its data, its TeX or the tutor's SVG) |
 | `packages/agent`    | the `tuitor-agent` process: one model call per learner action (Codex/Anthropic), the scripted adapter |
