@@ -197,6 +197,14 @@ export function createFileScope(allowedPaths: readonly string[], cwd = process.c
   return { files, dirs, cwd };
 }
 
+const PATH_TRAIL_PUNCT = new Set([")", ",", ".", ";", ":", "!", "?", "'", '"', "`"]);
+
+function trimTrailingPathPunct(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && PATH_TRAIL_PUNCT.has(raw[end - 1] ?? "")) end -= 1;
+  return raw.slice(0, end);
+}
+
 // Extract existing local file or directory paths explicitly mentioned verbatim by the user.
 // Ignores URLs and tokens without path separators or file extensions.
 export function extractUserPaths(texts: readonly string[], cwd = process.cwd()): string[] {
@@ -208,7 +216,7 @@ export function extractUserPaths(texts: readonly string[], cwd = process.cwd()):
     const tokens =
       withoutUrls.match(/(?:~\/|\/|\.\.?\/|[A-Za-z0-9._-]+\/)[A-Za-z0-9._/+-]+/g) ?? [];
     for (const raw of tokens) {
-      const cleaned = raw.replace(/[),.;:!?'"`]+$/, "");
+      const cleaned = trimTrailingPathPunct(raw);
       if (!cleaned || cleaned === "/" || cleaned === "." || cleaned === "..") continue;
       const expanded =
         cleaned.startsWith("~/") && process.env.HOME

@@ -178,6 +178,14 @@ export function createUrlScope(urls: readonly string[]): UrlScope {
   return { allowed };
 }
 
+const URL_TRAIL_PUNCT = new Set([")", ",", ".", ";", ":", "!", "?"]);
+
+function trimTrailingUrlPunct(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && URL_TRAIL_PUNCT.has(raw[end - 1] ?? "")) end -= 1;
+  return raw.slice(0, end);
+}
+
 // Extract verbatim http(s) URLs explicitly typed by the user in their topic or messages.
 export function extractUserUrls(texts: readonly string[]): string[] {
   const out: string[] = [];
@@ -185,7 +193,7 @@ export function extractUserUrls(texts: readonly string[]): string[] {
   for (const text of texts) {
     const matches = text.match(/https?:\/\/[^\s<>'"`]+/gi) ?? [];
     for (const raw of matches) {
-      const cleaned = raw.replace(/[),.;:!?]+$/, "");
+      const cleaned = trimTrailingUrlPunct(raw);
       const key = normalizeUrlKey(cleaned);
       if (key && !seen.has(key)) {
         seen.add(key);
@@ -268,51 +276,253 @@ function writeCache(urlKey: string, entry: CachedEntry, dir: string, nowMs: numb
 
 // --- HTML & YouTube Extraction ------------------------------------------------------------------
 
+const NAMED_ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&nbsp;": " ",
+};
+
+// Single-pass entity decoding (never double-unescapes sequences like `&amp;lt;`).
 function decodeEntities(s: string): string {
-  return s
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number.parseInt(n, 10)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(Number.parseInt(h, 16)));
+  return s.replace(/&(?:amp|lt|gt|quot|#39|nbsp|#\d+|#x[0-9a-f]+);/gi, (m) => {
+    const lower = m.toLowerCase();
+    const named = NAMED_ENTITIES[lower];
+    if (named !== undefined) return named;
+    if (lower.startsWith("&#x")) {
+      const code = Number.parseInt(lower.slice(3, -1), 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+    }
+    if (lower.startsWith("&#")) {
+      const code = Number.parseInt(lower.slice(2, -1), 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+    }
+    return m;
+  });
+}
+
+// Linear O(n) HTML/XML tag stripper (never uses nested/backtracking tag regexes).
+function stripAngleTags(input: string, replacement = " "): string {
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const lt = input.indexOf("<", i);
+    if (lt < 0) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, lt);
+    const gt = input.indexOf(">", lt + 1);
+    if (gt < 0) {
+      out += input.slice(lt);
+      break;
+    }
+    out += replacement;
+    i = gt + 1;
+  }
+  return out;
+}
+
+function stripDelimited(input: string, open: string, close: string, replacement: string): string {
+  const lower = input.toLowerCase();
+  const openLower = open.toLowerCase();
+  const closeLower = close.toLowerCase();
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const start = lower.indexOf(openLower, i);
+    if (start < 0) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, start);
+    const end = lower.indexOf(closeLower, start + openLower.length);
+    if (end < 0) {
+      out += replacement;
+      break;
+    }
+    out += replacement;
+    i = end + closeLower.length;
+  }
+  return out;
+}
+
+const SKIP_HTML_TAGS = [
+  "script",
+  "style",
+  "noscript",
+  "svg",
+  "nav",
+  "footer",
+  "aside",
+  "header",
+] as const;
+
+function stripSkippedHtmlBlocks(html: string): string {
+  let cleaned = stripDelimited(html, "<!--", "-->", " ");
+  for (const tag of SKIP_HTML_TAGS) {
+    const lower = cleaned.toLowerCase();
+    const openPrefix = `<${tag}`;
+    const closeToken = `</${tag}`;
+    let out = "";
+    let i = 0;
+    while (i < cleaned.length) {
+      const start = lower.indexOf(openPrefix, i);
+      if (start < 0) {
+        out += cleaned.slice(i);
+        break;
+      }
+      const nextCh = lower[start + openPrefix.length] ?? "";
+      if (
+        nextCh &&
+        nextCh !== ">" &&
+        nextCh !== " " &&
+        nextCh !== "\t" &&
+        nextCh !== "\n" &&
+        nextCh !== "\r" &&
+        nextCh !== "/"
+      ) {
+        out += cleaned.slice(i, start + openPrefix.length);
+        i = start + openPrefix.length;
+        continue;
+      }
+      out += cleaned.slice(i, start);
+      const closeStart = lower.indexOf(closeToken, start + openPrefix.length);
+      if (closeStart < 0) {
+        out += "\n";
+        break;
+      }
+      const closeEnd = lower.indexOf(">", closeStart + closeToken.length);
+      out += "\n";
+      i = closeEnd < 0 ? cleaned.length : closeEnd + 1;
+    }
+    cleaned = out;
+  }
+  return cleaned;
+}
+
+function extractFirstTagInner(html: string, tag: string): string | undefined {
+  const lower = html.toLowerCase();
+  const open = `<${tag}`;
+  const close = `</${tag}`;
+  let pos = 0;
+  while (pos < lower.length) {
+    const start = lower.indexOf(open, pos);
+    if (start < 0) return undefined;
+    const after = lower[start + open.length] ?? "";
+    if (after !== ">" && after !== " " && after !== "\t" && after !== "\n" && after !== "\r") {
+      pos = start + open.length;
+      continue;
+    }
+    const openEnd = lower.indexOf(">", start + open.length);
+    if (openEnd < 0) return undefined;
+    const closeStart = lower.indexOf(close, openEnd + 1);
+    if (closeStart < 0) return undefined;
+    return html.slice(openEnd + 1, closeStart);
+  }
+  return undefined;
+}
+
+function replacePairedTag(html: string, tag: string, render: (inner: string) => string): string {
+  const lower = html.toLowerCase();
+  const open = `<${tag}`;
+  const close = `</${tag}`;
+  let out = "";
+  let i = 0;
+  while (i < html.length) {
+    const start = lower.indexOf(open, i);
+    if (start < 0) {
+      out += html.slice(i);
+      break;
+    }
+    const after = lower[start + open.length] ?? "";
+    if (after !== ">" && after !== " " && after !== "\t" && after !== "\n" && after !== "\r") {
+      out += html.slice(i, start + open.length);
+      i = start + open.length;
+      continue;
+    }
+    const openEnd = lower.indexOf(">", start + open.length);
+    if (openEnd < 0) {
+      out += html.slice(i);
+      break;
+    }
+    const closeStart = lower.indexOf(close, openEnd + 1);
+    if (closeStart < 0) {
+      out += html.slice(i);
+      break;
+    }
+    const closeEnd = lower.indexOf(">", closeStart + close.length);
+    out += html.slice(i, start);
+    out += render(html.slice(openEnd + 1, closeStart));
+    i = closeEnd < 0 ? html.length : closeEnd + 1;
+  }
+  return out;
 }
 
 export function htmlToMarkdown(html: string): { title: string; outline: string[]; text: string } {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  const title = titleMatch
-    ? decodeEntities(titleMatch[1] ?? "")
-        .replace(/\s+/g, " ")
-        .trim()
-    : "";
+  const rawTitle = extractFirstTagInner(html, "title");
+  const title = rawTitle ? decodeEntities(rawTitle).replace(/\s+/g, " ").trim() : "";
 
-  let cleaned = html
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(script|style|noscript|svg|nav|footer|aside|header)[^>]*>[\s\S]*?<\/\1>/gi, "\n");
+  let cleaned = stripSkippedHtmlBlocks(html);
 
-  const outline: string[] = [];
-  cleaned = cleaned.replace(
-    /<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi,
-    (_, lvl: string, inner: string) => {
-      const heading = decodeEntities(inner.replace(/<[^>]+>/g, " "))
+  const outlineHits: { pos: number; line: string }[] = [];
+  for (const lvl of [1, 2, 3, 4] as const) {
+    const tag = `h${lvl}`;
+    const lower = cleaned.toLowerCase();
+    const open = `<${tag}`;
+    const close = `</${tag}`;
+    let out = "";
+    let i = 0;
+    while (i < cleaned.length) {
+      const start = lower.indexOf(open, i);
+      if (start < 0) {
+        out += cleaned.slice(i);
+        break;
+      }
+      const after = lower[start + open.length] ?? "";
+      if (after !== ">" && after !== " " && after !== "\t" && after !== "\n" && after !== "\r") {
+        out += cleaned.slice(i, start + open.length);
+        i = start + open.length;
+        continue;
+      }
+      const openEnd = lower.indexOf(">", start + open.length);
+      if (openEnd < 0) {
+        out += cleaned.slice(i);
+        break;
+      }
+      const closeStart = lower.indexOf(close, openEnd + 1);
+      if (closeStart < 0) {
+        out += cleaned.slice(i);
+        break;
+      }
+      const closeEnd = lower.indexOf(">", closeStart + close.length);
+      const heading = decodeEntities(stripAngleTags(cleaned.slice(openEnd + 1, closeStart), " "))
         .replace(/\s+/g, " ")
         .trim();
-      if (heading && outline.length < 25) outline.push(`${"#".repeat(Number(lvl))} ${heading}`);
-      return `\n\n${"#".repeat(Number(lvl))} ${heading}\n\n`;
-    },
-  );
+      if (heading) outlineHits.push({ pos: start, line: `${"#".repeat(lvl)} ${heading}` });
+      out += cleaned.slice(i, start);
+      out += `\n\n${"#".repeat(lvl)} ${heading}\n\n`;
+      i = closeEnd < 0 ? cleaned.length : closeEnd + 1;
+    }
+    cleaned = out;
+  }
+  const outline = outlineHits
+    .sort((a, b) => a.pos - b.pos)
+    .slice(0, 25)
+    .map((h) => h.line);
+
+  cleaned = replacePairedTag(cleaned, "pre", (inner) => {
+    const code = decodeEntities(stripAngleTags(inner, "")).trim();
+    return `\n\n\`\`\`\n${code}\n\`\`\`\n\n`;
+  });
 
   cleaned = cleaned
-    .replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, inner: string) => {
-      const code = decodeEntities(inner.replace(/<[^>]+>/g, "")).trim();
-      return `\n\n\`\`\`\n${code}\n\`\`\`\n\n`;
-    })
-    .replace(/<li[^>]*>/gi, "\n- ")
-    .replace(/<\/(p|div|section|article|tr|blockquote)>/gi, "\n\n")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, " ");
+    .replace(/<li(?:\s[^>]*)?>/gi, "\n- ")
+    .replace(/<\/(?:p|div|section|article|tr|blockquote)>/gi, "\n\n")
+    .replace(/<br\s*\/?>/gi, "\n");
+  cleaned = stripAngleTags(cleaned, " ");
 
   const text = decodeEntities(cleaned)
     .replace(/[ \t]+\n/g, "\n")
@@ -340,17 +550,70 @@ export function extractYoutubeVideoId(url: URL): string | undefined {
 
 function parseTimedTextXml(xml: string): string {
   const lines: string[] = [];
-  const regex = /<text[^>]*start="([^"]+)"[^>]*>([\s\S]*?)<\/text>/gi;
-  for (const m of xml.matchAll(regex)) {
-    const secs = Math.floor(Number.parseFloat(m[1] ?? "0"));
+  const lower = xml.toLowerCase();
+  let pos = 0;
+  while (pos < lower.length) {
+    const start = lower.indexOf("<text", pos);
+    if (start < 0) break;
+    const openEnd = lower.indexOf(">", start + 5);
+    if (openEnd < 0) break;
+    const closeStart = lower.indexOf("</text>", openEnd + 1);
+    if (closeStart < 0) break;
+    const attrs = xml.slice(start + 5, openEnd);
+    const startMatch = /start="([^"]+)"/i.exec(attrs);
+    const secs = Math.floor(Number.parseFloat(startMatch?.[1] ?? "0"));
     const mm = String(Math.floor(secs / 60)).padStart(2, "0");
     const ss = String(secs % 60).padStart(2, "0");
-    const body = decodeEntities((m[2] ?? "").replace(/<[^>]+>/g, " "))
+    const body = decodeEntities(stripAngleTags(xml.slice(openEnd + 1, closeStart), " "))
       .replace(/\s+/g, " ")
       .trim();
     if (body) lines.push(`[${mm}:${ss}] ${body}`);
+    pos = closeStart + 7;
   }
   return lines.join("\n");
+}
+
+function extractCaptionTracksJson(html: string): string | undefined {
+  const marker = '"captionTracks":';
+  const idx = html.indexOf(marker);
+  if (idx < 0) return undefined;
+  let i = idx + marker.length;
+  while (i < html.length && (html[i] === " " || html[i] === "\t" || html[i] === "\n")) i += 1;
+  if (html[i] !== "[") return undefined;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let j = i; j < html.length; j++) {
+    const ch = html[j];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) return html.slice(i, j + 1);
+    }
+  }
+  return undefined;
+}
+
+function stripYoutubeSuffix(title: string): string {
+  const trimmed = title.trim();
+  const lower = trimmed.toLowerCase();
+  const suffix = "youtube";
+  if (!lower.endsWith(suffix)) return trimmed;
+  let cut = trimmed.length - suffix.length;
+  while (cut > 0 && (trimmed[cut - 1] === " " || trimmed[cut - 1] === "\t")) cut -= 1;
+  if (cut > 0 && trimmed[cut - 1] === "-") {
+    cut -= 1;
+    while (cut > 0 && (trimmed[cut - 1] === " " || trimmed[cut - 1] === "\t")) cut -= 1;
+    return trimmed.slice(0, cut);
+  }
+  return trimmed;
 }
 
 function tryYtDlpTranscript(videoId: string): string | undefined {
@@ -387,7 +650,7 @@ function tryYtDlpTranscript(videoId: string): string | undefined {
           !l.startsWith("Language:") &&
           !/^\d\d:\d\d/.test(l),
       )
-      .map((l) => l.replace(/<[^>]+>/g, "").trim());
+      .map((l) => stripAngleTags(l, "").trim());
     // Deduplicate adjacent rolling auto-caption lines.
     const deduped: string[] = [];
     for (const l of lines) {
@@ -541,17 +804,13 @@ export async function fetchWebSlice(
     if (!fetched.ok) return fetched;
 
     if (ytId) {
-      const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(fetched.body);
-      const title = titleMatch
-        ? decodeEntities(titleMatch[1] ?? "")
-            .replace(/\s*-\s*YouTube\s*$/i, "")
-            .trim()
-        : `YouTube ${ytId}`;
+      const rawYtTitle = extractFirstTagInner(fetched.body, "title");
+      const title = rawYtTitle ? stripYoutubeSuffix(decodeEntities(rawYtTitle)) : `YouTube ${ytId}`;
       let transcript: string | undefined;
-      const trackMatch = /"captionTracks":\s*(\[[\s\S]*?\])/.exec(fetched.body);
-      if (trackMatch?.[1]) {
+      const tracksJson = extractCaptionTracksJson(fetched.body);
+      if (tracksJson) {
         try {
-          const tracks = JSON.parse(trackMatch[1]) as { baseUrl?: string; languageCode?: string }[];
+          const tracks = JSON.parse(tracksJson) as { baseUrl?: string; languageCode?: string }[];
           const preferred =
             tracks.find((t) => t.languageCode?.startsWith("en") && t.baseUrl) ??
             tracks.find((t) => t.baseUrl);
