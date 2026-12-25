@@ -84,8 +84,10 @@ In a lesson, type your answer and press Enter (a letter picks a multiple-choice 
 question has its solution in steps, Enter on an empty line opens the next step. Tab moves
 focus out of the composer; then `p` shows your progress, `r` asks the tutor to just tell you, and `q`
 quits. Page Up and Page Down scroll the lesson. Type `/focus <concept>` (or `/unfocus`) to steer
-concept order, or `? <question>` during teaching to ask a quick side clarification without closing
-an open question or code editor (the daemon counts that turn as prompted). In a code question's
+concept order, `/pref <rule>` to save a durable learning preference, `/read <path>` to explicitly
+grant read-only access to a local file or directory for this session, or `? <question>` during
+teaching to ask a quick side clarification without closing an open question or code editor (the
+daemon counts that turn as prompted). In a code question's
 editor, Tab indents, Esc (or Shift+Tab) leaves the editor, ctrl-r runs your code, and ctrl-s
 submits it; a message to the tutor takes your unfinished code with it, and if you quit, it is in the
 editor when you come back. The last row always names the keys that work now.

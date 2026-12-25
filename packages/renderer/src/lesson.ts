@@ -204,6 +204,13 @@ export class Lesson {
         return;
       }
     }
+    if (this.teaching && (lowerText.startsWith("/read ") || lowerText.startsWith("/read\t"))) {
+      const rawPath = text.slice("/read".length).trim();
+      if (rawPath.length > 0) {
+        await this.allowLocalPath(rawPath);
+        return;
+      }
+    }
     if (this.teaching && (text.startsWith("? ") || text.startsWith("?\t"))) {
       const sideQ = text.slice(1).trim();
       if (sideQ.length > 0) {
@@ -242,6 +249,17 @@ export class Lesson {
       return;
     }
     this.shell.showNotice(`Saved preference: ${rule}`, "info");
+  }
+
+  private async allowLocalPath(path: string): Promise<void> {
+    const res = (await this.client.call({ method: "allowPath", params: { path } })).result;
+    if (res.outcome !== "ok") {
+      const why = res.outcome === "refusal" ? res.refusal.reason : res.error.message;
+      this.shell.showNotice(`Path not allowed: ${why}`, "error");
+      return;
+    }
+    const granted = (res.value as { path?: string })?.path ?? path;
+    this.shell.showNotice(`Allowed local path for this session (read-only): ${granted}`, "info");
   }
 
   private async askSide(question: string): Promise<void> {

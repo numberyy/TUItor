@@ -31,6 +31,7 @@ import {
   UpdatePlanParams,
   UsageReport,
 } from "@tuitor/schemas";
+import { createFileScope } from "@tuitor/tools";
 import { z } from "zod";
 import { type AgentHandle, type AgentSpawnConfig, spawnAgent } from "./agent-supervisor";
 import {
@@ -100,6 +101,7 @@ type DaemonCtx = {
   enableExec: (session: string) => void;
   // Code-enforced session allowlists of user-named local paths and URLs (Spec 20 PR 3).
   setScope: (session: string, paths?: string[], urls?: string[]) => void;
+  addAllowedPath: (session: string, realPath: string) => void;
   allowedPaths: (session: string) => string[];
   allowedUrls: (session: string) => string[];
   // Which code languages this session can execute (JS/TS by default, plus Python/C/Rust with Podman).
@@ -353,6 +355,27 @@ const ROUTES = {
       if (!recorded.ok) return recorded;
       daemon.wakeSide(session, p.question, p.draft);
       return ok({ asked: true, turn: recorded.value.turn });
+    },
+  }),
+  // allowPath: explicit learner consent (`/read <path>`) granting read-only access to one local
+  // file or directory for this session only. Validates through `createFileScope` (refuses missing,
+  // secret, credential dotdirs, and broad OS/home directories loudly).
+  allowPath: route({
+    params: z.object({ path: z.string().min(1) }),
+    callers: ["renderer"],
+    handle: ({ daemon }, p, session) => {
+      if (!session) return refuseResult("allowPath", "allowPath must name its session");
+      const scope = createFileScope([p.path]);
+      const granted = scope.files[0] ?? scope.dirs[0];
+      if (!granted) {
+        return refuseResult(
+          "allowPath",
+          `"${p.path}" does not exist or is a blocked secret/system directory`,
+        );
+      }
+      daemon.addAllowedPath(session, granted);
+      daemon.pushState(session, []);
+      return ok({ path: granted });
     },
   }),
   // setFocus: focus a course on one Concept (or null to clear focus).
@@ -773,6 +796,11 @@ export class Dispatch {
             this.afterCommit.push(() => {
               if (paths && paths.length > 0) this.sessionAllowedPaths.set(s, paths);
               if (urls && urls.length > 0) this.sessionAllowedUrls.set(s, urls);
+            }),
+          addAllowedPath: (s, realPath) =>
+            this.afterCommit.push(() => {
+              const cur = this.sessionAllowedPaths.get(s) ?? [];
+              if (!cur.includes(realPath)) this.sessionAllowedPaths.set(s, [...cur, realPath]);
             }),
           allowedPaths: (s) => this.sessionAllowedPaths.get(s) ?? [],
           allowedUrls: (s) => this.sessionAllowedUrls.get(s) ?? [],

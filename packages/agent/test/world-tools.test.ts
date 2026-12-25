@@ -224,6 +224,110 @@ describe("PR 3 Bounded World Tools & ADR-0031/ADR-0042 Invariants", () => {
     expect((contexts[0]?.tools ?? []).map((t) => t.name)).toEqual(["tutor_turn"]);
   });
 
+  test("mentioning /etc and /home in topic or learner prose NEVER grants filesystem access", async () => {
+    const db = openDb(":memory:");
+    const dispatch = new Dispatch(db);
+    const emit = emitOf(dispatch, "s1");
+    const l1 = dispatch.handle({
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "l1",
+      caller: "renderer",
+      method: "learnTrack",
+      params: {
+        track: "track:linux",
+        topic: "What is the difference between /etc and /home in Linux?",
+        session: "s1",
+        posture: "teach",
+      },
+      context: { nowMs: 1, session: "s1" },
+    });
+    expect(l1.result.outcome).toBe("ok");
+
+    const contexts: Context[] = [];
+    const model: ModelCall = async (ctx) => {
+      contexts.push(ctx);
+      return msgWithCalls([
+        {
+          id: "t1",
+          name: "tutor_turn",
+          arguments: {
+            plan: PLAN,
+            explainConcept: "c1",
+            explain: "/etc holds system config; /home holds user directories.",
+          },
+        },
+      ]);
+    };
+    const agent = new TutorAgent({ model, now: () => 2 });
+    await agent.start(emit);
+    expect(contexts).toHaveLength(1);
+    expect((contexts[0]?.tools ?? []).map((t) => t.name)).toEqual(["tutor_turn"]);
+  });
+
+  test("refusal retry after 2 read steps strips world tools so one learner action NEVER exceeds 4 model calls", async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, "a.py"), "x = 1\n");
+
+    const db = openDb(":memory:");
+    const dispatch = new Dispatch(db);
+    const emit = emitOf(dispatch, "s1");
+    dispatch.handle({
+      protocolVersion: PROTOCOL_VERSION,
+      callId: "l1",
+      caller: "renderer",
+      method: "learnTrack",
+      params: {
+        track: "track:cap",
+        topic: "Call cap",
+        session: "s1",
+        posture: "teach",
+        allowedPaths: [dir],
+      },
+      context: { nowMs: 1, session: "s1" },
+    });
+
+    const contexts: Context[] = [];
+    let calls = 0;
+    const model: ModelCall = async (ctx) => {
+      contexts.push(ctx);
+      calls += 1;
+      if (calls <= 2) {
+        return msgWithCalls([
+          {
+            id: `r${calls}`,
+            name: "read_file",
+            arguments: { path: "a.py", startLine: 1, endLine: 1 },
+          },
+        ]);
+      }
+      if (calls === 3) {
+        // Invalid turn (omits plan on turn 1!) -> refused by Daemon!
+        return msgWithCalls([
+          {
+            id: "bad",
+            name: "tutor_turn",
+            arguments: { explainConcept: "c1", explain: "No plan." },
+          },
+        ]);
+      }
+      // Call 4 (retry): world tools MUST be stripped; fixes the turn cleanly in 1 repair call!
+      return msgWithCalls([
+        {
+          id: "ok",
+          name: "tutor_turn",
+          arguments: { plan: PLAN, explainConcept: "c1", explain: "Fixed." },
+        },
+      ]);
+    };
+
+    const agent = new TutorAgent({ model, now: () => 2, cwd: dir });
+    await agent.start(emit);
+    expect(calls).toBe(4);
+    // Call 4 had ONLY tutor_turn (no repeating reads!) AND carried forward the tool result from steps 1-2!
+    expect((contexts[3]?.tools ?? []).map((t) => t.name)).toEqual(["tutor_turn"]);
+    expect(JSON.stringify(contexts[3]?.messages)).toContain("1| x = 1");
+  });
+
   test("clearOldToolResults replaces oldest bulky tool results when crossing budget while keeping latest intact", () => {
     const makeResult = (id: string, body: string): Message => ({
       role: "toolResult",

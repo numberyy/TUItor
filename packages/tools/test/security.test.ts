@@ -6,10 +6,11 @@ import {
   assertSafePublicUrl,
   createFileScope,
   createUrlScope,
-  extractUserPaths,
   extractUserUrls,
   fetchWebSlice,
+  isBlockedAbsolutePath,
   isBlockedIp,
+  isSecretPath,
   readFileSlice,
   searchFilesInScope,
   WEB_CACHE_TTL_MS,
@@ -249,6 +250,43 @@ describe("SSRF & URL allowlist security gates (code-enforced)", () => {
     expect(res2.ok).toBe(false);
     if (!res2.ok) expect(res2.error).toContain("paste the key excerpt");
   });
+
+  test("preserves Wikipedia URLs ending in ')' and handles PDF/binary URLs without returning raw bytes", async () => {
+    const wiki = "https://en.wikipedia.org/wiki/Attention_(machine_learning)";
+    expect(extractUserUrls([`Read ${wiki} please.`])).toEqual([wiki]);
+    expect(extractUserUrls([`(see ${wiki}).`])).toEqual([wiki]);
+    expect(extractUserUrls([`(see https://example.com/foo).`])).toEqual([
+      "https://example.com/foo",
+    ]);
+
+    const cacheDir = tempDir("tuitor-pdf-bin-cache-");
+    const publicDns = async () => [{ address: "93.184.216.34", family: 4 }];
+    // Binary image / octet-stream -> refused cleanly, NEVER raw bytes!
+    const binUrl = "https://example.com/blob.bin";
+    const binRes = await fetchWebSlice({ url: binUrl }, createUrlScope([binUrl]), {
+      lookup: publicDns,
+      cacheDir,
+      fetchFn: async () =>
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]), {
+          headers: { "content-type": "image/png" },
+        }),
+    });
+    expect(binRes.ok).toBe(false);
+    if (!binRes.ok) expect(binRes.error).toContain("unsupported binary");
+
+    // Corrupted/fake PDF payload -> never leaks raw `%PDF-` bytes to the model!
+    const pdfUrl = "https://arxiv.org/pdf/1706.03762";
+    const pdfRes = await fetchWebSlice({ url: pdfUrl }, createUrlScope([pdfUrl]), {
+      lookup: publicDns,
+      cacheDir,
+      fetchFn: async () =>
+        new Response(new TextEncoder().encode("%PDF-1.5\n\x00binary-garbage"), {
+          headers: { "content-type": "application/pdf" },
+        }),
+    });
+    expect(pdfRes.ok).toBe(false);
+    if (!pdfRes.ok) expect(pdfRes.error).not.toContain("%PDF-1.5");
+  });
 });
 
 describe("FileScope & realpathSync security gates (code-enforced)", () => {
@@ -286,13 +324,25 @@ describe("FileScope & realpathSync security gates (code-enforced)", () => {
     );
     expect(traversal.ok).toBe(false);
 
-    // Secrets & dotfiles inside allowed dir -> BLOCKED!
-    for (const secret of [".env", ".npmrc", "id_ed25519", "server.pem"]) {
+    // Secrets & dotfiles inside allowed dir (including `secrets/` subdirectory) -> BLOCKED!
+    mkdirSync(join(allowed, "secrets"), { recursive: true });
+    writeFileSync(join(allowed, "secrets", "api.txt"), "top-secret-key\n");
+    for (const secret of [".env", ".npmrc", "id_ed25519", "server.pem", "secrets/api.txt"]) {
       const r = readFileSlice({ path: secret }, scope);
       expect(r.ok).toBe(false);
     }
 
-    // search_files skips secrets, dotfiles, and symlinks escaping root!
+    // Credential dotdirs (`~/.kube/config`, `~/.docker/config.json`) & broad OS/home dirs -> BLOCKED!
+    expect(isSecretPath("secrets/api.txt")).toBe(true);
+    expect(isBlockedAbsolutePath("/etc", true)).toBe(true);
+    expect(isBlockedAbsolutePath("/etc/passwd", false)).toBe(true);
+    expect(isBlockedAbsolutePath("/home", true)).toBe(true);
+    expect(isBlockedAbsolutePath("/home/user/.kube/config", false)).toBe(true);
+    expect(isBlockedAbsolutePath("/home/user/.docker/config.json", false)).toBe(true);
+    expect(isBlockedAbsolutePath("/home/user/project/secrets/token.txt", false)).toBe(true);
+    expect(createFileScope(["/etc", "/home"], allowed).dirs).toEqual([]);
+
+    // search_files skips secrets, dotfiles, and symlinks escaping root, AND enforces in-loop timeout!
     const foundSecret = searchFilesInScope({ query: "secret" }, scope);
     expect(foundSecret.ok).toBe(true);
     if (foundSecret.ok) expect(foundSecret.matches).toEqual([]);
@@ -304,14 +354,8 @@ describe("FileScope & realpathSync security gates (code-enforced)", () => {
       expect(foundCode.matches[0]?.path).toBe("src/kernel.py");
     }
 
-    // extractUserPaths detects verbatim paths while skipping secrets and URLs.
-    const extracted = extractUserPaths(
-      [
-        `Look at ${join(allowed, "src/kernel.py")} and ${join(allowed, ".env")} and https://example.com/a/b.py`,
-      ],
-      allowed,
-    );
-    expect(extracted).toHaveLength(1);
-    expect(extracted[0]).toContain("kernel.py");
+    // Tight timeout budget stops cleanly within budget instead of hanging.
+    const timed = searchFilesInScope({ query: "attn", timeoutMs: 1 }, scope);
+    expect(timed.ok).toBe(true);
   });
 });

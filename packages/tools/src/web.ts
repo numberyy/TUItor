@@ -178,11 +178,33 @@ export function createUrlScope(urls: readonly string[]): UrlScope {
   return { allowed };
 }
 
-const URL_TRAIL_PUNCT = new Set([")", ",", ".", ";", ":", "!", "?"]);
+const URL_TRAIL_PUNCT = new Set([",", ".", ";", ":", "!", "?"]);
 
+// Balanced-parenthesis trailing punctuation trimmer: preserves Wikipedia-style URLs ending in `)`
+// such as `https://en.wikipedia.org/wiki/Attention_(machine_learning)` while still trimming outer
+// wrapper parentheses like `(see https://example.com/foo)`.
 function trimTrailingUrlPunct(raw: string): string {
   let end = raw.length;
-  while (end > 0 && URL_TRAIL_PUNCT.has(raw[end - 1] ?? "")) end -= 1;
+  while (end > 0) {
+    const ch = raw[end - 1] ?? "";
+    if (URL_TRAIL_PUNCT.has(ch)) {
+      end -= 1;
+      continue;
+    }
+    if (ch === ")") {
+      let opens = 0;
+      let closes = 0;
+      for (let i = 0; i < end; i++) {
+        if (raw[i] === "(") opens += 1;
+        else if (raw[i] === ")") closes += 1;
+      }
+      if (closes > opens) {
+        end -= 1;
+        continue;
+      }
+    }
+    break;
+  }
   return raw.slice(0, end);
 }
 
@@ -690,9 +712,9 @@ export type FetchWebResult =
     }
   | { ok: false; error: string };
 
-async function readBoundedText(response: Response): Promise<string> {
+async function readBoundedBytes(response: Response): Promise<Uint8Array> {
   const reader = response.body?.getReader();
-  if (!reader) return await response.text();
+  if (!reader) return new Uint8Array(await response.arrayBuffer()).slice(0, MAX_WEB_BYTES);
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
@@ -713,15 +735,88 @@ async function readBoundedText(response: Response): Promise<string> {
     merged.set(c, pos);
     pos += c.byteLength;
   }
-  return new TextDecoder().decode(merged);
+  return merged;
 }
 
-async function safeGetText(
+function isPdfPayload(contentType: string, bytes: Uint8Array): boolean {
+  if (contentType.toLowerCase().includes("application/pdf")) return true;
+  return (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 && // %
+    bytes[1] === 0x50 && // P
+    bytes[2] === 0x44 && // D
+    bytes[3] === 0x46 && // F
+    bytes[4] === 0x2d // -
+  );
+}
+
+function isBinaryPayload(contentType: string, bytes: Uint8Array): boolean {
+  const ct = contentType.toLowerCase();
+  if (
+    ct.startsWith("image/") ||
+    ct.startsWith("audio/") ||
+    ct.startsWith("video/") ||
+    ct.startsWith("font/") ||
+    ct.includes("application/octet-stream") ||
+    ct.includes("application/zip") ||
+    ct.includes("application/gzip")
+  ) {
+    return true;
+  }
+  const sample = Math.min(bytes.length, 8192);
+  for (let i = 0; i < sample; i++) {
+    if (bytes[i] === 0) return true;
+  }
+  return false;
+}
+
+function extractPdfBytesText(
+  bytes: Uint8Array,
+): { ok: true; text: string } | { ok: false; error: string } {
+  const tmpFile = join(
+    tmpdir(),
+    `tuitor-pdf-${Date.now()}-${Math.random().toString(36).slice(2)}.pdf`,
+  );
+  try {
+    writeFileSync(tmpFile, bytes, { mode: 0o600 });
+    const proc = Bun.spawnSync(["pdftotext", "-f", "1", "-l", "30", tmpFile, "-"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 15_000,
+    });
+    if (proc.exitCode !== 0) {
+      return {
+        ok: false,
+        error:
+          "could not extract text from PDF URL (install `pdftotext` from poppler-utils, or ask the learner to paste the key passage)",
+      };
+    }
+    const text = new TextDecoder().decode(proc.stdout).replace(/\r\n/g, "\n").trim();
+    if (!text) {
+      return {
+        ok: false,
+        error:
+          "PDF URL yielded no selectable text (may be scanned/image-only) — ask the learner to paste the relevant passage",
+      };
+    }
+    return { ok: true, text };
+  } catch {
+    return {
+      ok: false,
+      error:
+        "could not extract text from PDF URL (`pdftotext` unavailable) — ask the learner to paste the key passage",
+    };
+  } finally {
+    rmSync(tmpFile, { force: true });
+  }
+}
+
+async function safeGetBody(
   initialUrl: string,
   lookupFn: DnsLookupFn,
   fetchFn: FetchLike,
 ): Promise<
-  { ok: true; finalUrl: URL; contentType: string; body: string } | { ok: false; error: string }
+  { ok: true; finalUrl: URL; contentType: string; bytes: Uint8Array } | { ok: false; error: string }
 > {
   let current = initialUrl;
   let originHost = "";
@@ -761,10 +856,27 @@ async function safeGetText(
       return { ok: false, error: `HTTP ${res.status} fetching "${checked.url}"` };
     }
     const contentType = res.headers.get("content-type") ?? "";
-    const body = await readBoundedText(res);
-    return { ok: true, finalUrl: checked.url, contentType, body };
+    const bytes = await readBoundedBytes(res);
+    return { ok: true, finalUrl: checked.url, contentType, bytes };
   }
   return { ok: false, error: `too many redirects (>${MAX_REDIRECTS})` };
+}
+
+async function safeGetText(
+  initialUrl: string,
+  lookupFn: DnsLookupFn,
+  fetchFn: FetchLike,
+): Promise<
+  { ok: true; finalUrl: URL; contentType: string; body: string } | { ok: false; error: string }
+> {
+  const res = await safeGetBody(initialUrl, lookupFn, fetchFn);
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    finalUrl: res.finalUrl,
+    contentType: res.contentType,
+    body: new TextDecoder().decode(res.bytes),
+  };
 }
 
 export async function fetchWebSlice(
@@ -800,66 +912,83 @@ export async function fetchWebSlice(
 
   if (!entry) {
     const ytId = extractYoutubeVideoId(precheck.url);
-    const fetched = await safeGetText(precheck.url.toString(), lookupFn, fetchFn);
-    if (!fetched.ok) return fetched;
+    const fetchedRaw = await safeGetBody(precheck.url.toString(), lookupFn, fetchFn);
+    if (!fetchedRaw.ok) return fetchedRaw;
 
-    if (ytId) {
-      const rawYtTitle = extractFirstTagInner(fetched.body, "title");
-      const title = rawYtTitle ? stripYoutubeSuffix(decodeEntities(rawYtTitle)) : `YouTube ${ytId}`;
-      let transcript: string | undefined;
-      const tracksJson = extractCaptionTracksJson(fetched.body);
-      if (tracksJson) {
-        try {
-          const tracks = JSON.parse(tracksJson) as { baseUrl?: string; languageCode?: string }[];
-          const preferred =
-            tracks.find((t) => t.languageCode?.startsWith("en") && t.baseUrl) ??
-            tracks.find((t) => t.baseUrl);
-          if (preferred?.baseUrl) {
-            const capUrl = preferred.baseUrl.replace(/\\u0026/g, "&");
-            const cap = await safeGetText(capUrl, lookupFn, fetchFn);
-            if (cap.ok) {
-              const parsed = parseTimedTextXml(cap.body);
-              if (parsed.length > 0) transcript = parsed;
-            }
-          }
-        } catch {
-          // Fall through to yt-dlp fallback.
-        }
-      }
-      if (!transcript && opts.allowYtDlp !== false) {
-        transcript = tryYtDlpTranscript(ytId);
-      }
-      if (!transcript) {
-        return {
-          ok: false,
-          error: `could not fetch captions for YouTube video "${title}" (${ytId}) — captions may be disabled or unavailable. Ask the learner to paste the key excerpt or timestamp notes instead.`,
-        };
-      }
-      entry = { url: key, fetchedAtMs: nowMs, title, outline: ["Transcript"], text: transcript };
-    } else if (
-      fetched.contentType.includes("html") ||
-      /^\s*<!doctype\s+html|<html[\s>]/i.test(fetched.body)
-    ) {
-      const md = htmlToMarkdown(fetched.body);
-      entry = {
-        url: key,
-        fetchedAtMs: nowMs,
-        title: md.title || key,
-        outline: md.outline,
-        text: md.text,
+    if (isPdfPayload(fetchedRaw.contentType, fetchedRaw.bytes)) {
+      const pdf = extractPdfBytesText(fetchedRaw.bytes);
+      if (!pdf.ok) return pdf;
+      entry = { url: key, fetchedAtMs: nowMs, title: key, outline: ["PDF"], text: pdf.text };
+    } else if (!ytId && isBinaryPayload(fetchedRaw.contentType, fetchedRaw.bytes)) {
+      return {
+        ok: false,
+        error: `unsupported binary response (${fetchedRaw.contentType || "binary"}) for "${key}" — ask the learner for a text/HTML/PDF link or pasted excerpt`,
       };
     } else {
-      const outline = fetched.body
-        .split("\n")
-        .filter((l) => /^#{1,4}\s+/.test(l))
-        .slice(0, 25);
-      entry = {
-        url: key,
-        fetchedAtMs: nowMs,
-        title: key,
-        outline,
-        text: fetched.body.replace(/\r\n/g, "\n").trim(),
+      const fetched = {
+        ...fetchedRaw,
+        body: new TextDecoder().decode(fetchedRaw.bytes),
       };
+      if (ytId) {
+        const rawYtTitle = extractFirstTagInner(fetched.body, "title");
+        const title = rawYtTitle
+          ? stripYoutubeSuffix(decodeEntities(rawYtTitle))
+          : `YouTube ${ytId}`;
+        let transcript: string | undefined;
+        const tracksJson = extractCaptionTracksJson(fetched.body);
+        if (tracksJson) {
+          try {
+            const tracks = JSON.parse(tracksJson) as { baseUrl?: string; languageCode?: string }[];
+            const preferred =
+              tracks.find((t) => t.languageCode?.startsWith("en") && t.baseUrl) ??
+              tracks.find((t) => t.baseUrl);
+            if (preferred?.baseUrl) {
+              const capUrl = preferred.baseUrl.replace(/\\u0026/g, "&");
+              const cap = await safeGetText(capUrl, lookupFn, fetchFn);
+              if (cap.ok) {
+                const parsed = parseTimedTextXml(cap.body);
+                if (parsed.length > 0) transcript = parsed;
+              }
+            }
+          } catch {
+            // Fall through to yt-dlp fallback.
+          }
+        }
+        if (!transcript && opts.allowYtDlp !== false) {
+          transcript = tryYtDlpTranscript(ytId);
+        }
+        if (!transcript) {
+          return {
+            ok: false,
+            error: `could not fetch captions for YouTube video "${title}" (${ytId}) — captions may be disabled or unavailable. Ask the learner to paste the key excerpt or timestamp notes instead.`,
+          };
+        }
+        entry = { url: key, fetchedAtMs: nowMs, title, outline: ["Transcript"], text: transcript };
+      } else if (
+        fetched.contentType.includes("html") ||
+        /^\s*<!doctype\s+html|<html[\s>]/i.test(fetched.body)
+      ) {
+        const md = htmlToMarkdown(fetched.body);
+        entry = {
+          url: key,
+          fetchedAtMs: nowMs,
+          title: md.title || key,
+          outline: md.outline,
+          text: md.text,
+        };
+      } else {
+        const outline = fetched.body
+          .split("\n")
+          .filter((l) => /^#{1,4}\s+/.test(l))
+          .slice(0, 25);
+        entry = {
+          url: key,
+          fetchedAtMs: nowMs,
+          title: key,
+          outline,
+          text: fetched.body.replace(/\r\n/g, "\n").trim(),
+        };
+      }
     }
     writeCache(key, entry, cacheDir, nowMs);
     cached = false;

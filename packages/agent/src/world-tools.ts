@@ -3,7 +3,6 @@ import { KnowledgeOverview, type TrackState } from "@tuitor/schemas";
 import {
   createFileScope,
   createUrlScope,
-  extractUserPaths,
   extractUserUrls,
   type FetchWebOptions,
   type FileScope,
@@ -120,7 +119,9 @@ function learnerAuthoredTexts(state: TrackState): string[] {
 
 export function buildWorldToolContext(state: TrackState, cwd = process.cwd()): WorldToolContext {
   const userTexts = learnerAuthoredTexts(state);
-  const rawPaths = [...(state.allowedPaths ?? []), ...extractUserPaths(userTexts, cwd)];
+  // Local filesystem access comes ONLY from explicit CLI flags (`--file` / `--dir`) or explicit
+  // `/read <path>` session grants (`state.allowedPaths`) — NEVER auto-scraped from prose!
+  const rawPaths = [...(state.allowedPaths ?? [])];
   const rawUrls = [...(state.allowedUrls ?? []), ...extractUserUrls(userTexts)];
   const fileScope = createFileScope(rawPaths, cwd);
   const urlScope = createUrlScope(rawUrls);
@@ -228,7 +229,10 @@ async function runTool(
       if (!parsed.success) {
         return { text: JSON.stringify({ ok: false, error: parsed.error.message }), isError: true };
       }
-      const res = searchFilesInScope(parsed.data, ctx.fileScope);
+      const res = searchFilesInScope(
+        { ...parsed.data, ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}) },
+        ctx.fileScope,
+      );
       return { text: JSON.stringify(res), isError: !res.ok };
     }
     case "fetch_web": {

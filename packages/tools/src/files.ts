@@ -6,20 +6,30 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 // Code-enforced local file & directory reader/searcher (Spec 20 PR 3).
 // Security invariants enforced strictly in code (never delegated to LLM prompts):
-// 1. Only paths/directories explicitly named by the user are readable (`FileScope`).
+// 1. Only paths/directories explicitly granted by the user via `--file`/`--dir` or `/read <path>`
+//    are readable (`FileScope`) — never auto-scraped from prose.
 // 2. Every allowed root AND every target path is canonicalized with `realpathSync`, defeating
 //    `../` traversal and symlink escapes outside the user-named folder.
-// 3. Dotfiles/dotdirs, `.gitignore`d files, binaries, and secret/credential files are ALWAYS blocked.
-// 4. Slices are read directly on demand from disk (ZERO SourceStore DB) and capped at 4,000 chars.
+// 3. Dotfiles/dotdirs, sensitive credential directories (`~/.ssh`, `~/.aws`, `~/.kube`, `~/.docker`,
+//    `secrets/`, etc.), broad OS/home directories, `.gitignore`d files, binaries, and secret/key
+//    files are ALWAYS blocked.
+// 4. Slices are read directly on demand from disk (ZERO SourceStore DB), capped at 4,000 chars,
+//    and directory searches enforce hard in-loop time & file-count deadlines.
 
 export const MAX_READ_CHARS = 4_000;
 export const MAX_READ_LINES = 120;
 export const MAX_SEARCH_MATCHES = 30;
 export const MAX_SEARCH_CHARS = 4_000;
+export const DEFAULT_SEARCH_TIMEOUT_MS = 5_000;
+export const MAX_SEARCH_TIMEOUT_MS = 10_000;
+const MAX_WALK_DIRS = 500;
+const MAX_WALK_FILES = 3_000;
+const MAX_FILES_SCANNED = 1_500;
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -122,25 +132,108 @@ function extOf(path: string): string {
   return dot > 0 ? base.slice(dot + 1) : "";
 }
 
-// Block dotfiles/dotdirs, private keys, and credential files anywhere in a relative path or basename.
+const SECRET_SEGMENT_RE =
+  /(^|[._-])(secret|secrets|credential|credentials|private[_-]?key|private[_-]?keys|keystore|keychain)([._-]|$)/;
+
+const BLOCKED_DOT_DIRS = new Set([
+  ".ssh",
+  ".aws",
+  ".kube",
+  ".docker",
+  ".gnupg",
+  ".gpg",
+  ".gcloud",
+  ".azure",
+  ".password-store",
+  ".pki",
+  ".vault-token",
+  ".netrc",
+  ".npmrc",
+  ".pypirc",
+  ".git-credentials",
+]);
+
+const BLOCKED_CONFIG_SUBDIRS = new Set(["gh", "gcloud", "op", "tuitor", "aws", "kube", "docker"]);
+
+const BLOCKED_ROOT_DIRS = new Set([
+  "/",
+  "/etc",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/var",
+  "/root",
+  "/boot",
+  "/usr",
+  "/sbin",
+  "/bin",
+  "/lib",
+  "/lib64",
+  "/home",
+  "/Users",
+]);
+
+// Block dotfiles/dotdirs, private keys, and secret/credential directories or files anywhere in a path.
 export function isSecretPath(relOrName: string): boolean {
   const parts = relOrName.split(/[\\/]/).filter(Boolean);
-  for (const part of parts) {
-    if (part.startsWith(".")) return true;
+  for (const rawPart of parts) {
+    if (rawPart === "." || rawPart === "..") continue;
+    if (rawPart.startsWith(".")) return true;
+    const part = rawPart.toLowerCase();
+    if (SECRET_NAMES.has(part)) return true;
+    if (
+      part.startsWith("id_rsa") ||
+      part.startsWith("id_ed25519") ||
+      part.startsWith("id_ecdsa") ||
+      part.startsWith("id_dsa")
+    ) {
+      return true;
+    }
+    if (SECRET_EXTS.has(extOf(part))) return true;
+    if (SECRET_SEGMENT_RE.test(part)) return true;
   }
-  const base = (parts.at(-1) ?? "").toLowerCase();
-  if (SECRET_NAMES.has(base)) return true;
-  if (
-    base.startsWith("id_rsa") ||
-    base.startsWith("id_ed25519") ||
-    base.startsWith("id_ecdsa") ||
-    base.startsWith("id_dsa")
-  ) {
-    return true;
+  return false;
+}
+
+// Block sensitive system directories, credential dotdirs (`~/.kube`, `~/.docker`, `~/.ssh`, etc.),
+// secret directories (`secrets/`), and overly broad roots (`/` or `$HOME`) on canonical real paths.
+export function isBlockedAbsolutePath(realPath: string, isDir = false): boolean {
+  const normalized = realPath.replace(/\\/g, "/");
+  if (isDir) {
+    if (BLOCKED_ROOT_DIRS.has(normalized)) return true;
+    const home = homedir();
+    if (home) {
+      try {
+        const realHome = realpathSync(home).replace(/\\/g, "/");
+        if (normalized === realHome) return true;
+      } catch {
+        if (normalized === home.replace(/\\/g, "/")) return true;
+      }
+    }
   }
-  if (SECRET_EXTS.has(extOf(base))) return true;
-  if (/(^|[._-])(secret|secrets|credential|credentials|private[_-]?key)([._-]|$)/.test(base)) {
-    return true;
+  // Never allow anything inside `/etc`, `/proc`, `/sys`, `/dev`, `/root`.
+  for (const sysPrefix of ["/etc", "/proc", "/sys", "/dev", "/root"]) {
+    if (normalized === sysPrefix || normalized.startsWith(`${sysPrefix}/`)) return true;
+  }
+  const parts = normalized.split("/").filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    const part = (parts[i] ?? "").toLowerCase();
+    if (BLOCKED_DOT_DIRS.has(part)) return true;
+    if (SECRET_SEGMENT_RE.test(part)) return true;
+    if (part === ".config" && BLOCKED_CONFIG_SUBDIRS.has((parts[i + 1] ?? "").toLowerCase())) {
+      return true;
+    }
+    if (
+      part === ".local" &&
+      (parts[i + 1] ?? "").toLowerCase() === "share" &&
+      (parts[i + 2] ?? "").toLowerCase() === "tuitor"
+    ) {
+      return true;
+    }
+  }
+  if (!isDir) {
+    const base = parts.at(-1) ?? "";
+    if (isSecretPath(base)) return true;
   }
   return false;
 }
@@ -186,10 +279,17 @@ export function createFileScope(allowedPaths: readonly string[], cwd = process.c
       continue;
     }
     if (st.isDirectory()) {
+      if (isBlockedAbsolutePath(real, true)) continue;
       seen.add(real);
       dirs.push(real);
     } else if (st.isFile()) {
-      if (isSecretPath(basename(real)) || isSecretPath(basename(abs))) continue;
+      if (
+        isBlockedAbsolutePath(real, false) ||
+        isSecretPath(basename(real)) ||
+        isSecretPath(basename(abs))
+      ) {
+        continue;
+      }
       seen.add(real);
       files.push(real);
     }
@@ -302,9 +402,13 @@ export function authorizeFile(
     };
   }
 
-  // Strictly block dotfiles and secret/credential files even inside an allowed directory.
+  // Strictly block dotfiles, secret/credential files/folders, and sensitive system paths.
   const relFromRoot = containingDir ? relative(containingDir, matchedReal) : basename(matchedReal);
-  if (isSecretPath(relFromRoot) || isSecretPath(basename(matchedReal))) {
+  if (
+    isBlockedAbsolutePath(matchedReal, false) ||
+    isSecretPath(relFromRoot) ||
+    isSecretPath(basename(matchedReal))
+  ) {
     return {
       ok: false,
       error: `access refused: "${basename(matchedReal)}" is a blocked dotfile or secret/key file`,
@@ -452,6 +556,7 @@ export type SearchFilesParams = {
   dir?: string;
   glob?: string;
   maxMatches?: number;
+  timeoutMs?: number;
 };
 
 export type SearchFilesResult =
@@ -459,41 +564,73 @@ export type SearchFilesResult =
       ok: true;
       matches: { path: string; line: number; text: string }[];
       truncated: boolean;
+      timedOut?: boolean;
       filesSearched: number;
     }
   | { ok: false; error: string };
 
-function walkSafeFiles(rootDir: string): string[] {
-  // Inside a git repo, let git handle `.gitignore` filtering cleanly.
+function walkSafeFiles(
+  rootDir: string,
+  deadlineMs: number,
+): { files: string[]; hitLimit: boolean; timedOut: boolean } {
+  const out: string[] = [];
+  let hitLimit = false;
+  let timedOut = false;
+
+  const remaining = () => Math.max(100, deadlineMs - Date.now());
+  if (Date.now() >= deadlineMs) return { files: out, hitLimit: true, timedOut: true };
+
+  // Inside a git repo, let git handle `.gitignore` filtering cleanly (bounded by deadline).
   const inside = Bun.spawnSync(["git", "rev-parse", "--is-inside-work-tree"], {
     cwd: rootDir,
     stdout: "pipe",
     stderr: "pipe",
+    timeout: Math.min(2_000, remaining()),
   });
-  const out: string[] = [];
   if (inside.exitCode === 0 && inside.stdout.toString("utf8").trim() === "true") {
     const listed = Bun.spawnSync(
       ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
-      { cwd: rootDir, stdout: "pipe", stderr: "pipe" },
+      { cwd: rootDir, stdout: "pipe", stderr: "pipe", timeout: Math.min(3_000, remaining()) },
     );
     if (listed.exitCode === 0) {
       for (const rel of listed.stdout.toString("utf8").split("\0")) {
+        if (Date.now() >= deadlineMs) {
+          hitLimit = true;
+          timedOut = true;
+          break;
+        }
+        if (out.length >= MAX_WALK_FILES) {
+          hitLimit = true;
+          break;
+        }
         if (!rel || isSecretPath(rel)) continue;
         if (rel.split("/").some((s) => SKIP_DIRS.has(s))) continue;
         const full = resolve(rootDir, rel);
         try {
           const real = realpathSync(full);
           if (!real.startsWith(`${rootDir}${sep}`)) continue;
+          if (isBlockedAbsolutePath(real, false)) continue;
           if (statSync(real).isFile() && !isSecretPath(basename(real))) out.push(real);
         } catch {
           // Skip broken/deleted entries.
         }
       }
-      return out;
+      return { files: out, hitLimit, timedOut };
     }
   }
 
+  let dirsVisited = 0;
   const walk = (cur: string): void => {
+    if (Date.now() >= deadlineMs) {
+      hitLimit = true;
+      timedOut = true;
+      return;
+    }
+    if (dirsVisited >= MAX_WALK_DIRS || out.length >= MAX_WALK_FILES) {
+      hitLimit = true;
+      return;
+    }
+    dirsVisited += 1;
     let entries: Dirent<string>[];
     try {
       entries = readdirSync(cur, { withFileTypes: true, encoding: "utf8" });
@@ -501,7 +638,16 @@ function walkSafeFiles(rootDir: string): string[] {
       return;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue;
+      if (Date.now() >= deadlineMs) {
+        hitLimit = true;
+        timedOut = true;
+        return;
+      }
+      if (out.length >= MAX_WALK_FILES) {
+        hitLimit = true;
+        return;
+      }
+      if (entry.name.startsWith(".") || isSecretPath(entry.name)) continue;
       const full = join(cur, entry.name);
       let real: string;
       try {
@@ -511,16 +657,22 @@ function walkSafeFiles(rootDir: string): string[] {
       }
       if (!real.startsWith(`${rootDir}${sep}`)) continue; // Defeat symlink escapes!
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue;
+        if (SKIP_DIRS.has(entry.name) || isBlockedAbsolutePath(real, true)) continue;
         walk(real);
       } else if (entry.isFile()) {
         const rel = relative(rootDir, real);
-        if (!isSecretPath(rel) && !isSecretPath(basename(real))) out.push(real);
+        if (
+          !isBlockedAbsolutePath(real, false) &&
+          !isSecretPath(rel) &&
+          !isSecretPath(basename(real))
+        ) {
+          out.push(real);
+        }
       }
     }
   };
   walk(rootDir);
-  return out;
+  return { files: out, hitLimit, timedOut };
 }
 
 function globMatches(relPath: string, glob?: string): boolean {
@@ -530,7 +682,8 @@ function globMatches(relPath: string, glob?: string): boolean {
   return relPath.toLowerCase().includes(g.toLowerCase());
 }
 
-// Search text across authorized user-named files/directories only (no symlink escape, no secrets).
+// Search text across authorized user-named files/directories only (no symlink escape, no secrets),
+// enforcing hard in-loop time and file-count deadlines so large trees never hang the agent.
 export function searchFilesInScope(params: SearchFilesParams, scope: FileScope): SearchFilesResult {
   const needle = params.query.trim();
   if (!needle) return { ok: false, error: "search query cannot be empty" };
@@ -540,6 +693,12 @@ export function searchFilesInScope(params: SearchFilesParams, scope: FileScope):
       error: "no user-named local files or directories are in scope for this session",
     };
   }
+
+  const budgetMs = Math.max(
+    1,
+    Math.min(params.timeoutMs ?? DEFAULT_SEARCH_TIMEOUT_MS, MAX_SEARCH_TIMEOUT_MS),
+  );
+  const deadlineMs = Date.now() + budgetMs;
 
   let searchDirs = [...scope.dirs];
   if (params.dir) {
@@ -551,7 +710,7 @@ export function searchFilesInScope(params: SearchFilesParams, scope: FileScope):
       return { ok: false, error: `directory not found: "${params.dir}"` };
     }
     const allowed = scope.dirs.some((d) => real === d || real.startsWith(`${d}${sep}`));
-    if (!allowed) {
+    if (!allowed || isBlockedAbsolutePath(real, true)) {
       return {
         ok: false,
         error: `access refused: "${params.dir}" resolves outside the user-named directories`,
@@ -561,11 +720,17 @@ export function searchFilesInScope(params: SearchFilesParams, scope: FileScope):
   }
 
   const candidateFiles = new Map<string, string>(); // realPath -> displayPath
+  let truncated = false;
+  let timedOut = false;
   for (const dir of searchDirs) {
-    for (const f of walkSafeFiles(dir)) {
+    const walked = walkSafeFiles(dir, deadlineMs);
+    if (walked.hitLimit) truncated = true;
+    if (walked.timedOut) timedOut = true;
+    for (const f of walked.files) {
       const disp = relative(dir, f).split(sep).join("/");
       if (globMatches(disp, params.glob)) candidateFiles.set(f, disp);
     }
+    if (timedOut) break;
   }
   if (!params.dir) {
     for (const f of scope.files) {
@@ -580,11 +745,19 @@ export function searchFilesInScope(params: SearchFilesParams, scope: FileScope):
   const lowerNeedle = needle.toLowerCase();
   const matches: { path: string; line: number; text: string }[] = [];
   let chars = 0;
-  let truncated = false;
   let filesSearched = 0;
 
   for (const [real, disp] of candidateFiles) {
-    if (matches.length >= limit || chars >= MAX_SEARCH_CHARS) {
+    if (Date.now() >= deadlineMs) {
+      truncated = true;
+      timedOut = true;
+      break;
+    }
+    if (
+      matches.length >= limit ||
+      chars >= MAX_SEARCH_CHARS ||
+      filesSearched >= MAX_FILES_SCANNED
+    ) {
       truncated = true;
       break;
     }
@@ -612,5 +785,11 @@ export function searchFilesInScope(params: SearchFilesParams, scope: FileScope):
     }
   }
 
-  return { ok: true, matches, truncated, filesSearched };
+  return {
+    ok: true,
+    matches,
+    truncated,
+    ...(timedOut ? { timedOut: true } : {}),
+    filesSearched,
+  };
 }

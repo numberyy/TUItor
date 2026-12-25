@@ -64,11 +64,21 @@ test("PR 3 end-to-end: --dir unlocks on-demand search_files + read_file (while b
     const lesson = learner.run(["learn", "Paged KV code", "--dir", repo], { cols: 140, rows: 44 });
     await lesson.shows("src/paged_kv.py:1–3 (python)", "What tuple does block_coords(37) return?");
 
+    // `--dir` does NOT pre-stuff full directory contents into Turn 1's prompt (0 upfront bloat!).
+    const req1Text = JSON.stringify(learner.requests[0]?.body.input);
+    expect(req1Text).not.toContain("Course sources (cite lines with question.sourceRef):");
+
     // Verify request #2 received the verbatim file slice AND the refusal for `.env` (never the secret!)
     const req2Text = JSON.stringify(learner.requests[1]?.body.input);
     expect(req2Text).toContain("return token_pos // BLOCK_SIZE");
     expect(req2Text).toContain("blocked dotfile or secret");
     expect(req2Text).not.toContain("sk-never-leak");
+
+    // In-lesson `/read /etc` is refused loudly; `/read <safe file>` grants read-only session access!
+    lesson.say("/read /etc");
+    await lesson.shows("Path not allowed:");
+    lesson.say(`/read ${join(repo, "src", "paged_kv.py")}`);
+    await lesson.shows("Allowed local path for this session (read-only):");
     await lesson.quit();
 
     // Start a SECOND course -> `hasOtherTracks: true` exposes `recall_knowledge`!

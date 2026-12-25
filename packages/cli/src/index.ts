@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import {
   type DispatchResponse,
   KnowledgeOverview,
@@ -10,7 +10,7 @@ import {
   TrackExport,
   TrackSummary,
 } from "@tuitor/schemas";
-import { extractUserPaths, extractUserUrls } from "@tuitor/tools";
+import { createFileScope, extractUserUrls } from "@tuitor/tools";
 import { runLogin, runLogout, runWhoami, tutorConfiguredOrReport } from "./auth";
 import { type Conn, call, connectOrSpawn, disconnect, subscribeLive } from "./client";
 import { formatTrackMarkdown } from "./export";
@@ -268,18 +268,39 @@ export async function runLearn(
       : {}),
   };
   if (!tutorConfiguredOrReport(effectiveEnv)) process.exit(1);
-  const hasSources =
-    (opts.files?.length ?? 0) > 0 || opts.dir !== undefined || opts.diff !== undefined;
-  const loaded = hasSources ? loadSources(opts) : undefined;
-  const effectiveTopic = topic || loaded?.derivedTopic || "";
+  const cwd = process.cwd();
+  // `--file` and `--diff` keep bounded inline `track_sources` (for 1-call `sourceRef` grounding).
+  // `--dir` does NOT pre-stuff directory files into every turn's prompt; it registers an on-demand
+  // `FileScope` so the tutor explores the repo via `search_files` + `read_file` with 0 upfront bloat.
+  const hasInlineSources = (opts.files?.length ?? 0) > 0 || opts.diff !== undefined;
+  const loaded = hasInlineSources
+    ? loadSources({ files: opts.files, diff: opts.diff, maxKb: opts.maxKb })
+    : undefined;
+
+  let dirReal: string | undefined;
+  let dirNotice: string | undefined;
+  if (opts.dir !== undefined) {
+    const absDir = resolve(cwd, opts.dir);
+    const scope = createFileScope([absDir], cwd);
+    dirReal = scope.dirs[0];
+    if (!dirReal) {
+      throw new Error(
+        `--dir "${opts.dir}" does not exist, is not a directory, or is a blocked secret/system path`,
+      );
+    }
+    dirNotice = `directory in scope for on-demand search_files/read_file: ${opts.dir}`;
+  }
+
+  const effectiveTopic = topic || loaded?.derivedTopic || (dirReal ? basename(dirReal) : "");
   if (!effectiveTopic) {
     throw new Error('give a topic or --file / --dir / --diff (e.g. tuitor learn "Binary search")');
   }
-  const cwd = process.cwd();
+
+  // Local filesystem access comes ONLY from explicit `--file` / `--dir` flags (never auto-scraped
+  // from topic prose, so asking "What is the difference between /etc and /home?" never opens them!).
   const allowedPaths = [
     ...(opts.files ?? []).map((f) => resolve(cwd, f)),
-    ...(opts.dir !== undefined ? [resolve(cwd, opts.dir)] : []),
-    ...extractUserPaths([topic], cwd),
+    ...(dirReal !== undefined ? [dirReal] : []),
   ];
   const allowedUrls = extractUserUrls([topic]);
   const deps = liveDeps();
@@ -297,6 +318,7 @@ export async function runLearn(
   );
   const notices = [
     ...(loaded ? [loaded.notice] : []),
+    ...(dirNotice ? [dirNotice] : []),
     ...(opened.steered ? [steeringNotice(opened.steered)] : []),
   ];
   await runLiveSession(conn, session, undefined, env, notices, opts);
