@@ -8,6 +8,14 @@ first version to expose a public protocol surface worth tracking.
 
 ### Added
 
+- **Full-width streaming TUI, `Ctrl+B` rail, and crisp native `tmux` Unicode visuals (PR 2).**
+  Spans 100% of terminal width with a responsive 70/30 right rail (collapsible via `Ctrl+B`,
+  auto-collapsing below 100 cols) and a comfortable ~100-col prose measure while visuals, code
+  snippets, and the composer use full width. Streams live prose tokens and phase statuses over
+  ephemeral non-journaled socket pushes (`pi-ai streamSimple` + incremental `tutor_turn` explain
+  extraction, mounting structured cards only after Registrar acceptance) with a 3-zone
+  cache-invariant context prefix. Inside `tmux`/SSH, `blocks`, `graph`, and `plot` diagrams render
+  as crisp native Unicode box-drawing and 2×4 Braille charts instead of blurry half-block pixels.
 - **Pure Pedagogical Orchestrator (`@tuitor/orchestrator`).** Pure, zero-I/O policy engine computing
   per-turn `TurnGuidance` (1-turn calibration, Expertise-Reversal L0→L5 progression, `dependsOn`
   prerequisite repair routing, visual-preference detection, and optional synthesis capstone) plus

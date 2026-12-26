@@ -163,3 +163,36 @@ test("showNotice clears the thinking line and shows the notice", async () => {
   expect(f).not.toContain("thinking");
   expect(f).toContain("tutor stopped unexpectedly");
 });
+
+test("full-width layout spans wide terminals, Ctrl+B toggles the right rail, and streaming renders fenced code then clears cleanly", async () => {
+  const { renderer, shell, frame } = await shellOf(180, 20, {
+    ...withInput,
+    ticker: fakeTicker().ticker,
+  });
+  shell.setHeading(lines(renderer, ["HEADER"]), lines(renderer, ["RAIL-ITEM"]));
+  let f = await frame();
+  // Sidebar sits near the right edge of a 180-col terminal (no centered 142-col gutter trap!).
+  const railRow = f.split("\n").find((l) => l.includes("RAIL-ITEM")) ?? "";
+  expect(railRow.indexOf("RAIL-ITEM")).toBeGreaterThan(130);
+  expect(f).toContain("ctrl-b panel");
+
+  // Ctrl+B toggles sidebar off -> header returns and main canvas expands to 100%.
+  expect(shell.toggleSidebar()).toBe(false);
+  f = await frame();
+  expect(f).not.toContain("RAIL-ITEM");
+  expect(f).toContain("HEADER");
+  expect(shell.toggleSidebar()).toBe(true);
+  f = await frame();
+  expect(f).toContain("RAIL-ITEM");
+
+  // Ephemeral streaming preview renders prose + highlighted fenced code, updates status, and clears without ghost text.
+  shell.setThinkingStatus("Building diagram…");
+  expect(await frame()).toContain("Building diagram… 0s");
+  shell.appendStream("s1", "Here is paged lookup:\n```python\nblock = tok // 16\n```");
+  f = await frame();
+  expect(f).toContain("Here is paged lookup:");
+  expect(f).toContain("block = tok // 16");
+  shell.clearStream("s1");
+  f = await frame();
+  expect(f).not.toContain("Here is paged lookup:");
+});

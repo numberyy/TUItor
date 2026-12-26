@@ -14,7 +14,7 @@ import type {
 import type { DispatchClient } from "./client";
 import { CODE_KEYS, CodeBox } from "./codebox";
 import { splitFencedCode } from "./highlight";
-import { type Block, type Content, type Shell, SIDEBAR_TEXT_WIDTH } from "./shell";
+import type { Block, Content, Shell } from "./shell";
 import {
   headerLine,
   LEVEL_SKILL,
@@ -96,7 +96,7 @@ export class Lesson {
     if (teach) {
       this.shell.setHeading(
         mapLine(renderer, state, current),
-        mapColumn(renderer, state, SIDEBAR_TEXT_WIDTH, current),
+        mapColumn(renderer, state, this.shell.sidebarTextWidth(), current),
       );
     } else {
       this.shell.setHeading(headerLine(renderer, "Quick question", "nothing is recorded"));
@@ -438,7 +438,7 @@ export class Lesson {
       }
       const parts: Content[] = [muted("Clarification · check stays open"), ...proseParts(c.answer)];
       if (c.picture) parts.push(muted(""), { picture: c.picture });
-      this.shell.printBlock(parts);
+      this.shell.printBlock(parts, true, theme.warn);
     }
     this.clarShown.set(e.turn, list.length);
   }
@@ -614,7 +614,7 @@ function placeholderOf(state: TrackState): string {
   }
   const step = stepToOpen(open);
   if (step !== undefined)
-    return `Type your answer (or ask a question), or press enter for step ${step} of ${open.question.steps?.length}`;
+    return `Answer, or press enter for step ${step} of ${open.question.steps?.length}`;
   if ((open.stepsSeen ?? 0) > 0) return 'You do the rest. Type your answer, or "just tell me"';
   return 'Type your answer, ask a question, or say "just tell me"';
 }

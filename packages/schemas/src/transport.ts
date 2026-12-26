@@ -101,6 +101,18 @@ export const LiveOp = z.discriminatedUnion("type", [
   // The session's usage so far, after each model call: the status bar shows it. Cost shown only when an
   // adapter priced the turn.
   z.object({ type: z.literal("usage"), totalTokens: z.number(), costUsd: z.number().optional() }),
+  // Ephemeral streaming preview tokens while the tutor is generating (NEVER journaled to SQLite).
+  // Cleared automatically when the authoritative `track` or `text` op lands, or on `stream_reset`.
+  z.object({
+    type: z.literal("stream_delta"),
+    streamId: z.string().min(1),
+    channel: z.enum(["explain", "text"]),
+    delta: z.string(),
+  }),
+  // Clear an uncommitted streaming preview (e.g., if the Registrar refused a turn and the agent retries).
+  z.object({ type: z.literal("stream_reset"), streamId: z.string().min(1) }),
+  // Ephemeral phase/tool status while the tutor is working (e.g., "Building diagram…", "Grading…").
+  z.object({ type: z.literal("tool_status"), label: z.string().min(1) }),
 ]);
 export type LiveOp = z.infer<typeof LiveOp>;
 

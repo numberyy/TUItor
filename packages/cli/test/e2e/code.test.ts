@@ -237,7 +237,9 @@ test("a learner opens the first steps of a solution and does the rest, which is 
   lesson.type(ENTER);
   const both = await lesson.shows(
     "Step 2 of 3 Swap 1 and 8.",
-    "The heap after one swap 7 – 1, 7 – 9, 1 – 8",
+    "├── [1]",
+    "└── [9]",
+    "The heap after one swap",
     "You do the rest.",
   );
   expect(both.match(/Step 1 of 3/g)).toHaveLength(1);

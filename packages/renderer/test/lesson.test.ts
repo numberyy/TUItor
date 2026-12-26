@@ -136,24 +136,25 @@ const TREE: Exchange = {
   question: TREE_QUESTION,
 };
 
-test("a question shows its picture over its text; without real pictures the caption says the data", async () => {
+test("a question shows its picture over its text; in tmux/fallback mode a graph renders crisp Unicode box-drawing", async () => {
   const { driver, frame, shell } = await lesson();
   driver.apply({ type: "track", state: state([TREE]), changes: [] });
   let f = await frame();
-  for (let i = 0; i < 200 && !/[▀-▟]{3}/.test(f); i++) {
-    await Bun.sleep(5);
-    f = await frame();
-  }
-  const row = (text: string | RegExp) => f.split("\n").findIndex((l) => l.search(text) >= 0);
-  expect(row(/[▀-▟]{3}/)).toBeGreaterThan(row("Placement test · rule out half"));
-  expect(row("A search tree. 8 – 3, 8 – 10")).toBeGreaterThan(row(/[▀-▟]{3}/));
+  const row = (text: string | RegExp) =>
+    f.split("\n").findIndex((l) => (typeof text === "string" ? l.includes(text) : text.test(l)));
+  expect(row("│ 8 │")).toBeGreaterThan(row("Placement test · rule out half"));
+  expect(row("├── [3]")).toBeGreaterThan(row("│ 8 │"));
+  expect(row("└── [10]")).toBeGreaterThan(row("├── [3]"));
+  expect(row("A search tree.")).toBeGreaterThan(row("└── [10]"));
   expect(row("Where does 5 go?")).toBe(row("A search tree.") + 2);
-  // The terminal says that it shows real pictures.
+  // Zero blurry half-block pixel blobs in tmux/fallback mode!
+  expect(f).not.toMatch(/[▀-▟]{3}/);
+  // The terminal says that it shows real pictures -> switches to Kitty PNG (hides Unicode fallback).
   setRendererCapabilities(shell.renderer, { kitty_graphics: true });
   shell.renderer.emit(CliRenderEvents.CAPABILITIES);
   f = await frame();
   expect(f).toContain("A search tree.");
-  expect(f).not.toContain("8 – 3");
+  expect(f).not.toContain("├── [3]");
 });
 
 test("a formula is text, and a picture in a terminal that shows real pictures", async () => {

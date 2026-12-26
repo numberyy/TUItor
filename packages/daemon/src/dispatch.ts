@@ -162,6 +162,19 @@ const StartAgentParams = z.object({
 // `ask` session, or why a turn failed). The daemon pushes it straight to the session's live sink as a
 // `text` op: never journaled, never stored. Agent-caller only.
 const AgentTextParams = z.object({ text: z.string() });
+// Ephemeral streaming deltas & tool status (PR 2): pushed straight to the live sink, NEVER journaled.
+const AgentStreamParams = z.union([
+  z.object({
+    streamId: z.string().min(1),
+    channel: z.enum(["explain", "text"]),
+    delta: z.string().min(1),
+  }),
+  z.object({
+    streamId: z.string().min(1),
+    reset: z.literal(true),
+  }),
+]);
+const AgentStatusParams = z.object({ label: z.string().min(1).max(80) });
 
 const ROUTES = {
   // `tuitor learn "<topic>"` and `tuitor ask`: create the Track if absent, else reopen it (learn
@@ -632,11 +645,17 @@ export class Dispatch {
     this.now = req.context.nowMs;
     this.seed = req.context.seed ?? req.context.nowMs;
 
-    // agentText is intercepted HERE, before the transaction and the journal: tutor text that is not a
-    // turn is transient, pushed straight to the live sink and never stored or replayed.
+    // agentText, agentStream, and agentStatus are intercepted HERE, before the transaction and the
+    // journal: transient live-screen delivery is NEVER stored in SQLite or replayed.
     if (req.method === "agentText") {
       if (req.caller === "agent") this.answered(req);
       return this.agentText(req);
+    }
+    if (req.method === "agentStream") {
+      return this.agentStream(req);
+    }
+    if (req.method === "agentStatus") {
+      return this.agentStatus(req);
     }
 
     this.afterCommit = [];
@@ -987,6 +1006,51 @@ export class Dispatch {
     if (session === null)
       return refusalResponse(req, "agentText", "tutor text must name its session");
     this.liveSinks.get(session)?.({ type: "text", text: tp.data.text });
+    return okResponse(req, null);
+  }
+
+  // Push an ephemeral streaming delta or reset to the session's live sink. Never journaled.
+  private agentStream(req: DispatchRequest): DispatchResponse {
+    if (req.caller !== "agent") {
+      return refusalResponse(
+        req,
+        "agentStream",
+        `caller ${req.caller} may not stream tutor text; this is an agent-only side channel`,
+      );
+    }
+    const sp = AgentStreamParams.safeParse(req.params);
+    if (!sp.success) return refusalResponse(req, "agentStream", malformed(sp.error));
+    const session = sessionOf(req);
+    if (session === null)
+      return refusalResponse(req, "agentStream", "stream push must name its session");
+    if ("reset" in sp.data) {
+      this.liveSinks.get(session)?.({ type: "stream_reset", streamId: sp.data.streamId });
+    } else {
+      this.liveSinks.get(session)?.({
+        type: "stream_delta",
+        streamId: sp.data.streamId,
+        channel: sp.data.channel,
+        delta: sp.data.delta,
+      });
+    }
+    return okResponse(req, null);
+  }
+
+  // Push an ephemeral tool/phase status label to the session's live sink. Never journaled.
+  private agentStatus(req: DispatchRequest): DispatchResponse {
+    if (req.caller !== "agent") {
+      return refusalResponse(
+        req,
+        "agentStatus",
+        `caller ${req.caller} may not push status; this is an agent-only side channel`,
+      );
+    }
+    const sp = AgentStatusParams.safeParse(req.params);
+    if (!sp.success) return refusalResponse(req, "agentStatus", malformed(sp.error));
+    const session = sessionOf(req);
+    if (session === null)
+      return refusalResponse(req, "agentStatus", "status push must name its session");
+    this.liveSinks.get(session)?.({ type: "tool_status", label: sp.data.label });
     return okResponse(req, null);
   }
 

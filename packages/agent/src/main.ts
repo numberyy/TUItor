@@ -67,7 +67,10 @@ function buildPort(env: Record<string, string | undefined>, config: AgentConfig)
     return new ScriptedAgent(loadScript(config.scriptPath));
   }
   if (!config.dataDir) throw new Error("model adapter requires TUITOR_DATA_DIR");
-  return new TutorAgent({ model: configuredModel(env, config.dataDir), now: Date.now });
+  return new TutorAgent({
+    model: configuredModel(env, config.dataDir, config.session),
+    now: Date.now,
+  });
 }
 
 // The model that the environment and the sign-in name. A setup that cannot work is a failed call, so the
@@ -75,10 +78,14 @@ function buildPort(env: Record<string, string | undefined>, config: AgentConfig)
 // The load starts at once, so the first question does not wait for it, and a call after a failed load
 // tries again: a new `tuitor login` repairs it. A variable does not: this process has the environment
 // of the daemon.
-function configuredModel(env: Record<string, string | undefined>, dataDir: string): ModelCall {
+function configuredModel(
+  env: Record<string, string | undefined>,
+  dataDir: string,
+  sessionId: string,
+): ModelCall {
   const load = async (): Promise<ModelCall> => {
     try {
-      return await modelCallFor(readProviderConfig(env), dataDir);
+      return await modelCallFor(readProviderConfig(env), dataDir, sessionId);
     } catch (e) {
       throw new Error(
         `${(e as Error).message} — if you set it after the daemon started, run \`tuitor stop\` first`,
@@ -87,9 +94,9 @@ function configuredModel(env: Record<string, string | undefined>, dataDir: strin
   };
   let loaded = load();
   loaded.catch(() => {});
-  return async (context) => {
+  return async (context, onEvent) => {
     const model = await loaded.catch(() => (loaded = load()));
-    return model(context);
+    return model(context, onEvent);
   };
 }
 

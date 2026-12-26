@@ -109,7 +109,7 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
   );
   const lesson = learner.run(["learn", "Binary heaps"], { cols: 50, rows: 16 });
   const small = (
-    await lesson.shows("Where does 5 go?", "A search tree. 8 – 3, 8 – 10", "2.2k tokens")
+    await lesson.shows("Where does 5 go?", "A search tree.", "├── [3]", "2.2k tokens")
   ).split("\n");
   expect(learner.requests).toHaveLength(2);
   expect(asked(2)).toContain("the picture's edge 0 -> 3 names a node that is not there");
@@ -122,7 +122,7 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
   await lesson.shows("❯ the");
   lesson.type(PAGE_UP);
   await lesson.hides("C another wrong one");
-  await lesson.shows("shape of the tree · level 1: recall it", BLOCKS, "❯ the");
+  await lesson.shows("shape of the tree · level 1: recall it", "┌───┐", "❯ the");
   lesson.type(PAGE_DOWN);
   await lesson.shows("C another wrong one", "❯ the");
 
@@ -140,7 +140,8 @@ test("a learner reads pictures, scrolls back and makes the window larger in the 
     "❯ the right one",
     "✓ Right",
     "Why is it fast?",
-    "The cost. log n: (1, 0)",
+    "━━ log n",
+    "The cost.",
     "shape of the tree ━──── 1?",
     "▸ insert a key ───── 0/5",
   );
@@ -225,11 +226,11 @@ test("a learner completes the optional synthesis capstone, and can read the whol
   home.type("\r");
   await home.shows("Course complete.", "Press tab, then q to quit");
   home.type(PAGE_UP.repeat(20));
-  await home.shows("shape of the tree · level 4", BLOCKS, "A ring.");
+  await home.shows("shape of the tree · level 4", "──▶", "A ring.");
   home.type(REAL_PICTURES);
-  await home.hides(BLOCKS);
+  await home.hides("──▶");
   home.type(PAGE_DOWN);
-  expect(await home.shows("A search tree.", "Question 2?")).not.toContain("8 – 3");
+  expect(await home.shows("A search tree.", "Question 2?")).not.toContain("├── [3]");
   for (const daemon of learner.processes("daemon")) process.kill(daemon);
   await home.ended(1);
   expect(home.text()).toContain("the daemon stopped");
