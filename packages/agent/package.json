@@ -6,7 +6,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@tuitor/schemas": "workspace:*"
+    "@tuitor/schemas": "workspace:*",
+    "@tuitor/tools": "workspace:*"
   },
   "devDependencies": {
     "@tuitor/daemon": "workspace:*"

@@ -31,6 +31,7 @@ import {
   UpdatePlanParams,
   UsageReport,
 } from "@tuitor/schemas";
+import { createFileScope } from "@tuitor/tools";
 import { z } from "zod";
 import { type AgentHandle, type AgentSpawnConfig, spawnAgent } from "./agent-supervisor";
 import {
@@ -98,6 +99,11 @@ type DaemonCtx = {
   runTests: RunTests;
   // Mark a session as opted into rootless Podman execution (`--allow-exec`).
   enableExec: (session: string) => void;
+  // Code-enforced session allowlists of user-named local paths and URLs (Spec 20 PR 3).
+  setScope: (session: string, paths?: string[], urls?: string[]) => void;
+  addAllowedPath: (session: string, realPath: string) => void;
+  allowedPaths: (session: string) => string[];
+  allowedUrls: (session: string) => string[];
   // Which code languages this session can execute (JS/TS by default, plus Python/C/Rust with Podman).
   runnableLanguages: (session: string) => RunLanguage[];
   // Wake the session's agent with the learner's words (staged; flushed after commit).
@@ -195,6 +201,9 @@ const ROUTES = {
       focusConcept: z.string().min(1).optional(),
       // Opt in to rootless Podman container execution (Python, C, Rust) for this session.
       allowExec: z.boolean().optional(),
+      // Code-enforced session allowlist of user-named local paths and verbatim URLs (Spec 20 PR 3).
+      allowedPaths: z.array(z.string().min(1)).max(32).optional(),
+      allowedUrls: z.array(z.string().min(1)).max(32).optional(),
     }),
     handle: ({ reg, daemon }, p) => {
       if (p.sources && p.sources.length > 0) {
@@ -230,6 +239,12 @@ const ROUTES = {
       if (p.sources && p.sources.length > 0) reg.setTrackSources(p.track, p.sources);
       if (resolvedFocus !== undefined) reg.setFocus(p.track, resolvedFocus);
       if (p.allowExec) daemon.enableExec(p.session);
+      if (
+        (p.allowedPaths && p.allowedPaths.length > 0) ||
+        (p.allowedUrls && p.allowedUrls.length > 0)
+      ) {
+        daemon.setScope(p.session, p.allowedPaths, p.allowedUrls);
+      }
       return ok({ track: p.track, session: p.session, reopened: existed });
     },
   }),
@@ -255,7 +270,17 @@ const ROUTES = {
     params: z.object({}),
     handle: ({ reg, daemon }, _p, session) => {
       if (!session) return refuseResult("trackState", "trackState must name its session");
-      return reg.trackState(session, daemon.runnableLanguages(session));
+      const res = reg.trackState(session, daemon.runnableLanguages(session));
+      if (!res.ok) return res;
+      const allowedPaths = daemon.allowedPaths(session);
+      const allowedUrls = daemon.allowedUrls(session);
+      const hasOtherTracks = reg.tracks().length > 1;
+      return ok({
+        ...res.value,
+        ...(allowedPaths.length > 0 ? { allowedPaths } : {}),
+        ...(allowedUrls.length > 0 ? { allowedUrls } : {}),
+        ...(hasOtherTracks ? { hasOtherTracks: true } : {}),
+      });
     },
   }),
   // tutorTurn: the model's whole turn. The Registrar checks it against the teaching rules (a Refusal
@@ -330,6 +355,27 @@ const ROUTES = {
       if (!recorded.ok) return recorded;
       daemon.wakeSide(session, p.question, p.draft);
       return ok({ asked: true, turn: recorded.value.turn });
+    },
+  }),
+  // allowPath: explicit learner consent (`/read <path>`) granting read-only access to one local
+  // file or directory for this session only. Validates through `createFileScope` (refuses missing,
+  // secret, credential dotdirs, and broad OS/home directories loudly).
+  allowPath: route({
+    params: z.object({ path: z.string().min(1) }),
+    callers: ["renderer"],
+    handle: ({ daemon }, p, session) => {
+      if (!session) return refuseResult("allowPath", "allowPath must name its session");
+      const scope = createFileScope([p.path]);
+      const granted = scope.files[0] ?? scope.dirs[0];
+      if (!granted) {
+        return refuseResult(
+          "allowPath",
+          `"${p.path}" does not exist or is a blocked secret/system directory`,
+        );
+      }
+      daemon.addAllowedPath(session, granted);
+      daemon.pushState(session, []);
+      return ok({ path: granted });
     },
   }),
   // setFocus: focus a course on one Concept (or null to clear focus).
@@ -528,6 +574,9 @@ export class Dispatch {
   private readonly agents = new Map<string, AgentHandle>();
   // Sessions that explicitly opted in via `--allow-exec`. Dropped on closeSession / closeScreen.
   private readonly allowExecSessions = new Set<string>();
+  // Code-enforced session allowlists of user-named local paths and URLs (Spec 20 PR 3).
+  private readonly sessionAllowedPaths = new Map<string, string[]>();
+  private readonly sessionAllowedUrls = new Map<string, string[]>();
   private readonly opts: DispatchOptions;
   // What a call STAGED to run only AFTER its transaction commits (F-COMMIT): the pushes, so a
   // rolled-back call pushes nothing, and the emptying of the write-ahead log, which no transaction allows.
@@ -743,6 +792,18 @@ export class Dispatch {
             return testRunOf(this.ran(runKey(task.language, src)), task.tests.length);
           },
           enableExec: (s) => this.afterCommit.push(() => this.allowExecSessions.add(s)),
+          setScope: (s, paths, urls) =>
+            this.afterCommit.push(() => {
+              if (paths && paths.length > 0) this.sessionAllowedPaths.set(s, paths);
+              if (urls && urls.length > 0) this.sessionAllowedUrls.set(s, urls);
+            }),
+          addAllowedPath: (s, realPath) =>
+            this.afterCommit.push(() => {
+              const cur = this.sessionAllowedPaths.get(s) ?? [];
+              if (!cur.includes(realPath)) this.sessionAllowedPaths.set(s, [...cur, realPath]);
+            }),
+          allowedPaths: (s) => this.sessionAllowedPaths.get(s) ?? [],
+          allowedUrls: (s) => this.sessionAllowedUrls.get(s) ?? [],
           runnableLanguages: (s) =>
             runnableLanguagesFor(this.opts.env ?? process.env, this.allowExecSessions.has(s)),
           wake: (s, text) => this.wake(s, text),
@@ -761,6 +822,8 @@ export class Dispatch {
     if (result.ok && session && req.method === "closeSession") {
       this.usage.delete(session);
       this.allowExecSessions.delete(session);
+      this.sessionAllowedPaths.delete(session);
+      this.sessionAllowedUrls.delete(session);
       // The session is over: KILL its agent child (ADR-0017). A clean stop is final.
       this.stopAgent(session);
     }
@@ -958,6 +1021,8 @@ export class Dispatch {
   closeScreen(session: string): void {
     this.stopAgent(session);
     this.allowExecSessions.delete(session);
+    this.sessionAllowedPaths.delete(session);
+    this.sessionAllowedUrls.delete(session);
     const track = this.reg.trackOfSession(session);
     if (track !== null && this.reg.quickTracks().includes(track)) this.forget([track]);
   }

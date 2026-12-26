@@ -1,5 +1,6 @@
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
-import { type Digest, type DispatchResponse, TrackState } from "@tuitor/schemas";
+import type { AssistantMessage, Message, Tool } from "@earendil-works/pi-ai";
+import { type Digest, type DispatchResponse, KnowledgeOverview, TrackState } from "@tuitor/schemas";
+import type { FetchWebOptions } from "@tuitor/tools";
 import { type ModelCall, type ModelStreamEvent, SignInRejected, usageOf } from "./model";
 import type { AgentPort, EmitTurnMove } from "./port";
 import {
@@ -9,6 +10,14 @@ import {
   TUTOR_TOOL,
   TUTOR_TOOL_NAME,
 } from "./turn-prompt";
+import {
+  buildWorldToolContext,
+  clearOldToolResults,
+  executeWorldToolCall,
+  MAX_READ_STEPS,
+  statusLabelForWorldTool,
+  WORLD_TOOL_NAMES,
+} from "./world-tools";
 
 // The model adapter of the Socratic loop (spec 12 §6). It keeps no state between wakes: on every wake
 // (and once at start) it reads the Track's state from the daemon, and if the tutor owes a turn it asks
@@ -24,15 +33,28 @@ const ASK_SYSTEM_PROMPT = `You answer questions inside a terminal app. Answer co
 
 const SIDE_SYSTEM_PROMPT = `You are a Socratic tutor answering a quick side clarifying question while the learner is still working on an open question (for example inside a code editor). Answer their clarifying question directly and concisely (small syntax examples in fenced code blocks are fine), WITHOUT giving away the complete answer or full working solution to the open question. Keep it brief and plain text, no LaTeX.`;
 
+// Hard per-turn ceilings across initial attempt + refusal retry (ADR-0042):
+// - Normal turns: 1 model call (2 max on refusal).
+// - World-tool turns: at most 2 read steps + 1 tutor_turn + 1 refusal repair (4 calls total, NEVER 6).
+// - Hard wall-clock deadline across the entire turn so slow retries never hang indefinitely.
+export const MAX_TURN_MODEL_CALLS = 4;
+export const MAX_TURN_WALL_MS = 60_000;
+
 export type TutorDeps = {
   model: ModelCall;
   // Wall time for each move: one wake spans seconds of model calls, and the journal measures how long
   // the learner waited from these stamps.
   now: () => number;
+  // Optional overrides for PR 3 world tools (used by deterministic security/agent tests).
+  cwd?: string;
+  fetchWebOptions?: FetchWebOptions;
+  toolTimeoutMs?: number;
+  turnTimeoutMs?: number;
 };
 
-type Failure = { ok: false; problem: string; fix?: string };
+type Failure = { ok: false; problem: string; fix?: string; priorToolMessages?: Message[] };
 type Attempt = { ok: true } | Failure;
+type TurnBudget = { callsUsed: number; deadlineMs: number };
 
 function loginStep(failure: Failure): string {
   return failure.fix ? `${failure.fix} ` : "";
@@ -88,12 +110,26 @@ export class TutorAgent implements AgentPort {
   private async teachIfOwed(emit: EmitTurnMove, known?: TrackState): Promise<void> {
     let state = known ?? (await this.readState(emit));
     if (state.posture !== "teach" || !state.owed) return;
-    let attempt = await this.attempt(emit, state);
+    const budget: TurnBudget = {
+      callsUsed: 0,
+      deadlineMs: this.deps.now() + (this.deps.turnTimeoutMs ?? MAX_TURN_WALL_MS),
+    };
+    let attempt = await this.attempt(emit, state, budget);
     if (!attempt.ok && attempt.fix === undefined) {
       // The record can change during the model call: a Review answer, or a second screen on this Track.
       state = await this.readState(emit);
       if (!state.owed) return;
-      attempt = await this.attempt(emit, state, attempt.problem);
+      if (budget.callsUsed < MAX_TURN_MODEL_CALLS && this.deps.now() < budget.deadlineMs) {
+        // Refusal repair uses strictly 1 model call (world tools disabled; already-fetched tool
+        // results from attempt 1 are carried forward) so one learner turn NEVER exceeds 4 calls.
+        attempt = await this.attempt(
+          emit,
+          state,
+          budget,
+          attempt.problem,
+          attempt.priorToolMessages,
+        );
+      }
     }
     if (attempt.ok) return;
     await this.call(emit, "agentText", {
@@ -101,52 +137,158 @@ export class TutorAgent implements AgentPort {
     });
   }
 
-  private async attempt(emit: EmitTurnMove, state: TrackState, problem?: string): Promise<Attempt> {
+  private async attempt(
+    emit: EmitTurnMove,
+    state: TrackState,
+    budget: TurnBudget,
+    problem?: string,
+    priorToolMessages?: Message[],
+  ): Promise<Attempt> {
     const block = stateBlock(state, this.profilePrefix);
     const content = problem
       ? `${block}\n\nYour last reply was not used: ${problem}\nCall ${TUTOR_TOOL_NAME} exactly once, fixed.`
       : block;
-    const streamId = `s${++this.streamSeq}`;
-    const streamer = this.createStreamer(emit, streamId, "explain");
-    const reply = await this.ask(
-      emit,
-      {
-        systemPrompt: TUTOR_SYSTEM_PROMPT,
-        messages: [{ role: "user", content, timestamp: this.deps.now() }],
-        tools: [TUTOR_TOOL],
+    const isRetry = problem !== undefined;
+    const worldCtx = isRetry
+      ? {
+          tools: [],
+          fileScope: { files: [], dirs: [], cwd: this.deps.cwd ?? process.cwd() },
+          urlScope: { allowed: new Set<string>() },
+          canRecall: false,
+          allowedFilesSummary: [],
+          allowedUrlsSummary: [],
+        }
+      : buildWorldToolContext(state, this.deps.cwd);
+    const messages: Message[] = [
+      { role: "user", content, timestamp: this.deps.now() },
+      ...(priorToolMessages ?? []),
+    ];
+    const fetchedToolMessages: Message[] = [];
+    const worldDeps = {
+      fetchWebOptions: this.deps.fetchWebOptions,
+      timeoutMs: this.deps.toolTimeoutMs,
+      readKnowledgeOverview: async (): Promise<KnowledgeOverview | undefined> => {
+        const res = await this.call(emit, "knowledgeOverview", {});
+        if (res.result.outcome !== "ok") return undefined;
+        return KnowledgeOverview.parse(res.result.value);
       },
-      streamer.onEvent,
-    );
-    await streamer.drain();
-    if (!reply.ok) {
-      await streamer.resetIfSent();
-      return reply;
-    }
-    const calls = reply.message.content.filter((c) => c.type === "toolCall");
-    const call = calls[0];
-    if (calls.length !== 1 || call === undefined || call.name !== TUTOR_TOOL_NAME) {
+    };
+
+    // Normal turns with no world tools stay strictly 1 model call (ADR-0031).
+    // Refusal retries strip world tools (strictly 1 repair call).
+    // When world tools apply, allow at most MAX_READ_STEPS (2) parallel read-only tool steps before
+    // stripping read tools so step 3 MUST call `tutor_turn` (and hard-capped by TurnBudget).
+    const maxSteps = !isRetry && worldCtx.tools.length > 0 ? MAX_READ_STEPS : 0;
+
+    for (let step = 0; step <= maxSteps; step++) {
+      if (budget.callsUsed >= MAX_TURN_MODEL_CALLS) {
+        return {
+          ok: false,
+          problem: `exceeded turn budget of ${MAX_TURN_MODEL_CALLS} model calls`,
+        };
+      }
+      if (step > 0 && this.deps.now() >= budget.deadlineMs) {
+        return { ok: false, problem: "turn time limit reached before finishing" };
+      }
+      const canUseWorldTools =
+        !isRetry &&
+        worldCtx.tools.length > 0 &&
+        step < maxSteps &&
+        budget.callsUsed + 1 < MAX_TURN_MODEL_CALLS &&
+        this.deps.now() < budget.deadlineMs;
+      const tools: Tool[] = canUseWorldTools
+        ? [TUTOR_TOOL as Tool, ...worldCtx.tools]
+        : [TUTOR_TOOL as Tool];
+      const streamId = `s${++this.streamSeq}`;
+      const streamer = this.createStreamer(emit, streamId, "explain");
+      const pruned = clearOldToolResults(messages);
+      budget.callsUsed += 1;
+      const reply = await this.ask(
+        emit,
+        {
+          systemPrompt: TUTOR_SYSTEM_PROMPT,
+          messages: pruned,
+          tools,
+        },
+        streamer.onEvent,
+      );
+      await streamer.drain();
+      if (!reply.ok) {
+        await streamer.resetIfSent();
+        return { ...reply, priorToolMessages: fetchedToolMessages };
+      }
+
+      const calls = reply.message.content.filter((c) => c.type === "toolCall");
+      const tutorCalls = calls.filter((c) => c.name === TUTOR_TOOL_NAME);
+      const readCalls = calls.filter((c) => WORLD_TOOL_NAMES.has(c.name));
+
+      // Execute parallel read-only world tool calls if permitted on this step and no tutor_turn yet.
+      if (canUseWorldTools && tutorCalls.length === 0 && readCalls.length > 0) {
+        await streamer.resetIfSent();
+        messages.push(reply.message);
+        fetchedToolMessages.push(reply.message);
+        const firstRead = readCalls[0];
+        if (firstRead) {
+          await this.call(emit, "agentStatus", {
+            label: statusLabelForWorldTool(firstRead.name, firstRead.arguments ?? {}),
+          }).catch(() => {});
+        }
+        const remainingMs = Math.max(1_000, budget.deadlineMs - this.deps.now());
+        const effectiveDeps = {
+          ...worldDeps,
+          timeoutMs: Math.min(worldDeps.timeoutMs ?? 25_000, remainingMs),
+        };
+        const results = await Promise.all(
+          readCalls.map(async (rc) => {
+            const out = await executeWorldToolCall(rc, worldCtx, effectiveDeps);
+            return {
+              role: "toolResult" as const,
+              toolCallId: rc.id,
+              toolName: rc.name,
+              content: [{ type: "text" as const, text: out.text }],
+              isError: out.isError,
+              timestamp: this.deps.now(),
+            };
+          }),
+        );
+        messages.push(...results);
+        fetchedToolMessages.push(...results);
+        continue;
+      }
+
+      const call = tutorCalls[0];
+      if (calls.length !== 1 || call === undefined || call.name !== TUTOR_TOOL_NAME) {
+        await streamer.resetIfSent();
+        return {
+          ok: false,
+          problem: `expected one ${TUTOR_TOOL_NAME} call, got ${calls.length === 0 ? "none" : calls.map((c) => c.name).join(", ")}`,
+          priorToolMessages: fetchedToolMessages,
+        };
+      }
+      if (call.argumentsError) {
+        await streamer.resetIfSent();
+        return { ok: false, problem: call.argumentsError, priorToolMessages: fetchedToolMessages };
+      }
+      const ackNotes = state.pendingNotes?.length ?? 0;
+      const res = await this.call(emit, "tutorTurn", {
+        ...call.arguments,
+        turn: state.turns + 1,
+        ...(ackNotes > 0 ? { ackNotes } : {}),
+      });
+      if (res.result.outcome === "ok") return { ok: true };
       await streamer.resetIfSent();
       return {
         ok: false,
-        problem: `expected one ${TUTOR_TOOL_NAME} call, got ${calls.length === 0 ? "none" : calls.map((c) => c.name).join(", ")}`,
+        problem:
+          res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message,
+        priorToolMessages: fetchedToolMessages,
       };
     }
-    if (call.argumentsError) {
-      await streamer.resetIfSent();
-      return { ok: false, problem: call.argumentsError };
-    }
-    const ackNotes = state.pendingNotes?.length ?? 0;
-    const res = await this.call(emit, "tutorTurn", {
-      ...call.arguments,
-      turn: state.turns + 1,
-      ...(ackNotes > 0 ? { ackNotes } : {}),
-    });
-    if (res.result.outcome === "ok") return { ok: true };
-    await streamer.resetIfSent();
+
     return {
       ok: false,
-      problem:
-        res.result.outcome === "refusal" ? res.result.refusal.reason : res.result.error.message,
+      problem: `exceeded max read steps without calling ${TUTOR_TOOL_NAME}`,
+      priorToolMessages: fetchedToolMessages,
     };
   }
 

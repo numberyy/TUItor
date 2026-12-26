@@ -12,7 +12,8 @@
     "@tuitor/agent": "workspace:*",
     "@tuitor/daemon": "workspace:*",
     "@tuitor/renderer": "workspace:*",
-    "@tuitor/schemas": "workspace:*"
+    "@tuitor/schemas": "workspace:*",
+    "@tuitor/tools": "workspace:*"
   },
   "devDependencies": {
     "@xterm/headless": "6.0.0"

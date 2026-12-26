@@ -8,6 +8,24 @@ first version to expose a public protocol surface worth tracking.
 
 ### Added
 
+- **Hardened on-demand world tools (`@tuitor/tools`) & bounded multi-step tool loop (PR 3, ADR-0042).**
+  Extracts shared QuickJS WASM `Sandbox` into `@tuitor/tools` alongside code-enforced read-only
+  tools: `read_file` & `search_files` (strictly gated to paths explicitly granted via `--file`,
+  `--dir`, or in-lesson `/read <path>` — never auto-scraped from prose — canonicalized with
+  `realpathSync`, blocking symlink escapes, dotfiles/dotdirs, sensitive credential directories such
+  as `.ssh`/`.aws`/`.kube`/`.docker`/`secrets/`, broad OS/home roots, `.gitignore`, and secret/key
+  files; direct-disk line/PDF slicing capped at 4,000 chars with hard in-loop search time/count
+  deadlines), `fetch_web` (strictly gated to verbatim user-typed URLs including balanced-parenthesis
+  Wikipedia links + same-host redirects + DNS-resolved SSRF blocklist covering localhost, RFC1918,
+  Tailscale `100.64.0.0/10`, metadata `169.254.169.254`, IPv6 local/mapped; HTML→Markdown, PDF URL
+  extraction via `pdftotext` / honest fallback, binary rejection, YouTube captions + `yt-dlp` /
+  honest paste fallback, dumb 24 h auto-evicted disk byte cache, zero SourceStore DB), and
+  `recall_knowledge` (cross-course lookup). Normal turns remain 1 model call (ADR-0031); turns
+  invoking external tools cap at max 2 parallel read steps, max 4 total model calls across retries,
+  60 s total turn wall-clock cap, and Tool Result Clearing at ~11,000 chars. `--dir` now uses purely
+  on-demand `search_files` & `read_file` (zero upfront prompt bloat), while `--file` and `--diff`
+  preserve bounded inline `track_sources` for 1-call `sourceRef` grounding alongside on-demand
+  `read_file`.
 - **Full-width streaming TUI, `Ctrl+B` rail, and crisp native `tmux` Unicode visuals (PR 2).**
   Spans 100% of terminal width with a responsive 70/30 right rail (collapsible via `Ctrl+B`,
   auto-collapsing below 100 cols) and a comfortable ~100-col prose measure while visuals, code

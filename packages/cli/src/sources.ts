@@ -161,7 +161,7 @@ function extOf(path: string): string {
 export function isSecretFile(relOrName: string): boolean {
   const parts = relOrName.split(/[\\/]/).filter(Boolean);
   for (const part of parts) {
-    if (part.startsWith(".")) return true;
+    if (part !== "." && part !== ".." && part.startsWith(".")) return true;
   }
   const base = (parts.at(-1) ?? "").toLowerCase();
   if (SECRET_NAMES.has(base)) return true;
