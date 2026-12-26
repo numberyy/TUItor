@@ -67,6 +67,12 @@
         "@tuitor/schemas": "workspace:*",
       },
     },
+    "packages/orchestrator": {
+      "name": "@tuitor/orchestrator",
+      "dependencies": {
+        "@tuitor/schemas": "workspace:*",
+      },
+    },
     "packages/picture": {
       "name": "@tuitor/picture",
       "dependencies": {
